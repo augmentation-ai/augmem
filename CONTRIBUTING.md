@@ -12,8 +12,37 @@ Thanks for helping. A few rules keep the project healthy:
 5. **Keep dependencies lean.** New crates need a one-line reason in
    `Cargo.toml`, and must be compatible with AGPL-3.0 (MIT, Apache-2.0, and BSD are fine).
 
-## Contributor Licence Agreement (CLA), version 1.0 (2026-12-05)
+## Sign-off (Developer Certificate of Origin)
 
-Before we merge a contribution, you or its copyright owner must accept our Contributor Licence Agreement through the contribution workflow (the CLA checkbox in the pull request template, recorded against your GitHub account, the CLA version and the commits in the pull request). You retain copyright in your contribution. By accepting the agreement, you grant 2821478 ALBERTA INC., operating as Augmentation AI, a perpetual, worldwide, non-exclusive, irrevocable, royalty-free licence to reproduce, modify, prepare derivative works of, publicly display and perform, distribute, sublicense and otherwise make your contribution available, in source or object form, as part of augmem or a derivative of augmem, under AGPL-3.0-or-later and under separate commercial licence terms, including proprietary terms. This grant covers only rights you own or are authorized to grant. You confirm that you have authority to grant these rights and will identify any third-party material and its applicable terms. If an employer or another party owns relevant rights, obtain its written authorization or have it sign the agreement before submission. The agreement does not change third-party licence terms or revoke rights already granted under the AGPL.
+Every commit in a pull request must carry a `Signed-off-by` line, added with
+`git commit -s`:
 
-A Developer Certificate of Origin sign-off (`git commit -s`) is welcome as a record of where a contribution came from, but it does not replace the CLA.
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+By signing off you certify the [Developer Certificate of Origin 1.1](https://developercertificate.org/):
+
+> (a) The contribution was created in whole or in part by me and I have the
+> right to submit it under the open source license indicated in the file; or
+>
+> (b) The contribution is based upon previous work that, to the best of my
+> knowledge, is covered under an appropriate open source license and I have the
+> right under that license to submit that work with modifications, whether
+> created in whole or in part by me, under the same open source license (unless
+> I am permitted to submit under a different license), as indicated in the file;
+> or
+>
+> (c) The contribution was provided directly to me by some other person who
+> certified (a), (b) or (c) and I have not modified it.
+>
+> (d) I understand and agree that this project and the contribution are public
+> and that a record of the contribution (including all personal information I
+> submit with it, including my sign-off) is maintained indefinitely and may be
+> redistributed consistent with this project or the open source license(s)
+> involved.
+
+Contributions are accepted under the project licence, AGPL-3.0-or-later (see
+`LICENSE`). If your employer or another party owns rights in the contribution,
+make sure it has authorized you to submit it. There is no separate contributor
+licence agreement.
