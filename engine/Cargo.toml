@@ -1,0 +1,82 @@
+[package]
+name = "substrate"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+description = "The substrate engine. One store, one engine, one grader."
+
+# DEPENDENCY POLICY: build as much as practical in-tree.
+# Every dependency here carries a reason building it was worse. Anything not
+# listed is built. Notably NOT here and deliberately so:
+#   - no HTTP framework   -> the wire is loopback JSON over TCP, hand-rolled in
+#                            wire.rs. axum/hyper would be ~200 transitive crates
+#                            for a single-origin service. Building it is ~200 ln.
+#   - no embedding model  -> no ONNX runtime or tokenizer crate in the default
+#                            build; encoders are opt-in features.
+#   - no ANN index        -> exact scan is ~37ms at 1.03M x 384 vectors.
+#                            ANN trades recall for speed; exact scan is fast enough.
+#   - no async runtime    -> single-writer/multi-reader matches LMDB's model.
+[[bin]]
+name = "augmem"
+path = "src/main.rs"
+
+[features]
+default = []
+# Only offline legacy tools, never an operational backend selector.
+legacy-migration = ["dep:heed"]
+# kalm rerank folded into the engine,
+# in-process. Default OFF — default builds carry zero new deps. The heavy
+# candle model rides only when the deploy target opts in.
+kalm = ["dep:rerank-rs", "dep:models-rs-kalm", "dep:anyhow", "dep:rayon"]
+# V3 model consolidation. Still opt-in until child/in-process parity passes.
+native-nomic = ["dep:augmem-nomic", "dep:rayon"]
+v3-monolith = ["kalm", "native-nomic"]
+
+[dependencies]
+# Page-cache advice at store open. Already in
+# Cargo.lock at 0.2.189 via transitive deps — direct use adds zero downloads.
+libc = "0.2"
+# Historical LMDB tooling only. Default builds have no heed/LMDB dependency.
+# The explicit legacy-migration feature retains offline fixtures and recovery
+# utilities; the operational Store/CLI always uses native pages.
+heed = { version = "0.22", optional = true }
+
+# Serialisation of the node record and the wire. Writing a correct JSON parser is
+# a week that buys nothing; serde is the ecosystem's proven one.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# content_hash (S3) -- uniqueness lives here, not in an autoincrement key, which
+# is why master-side dedup has never had a home. BLAKE3: faster than SHA-256,
+# no reason to hand-roll a hash.
+blake3 = "1"
+sha2 = "0.10"
+augmem-nomic = { path = "../encoder/native", optional = true }
+
+# SUPERSEDE-APPROVAL: verify-only ed25519 so
+# human approval authority stays OUTSIDE the engine process (the engine holds
+# only the public key). No signing, no rng: default features off.
+ed25519-dalek = { version = "3", default-features = false }
+
+
+
+
+
+
+
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# The kalm fold. Path deps into the
+# harness build tree; enabled ONLY via --features kalm.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+anyhow = { version = "1", optional = true }
+rerank-rs = { path = "../vendor/rerank-rs", optional = true, package = "rerank-rs" }
+models-rs-kalm = { path = "../models-rs-kalm-ssd", optional = true }
+
+rayon = { version = "1", optional = true }

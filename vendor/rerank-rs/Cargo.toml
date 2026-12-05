@@ -1,0 +1,36 @@
+[package]
+name = "rerank-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+description = "Native Rust reranker. Reranker::score stages (HD dedupe -> lexical shortlist -> native KaLM -> guard -> calibrated tie-break), each flag-gated so the default config reproduces the reference service decision exactly. C ABI librerank.so + Rust API."
+publish = false
+
+# standalone crate, never part of a parent workspace
+[workspace]
+
+[lib]
+name = "rerank"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+# Opt-in: link models-rs-kalm for the native KaLM judge (heavy: candle). Off -> margins
+# come from a supplied JSONL (cached fp32) so parity and ablations run zero-load.
+kalm = ["dep:models-rs-kalm"]
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+
+models-rs-kalm = { path = "../../models-rs-kalm-ssd", optional = true }
+
+
+
+[profile.release]
+codegen-units = 1
+opt-level = 3

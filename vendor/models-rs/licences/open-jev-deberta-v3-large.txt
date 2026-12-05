@@ -1,0 +1,6 @@
+model: open-jev-deberta-v3-large
+upstream: https://huggingface.co/com-kotobalabs/open-jev-deberta-v3-large
+upstream code: https://github.com/kotoba-lang/typed-decisions (Apache-2.0, "Copyright 2026 kotoba-lang contributors"); see ../../../THIRD_PARTY_NOTICES.md and open-jev-upstream-LICENSE.txt
+SPDX: Apache-2.0
+verified: HF API cardData.license on 2026-10-02
+note: weights are NOT included in this repository; download them from the upstream URL above and check its licence yourself.

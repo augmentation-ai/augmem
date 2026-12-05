@@ -1,0 +1,36 @@
+[package]
+name = "models-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+description = "Native Rust (candle) model seats. CPU, deterministic, no sidecars. Python/llama.cpp only ever produced the reference vectors under oracle/."
+publish = false
+
+# standalone crate, never part of a parent workspace
+[workspace]
+
+[lib]
+name = "models"
+path = "src/lib.rs"
+
+
+[dependencies]
+candle-core = "0.11.0"
+candle-nn = "0.11.0"
+candle-transformers = "0.11.0"
+tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+safetensors = "0.8"
+sha2 = "0.10"
+anyhow = "1"
+regex = "1"
+ahash = "0.8"
+
+[profile.release]
+codegen-units = 1
+opt-level = 3
+
+[profile.test]
+opt-level = 3

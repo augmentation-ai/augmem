@@ -1,0 +1,5 @@
+model: qwen3-0.6b
+upstream: https://huggingface.co/Qwen/Qwen3-0.6B
+SPDX: Apache-2.0
+verified: HF API cardData.license on 2026-10-02
+note: weights are NOT included in this repository; download them from the upstream URL above and check its licence yourself.

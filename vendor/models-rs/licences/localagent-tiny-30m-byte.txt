@@ -1,0 +1,6 @@
+model: localagent-tiny-30m-byte
+upstream: https://huggingface.co/danelcsb/localagent-tiny-30m-byte
+upstream code: https://github.com/sangbumchoi/localagent (MIT, "Copyright (c) 2026 OpenLocalAgent contributors"); see ../../../THIRD_PARTY_NOTICES.md and localagent-upstream-MIT-LICENSE.txt
+SPDX: MIT
+verified: HF API cardData.license on 2026-10-02
+note: weights are NOT included in this repository; download them from the upstream URL above and check its licence yourself.

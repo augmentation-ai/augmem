@@ -1,0 +1,31 @@
+# build output
+target/
+**/target/
+*.so
+*.dylib
+# model weights are downloaded, never committed
+models/
+*.safetensors
+*.onnx
+*.gguf
+*.bin
+# stores and runtime state
+*.store
+*.store.augmem/
+*.mdbx
+.testtmp/
+# secrets / local env
+.env
+.env.*
+*.pem
+*.key
+id_*
+secrets*
+# python
+__pycache__/
+*.egg-info/
+.venv/
+dist/
+build/
+# test scratch written by engine tests
+v3/evaluation/

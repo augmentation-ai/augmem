@@ -1,0 +1,21 @@
+model: kalm-reranker-v1-nano
+upstream: https://huggingface.co/KaLM-Embedding/KaLM-Reranker-V1-Nano (pinned revision 69f2cafc, see scripts/fetch-models.sh)
+licence declared on the model card: Apache-2.0
+base model (per the model card): google/t5gemma-2-270m-270m
+base model licence: Gemma (the Gemma Terms of Use, https://gemma.ai/resources/terms, with the Gemma Prohibited Use Policy, https://ai.google.dev/gemma/prohibited_use_policy)
+verified: Hugging Face API model-card metadata on 2026-12-05 (card licence apache-2.0, base_model google/t5gemma-2-270m-270m; the base model's licence field is "gemma")
+
+note: The upstream card declares Apache-2.0, but the model is derived from a Gemma-family model. The Gemma Terms of Use
+contain use restrictions, which are not limited to commercial use, and redistribution conditions that may apply to
+Gemma and to Model Derivatives of it. The upstream card does not settle this. This file is only a summary, not a
+substitute for the terms: read all of section 3.1 and section 3.2 and the Prohibited Use Policy, and take your own
+legal advice before using or redistributing these weights, particularly commercially. See also MODELS.md. Any
+terms that apply to these model weights are separate from, and do not change, the AGPL-3.0-or-later licence of
+the augmem source code or the commercial licence offered for it.
+
+note: Weights are NOT included in this repository. scripts/fetch-models.sh --with-reranker downloads them from the upstream
+URL above at a pinned revision and checks SHA-256. Among other conditions, if you distribute Gemma or a Model
+Derivative the terms require you to provide recipients with the agreement and to pass the use restrictions on to them
+by an enforceable agreement, and to mark modified files. Section 3.1 also asks for a "Notice" text file containing
+the line "Gemma is provided under and subject to the Gemma Terms of Use found at gemma.ai/resources/terms"; that
+Notice-file requirement has an exception for distribution through a Hosted Service. Read the terms for the exact conditions.

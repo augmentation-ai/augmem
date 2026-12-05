@@ -1,0 +1,23 @@
+# Extends the default gitleaks rules. The only allowlisted values are the
+# obviously synthetic credential shapes used by the redaction unit tests in
+# engine/src/memory_record.rs and engine/src/vault_export.rs.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "synthetic redaction-test fixtures (not real credentials)"
+condition = "AND"
+paths = [
+  '''^engine/src/(memory_record|vault_export)\.rs$''',
+]
+regexTarget = "match"
+regexes = [
+  '''AKIA1234567890ABCDEF''',
+  '''ghp_0123456789abcdefghijklmnopqrstuvwxyz''',
+  '''ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789''',
+  '''AIzaSyD1234567890abcdefghijklmnopqrstuv''',
+  '''9f8e7d6c5b4a3210''',
+  '''prod\.live_9f8e7d6c5b''',
+  '''-----BEGIN (RSA|OPENSSH) PRIVATE KEY-----\\n(MIIEowIBAAKCAQEA|abc)''',
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.''',
+]

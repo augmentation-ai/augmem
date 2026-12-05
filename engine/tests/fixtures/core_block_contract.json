@@ -1,0 +1,219 @@
+{
+ "schema": "core-block-contract/1",
+ "package": "W1-P1",
+ "consumer": "W1-P2 (harness livebot, Agent A plugin, Resident voice, APK gateway)",
+ "engine_flag": "SUBSTRATE_BLOCKS=1 on the engine unit; without it /block* and /blocks answer 404 no such route and /context is unchanged",
+ "scopes": [
+  "project/example",
+  "agent/{bot}",
+  "user/owner",
+  "resident"
+ ],
+ "labels": [
+  "core"
+ ],
+ "section_keys": {
+  "project/example": [
+   "library_map",
+   "system_map",
+   "decisions",
+   "constraints",
+   "wip",
+   "links"
+  ],
+  "agent/{bot}": [
+   "identity",
+   "rules",
+   "links"
+  ],
+  "user/owner": [
+   "rules"
+  ],
+  "resident": [
+   "identity",
+   "links"
+  ]
+ },
+ "authority": {
+  "auto": "regenerated deterministically from CODE-STATE.json, registry.json, systemd, ROADMAP, task ledger; applied in one sealed commit when proposer is allow-listed and src_rev is present",
+  "curated": "locked; any write becomes a pending supersede proposal decided with the signed approver key"
+ },
+ "budget": {
+  "token_estimator": "ceil(utf8_bytes_of_rendered/4)",
+  "default_tokens": 800,
+  "max_tokens": 1000,
+  "overflow": "hard error (HTTP 413 error=block_overflow on propose, build error on refresh); never truncated"
+ },
+ "etag": "the decimal rev as a string; send GET ?if_rev=<rev>",
+ "routes": {
+  "GET /block/{scope}/{label}[?if_rev=N]": {
+   "200": {
+    "scope": "str",
+    "label": "str",
+    "head_id": "u64 node id of the locked head",
+    "rev": "u64, +1 per head change",
+    "etag": "str(rev)",
+    "limit_tokens": "u32",
+    "tokens": "u32 (estimator above)",
+    "locked": true,
+    "class": "memory",
+    "sections": [
+     {
+      "key": "str",
+      "authority": "auto|curated",
+      "src_rev": "str",
+      "text": "str"
+     }
+    ],
+    "rendered": "str, exact bytes to inject (see render)"
+   },
+   "200 unchanged": {
+    "scope": "str",
+    "label": "str",
+    "head_id": "u64",
+    "rev": "u64",
+    "etag": "str",
+    "unchanged": true,
+    "note": "returned only when if_rev == rev; no sections/rendered"
+   },
+   "404": {
+    "error": "no_such_block"
+   }
+  },
+  "GET /blocks[?scope=prefix]": {
+   "200": {
+    "count": "n",
+    "blocks": [
+     {
+      "scope": "str",
+      "label": "str",
+      "head_id": "u64",
+      "rev": "u64",
+      "tokens": "u32",
+      "limit_tokens": "u32",
+      "sections": [
+       {
+        "key": "str",
+        "authority": "str",
+        "src_rev": "str"
+       }
+      ]
+     }
+    ],
+    "errors": {
+     "scope|label": "last build error"
+    }
+   }
+  },
+  "POST /block/propose": {
+   "request": {
+    "scope": "str",
+    "label": "str default core",
+    "section": "existing section key",
+    "text": "str",
+    "proposer": "str 1..128",
+    "reason": "str 1..2000",
+    "src_rev": "str optional; required for the auto path",
+    "base_rev": "u64 optional; 409 if it is not the current rev"
+   },
+   "200 applied": {
+    "applied": true,
+    "rev": "u64",
+    "head_id": "u64",
+    "path": "auto"
+   },
+   "200 proposed": {
+    "proposed": true,
+    "duplicate": false,
+    "proposal": "supersede.rs Proposal (old_id=current head, new_id=pending candidate head)"
+   },
+   "200 unchanged": {
+    "applied": false,
+    "unchanged": true
+   },
+   "403": {
+    "error": "block_read_only"
+   },
+   "404": {
+    "error": "no_such_block"
+   },
+   "409": {
+    "error": "stale_base_rev"
+   },
+   "413": {
+    "error": "block_overflow",
+    "tokens": "n",
+    "limit_tokens": "n"
+   },
+   "422": {
+    "error": "unknown_section"
+   }
+  }
+ },
+ "render": {
+  "algorithm": "'<core_block scope=\"S\" label=\"L\" rev=\"N\">\\n' + for each section in order: '## ' + key + '\\n' + text + '\\n' + '</core_block>\\n'. Text is stored trimmed, never ends with a newline. UTF-8, LF only. Paths use ~ for /var/lib/augmem. The head node id is NOT in the render (it differs per store).",
+  "example_doc": {
+   "schema": "core-block/1",
+   "scope": "project/example",
+   "label": "core",
+   "rev": 7,
+   "sections": [
+    {
+     "key": "library_map",
+     "authority": "auto",
+     "src_rev": "a1b2c3d4e5f60718",
+     "text": "- ExampleLib @host-a:~/src/example-lib\n- Retriever @host-a:~/lab/retriever"
+    },
+    {
+     "key": "system_map",
+     "authority": "auto",
+     "src_rev": "0f1e2d3c4b5a6978",
+     "text": "units: engine=engine-7500.bin:7500; worker=worker-0001\nports: engine 7500 (dev 7520); worker 7162"
+    },
+    {
+     "key": "decisions",
+     "authority": "curated",
+     "src_rev": "seed",
+     "text": "- Memory engine is the single authority; blocks are projections."
+    },
+    {
+     "key": "constraints",
+     "authority": "curated",
+     "src_rev": "seed",
+     "text": "- Loopback only; secrets never in memory; delete nothing."
+    },
+    {
+     "key": "wip",
+     "authority": "auto",
+     "src_rev": "1122334455667788",
+     "text": "board: client SDK; sandbox per agent"
+    },
+    {
+     "key": "links",
+     "authority": "auto",
+     "src_rev": "8877665544332211",
+     "text": "roadmap: ~/lab/projects/example/ROADMAP.md"
+    }
+   ]
+  },
+  "example_rendered": "<core_block scope=\"project/example\" label=\"core\" rev=\"7\">\n## library_map\n- ExampleLib @host-a:~/src/example-lib\n- Retriever @host-a:~/lab/retriever\n## system_map\nunits: engine=engine-7500.bin:7500; worker=worker-0001\nports: engine 7500 (dev 7520); worker 7162\n## decisions\n- Memory engine is the single authority; blocks are projections.\n## constraints\n- Loopback only; secrets never in memory; delete nothing.\n## wip\nboard: client SDK; sandbox per agent\n## links\nroadmap: ~/lab/projects/example/ROADMAP.md\n</core_block>\n",
+  "example_tokens": 131
+ },
+ "probe_set": [
+  "OpenViking source path",
+  "Agent D mirror path",
+  "agent1 live binary",
+  "Resident port",
+  "approver key location",
+  "primary engine unit",
+  "desktop-a RAM",
+  "gold v2 path",
+  "who owns the recall lane",
+  "current ROADMAP board items"
+ ],
+ "client_rules": [
+  "fetch at session start; re-send into context only when rev changes",
+  "two blocks max per turn (project + agent), user block on first turn and on change",
+  "a block is memory the agent may not edit: edits go through POST /block/propose only"
+ ]
+}

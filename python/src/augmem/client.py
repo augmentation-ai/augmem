@@ -1,0 +1,280 @@
+"""Thin, dependency-free client over the engine's loopback HTTP/JSON wire.
+
+The engine binds 127.0.0.1 only. This client never talks to any other host.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect, so a reply can never send the client to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+# One opener for every request: no redirects and no ambient proxy settings, so the loopback-only
+# policy checked in Memory.__init__ is the host that is actually contacted.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+class EngineError(RuntimeError):
+    """Raised when the engine returns an error or cannot be reached."""
+
+
+@dataclass
+class Hit:
+    id: int
+    score: float
+    text: str
+    namespace: str = ""
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _find_binary() -> str:
+    env = os.environ.get("AUGMEM_BIN")
+    if env:
+        return env
+    for name in ("augmem", "augmem-engine", "substrate"):
+        found = shutil.which(name)
+        if found:
+            return found
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        for name in ("augmem", "substrate"):
+            cand = parent / "target" / "release" / name
+            if cand.exists():
+                return str(cand)
+    raise EngineError(
+        "engine binary not found: build it with scripts/build.sh or set AUGMEM_BIN"
+    )
+
+
+def default_engine_env(models_dir: Optional[str] = None) -> Dict[str, str]:
+    """Environment for the nomic in-process encoder, from AUGMEM_MODELS or ./models."""
+    root = Path(models_dir or os.environ.get("AUGMEM_MODELS", "models")).resolve()
+    nomic = root / "nomic-embed-text-v1.5"
+    return {
+        "SUBSTRATE_ENCODER": "nomic",
+        "SUBSTRATE_TEXT_RECIPE": "nomic",
+        "SUBSTRATE_NOMIC_TRANSPORT": "inprocess",
+        "SUBSTRATE_NATIVE_WEIGHTS": str(nomic / "model.safetensors"),
+        "SUBSTRATE_NATIVE_TOKENIZER": str(nomic / "tokenizer.json"),
+    }
+
+
+BOOTSTRAP_NAMESPACE = "augmem/meta"
+_CLASSES = "# augmem default: every namespace is ambient\n"
+
+
+def _run(binary: str, args: List[str], env: Dict[str, str]) -> str:
+    out = subprocess.run([binary, *args], env=env, capture_output=True, text=True)
+    if out.returncode != 0:
+        raise EngineError(f"{' '.join(args[:1])} failed: {out.stderr[-2000:]}")
+    return out.stdout
+
+
+def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, str]:
+    """Write (once) the Nomic compatibility profile for the local weights; return its env."""
+    profile = meta / "nomic-profile.json"
+    pin_file = meta / "nomic-profile.blake3"
+    if not (profile.exists() and pin_file.exists()):
+        pin = _run(binary, ["nomic-profile", "--out", str(profile)], env).strip().splitlines()[-1]
+        pin_file.write_text(pin)
+    return {
+        "SUBSTRATE_NOMIC_COMPATIBILITY": str(profile),
+        "SUBSTRATE_NOMIC_COMPATIBILITY_BLAKE3": pin_file.read_text().strip(),
+    }
+
+
+def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path) -> None:
+    """A brand-new store has no representation era until it holds one vector, so seed one row."""
+    conf = meta / "classes.conf"
+    conf.write_text(_CLASSES)
+    seed = meta / "seed.jsonl"
+    seed.write_text(json.dumps({
+        "id": 1, "namespace": BOOTSTRAP_NAMESPACE, "content": "augmem store initialised",
+        "importance": 0.0, "actor": "system:augmem", "source": "augmem-bootstrap",
+    }) + "\n")
+    _run(binary, ["ingest", "--from", str(seed), "--store", str(store), "--conf", str(conf)], env)
+    _run(binary, ["encode", "--store", str(store)], env)
+
+
+class Memory:
+    """A handle on one local memory store.
+
+    Memory(store=PATH) starts a private engine process on a free loopback port.
+    Memory(url="http://127.0.0.1:7500") connects to an engine you already run.
+    """
+
+    def __init__(
+        self,
+        store: Optional[str] = None,
+        url: Optional[str] = None,
+        models_dir: Optional[str] = None,
+        binary: Optional[str] = None,
+        startup_timeout: float = 120.0,
+        extra_env: Optional[Dict[str, str]] = None,
+    ) -> None:
+        self._proc: Optional[subprocess.Popen] = None
+        self._stderr = None
+        if url:
+            parsed = urllib.parse.urlparse(url)
+            if parsed.scheme not in ("http", "https"):
+                raise EngineError("augmem only talks to an http(s) engine URL")
+            if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+                raise EngineError("augmem only talks to a loopback engine")
+            self.url = url.rstrip("/")
+        else:
+            if not store:
+                raise EngineError("pass store=PATH (new engine) or url=... (existing engine)")
+            binary = binary or _find_binary()
+            env = dict(os.environ)
+            env.update(default_engine_env(models_dir))
+            env.update(extra_env or {})
+            store_path = Path(store).resolve()
+            meta = Path(str(store_path) + ".augmem")
+            meta.mkdir(parents=True, exist_ok=True)
+            env.update(_ensure_profile(binary, env, meta))
+            if not store_path.exists():
+                _bootstrap_store(binary, env, store_path, meta)
+            port = _free_port()
+            # stderr goes to a temp file, not a pipe, so a chatty engine can never block on a full pipe
+            self._stderr = tempfile.TemporaryFile()
+            self._proc = subprocess.Popen(
+                [binary, "start", "--store", str(store_path), "--port", str(port)],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=self._stderr,
+            )
+            self.url = f"http://127.0.0.1:{port}"
+        self._wait_ready(startup_timeout)
+
+    # -- lifecycle -----------------------------------------------------------
+    def close(self) -> None:
+        if self._proc and self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+        self._proc = None
+        if self._stderr is not None:
+            self._stderr.close()
+            self._stderr = None
+
+    def __enter__(self) -> "Memory":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:  # best effort
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    # -- wire ----------------------------------------------------------------
+    def _request(self, method: str, path: str, body: Optional[dict] = None, timeout: float = 120.0) -> Any:
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with _OPENER.open(req, timeout=timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            try:
+                raw = e.read()
+            finally:
+                e.close()
+            try:
+                payload = json.loads(raw)
+            except ValueError:
+                payload = raw.decode(errors="replace")
+            if isinstance(payload, dict) and payload.get("retryable"):
+                return payload
+            raise EngineError(f"{method} {path} -> HTTP {e.code}: {payload}") from None
+        except (urllib.error.URLError, ConnectionError, socket.timeout) as e:
+            raise EngineError(f"engine unreachable at {self.url}: {e}") from None
+        return json.loads(raw) if raw else None
+
+    def _wait_ready(self, timeout: float) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self._proc and self._proc.poll() is not None:
+                err = ""
+                if self._stderr is not None:
+                    self._stderr.seek(0)
+                    err = self._stderr.read().decode(errors="replace")
+                raise EngineError(f"engine exited early: {err[-2000:]}")
+            try:
+                if (self._request("GET", "/alive", timeout=2) or {}).get("alive"):
+                    return
+            except EngineError:
+                pass
+            time.sleep(0.25)
+        raise EngineError("engine did not become ready in time")
+
+    # -- public API ----------------------------------------------------------
+    def store(self, text: str, namespace: str = "default", actor: Optional[str] = None,
+              retries: int = 60) -> Dict[str, Any]:
+        """Save one memory. Returns the engine's save receipt (includes the node id)."""
+        body: Dict[str, Any] = {"namespace": namespace, "content": text}
+        if actor:
+            body["actor"] = actor
+        for _ in range(retries):
+            out = self._request("POST", "/save", body)
+            if isinstance(out, dict) and out.get("retryable") and not out.get("saved"):
+                time.sleep(float(out.get("retry_after_s", 1)))
+                continue
+            return out
+        raise EngineError(f"save did not complete: {out}")
+
+    def search(self, query: str, k: int = 5, namespace: Optional[str] = None) -> List[Hit]:
+        """Hybrid (BM25 + dense) search. Returns the top-k hits with their text."""
+        q = urllib.parse.urlencode({"q": query, "k": k + 1})
+        rows = self._request("GET", f"/query?{q}") or []
+        hits: List[Hit] = []
+        for row in rows:
+            node_id, score = (row[0], row[1]) if isinstance(row, list) else (row.get("id"), row.get("score", 0.0))
+            node = self.retrieve(int(node_id)) or {}
+            ns = node.get("namespace", "")
+            if ns == BOOTSTRAP_NAMESPACE or (namespace and not ns.startswith(namespace)):
+                continue
+            hits.append(Hit(id=int(node_id), score=float(score), text=node.get("content", ""),
+                            namespace=ns, raw=node))
+            if len(hits) == k:
+                break
+        return hits
+
+    def retrieve(self, node_id: int) -> Dict[str, Any]:
+        """Fetch one stored record by id."""
+        return self._request("GET", f"/node/{int(node_id)}")
+
+    def context(self, query: str, k: int = 8) -> Any:
+        """Model-ready, source-cited context block for a question (POST /context)."""
+        return self._request("POST", "/context", {"q": query, "k": k})
+
+    def health(self) -> Any:
+        return self._request("GET", "/health")

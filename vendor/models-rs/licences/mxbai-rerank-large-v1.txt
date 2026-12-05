@@ -1,0 +1,5 @@
+model: mxbai-rerank-large-v1
+upstream: https://huggingface.co/mixedbread-ai/mxbai-rerank-large-v1
+SPDX: Apache-2.0
+verified: HF API cardData.license on 2026-10-02
+note: weights are NOT included in this repository; download them from the upstream URL above and check its licence yourself.
