@@ -242,7 +242,7 @@ mod tests {
                     })
                     .map(|_| i)
             })
-            .last()
+            .next_back()
             .expect("receipt native page");
         bytes[page * PAGE_LEN + 100] ^= 0xff;
         std::fs::write(&file, bytes).unwrap();

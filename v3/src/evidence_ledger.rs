@@ -143,8 +143,8 @@ impl<'a> Ledger<'a> {
                 return Err(bad(format!("{k} required")));
             }
         }
-        if !event.get("consent").map_or(false, Value::is_object)
-            || !event.get("payload").map_or(false, Value::is_object)
+        if !event.get("consent").is_some_and(Value::is_object)
+            || !event.get("payload").is_some_and(Value::is_object)
         {
             return Err(bad("consent and payload objects required"));
         }
@@ -467,14 +467,14 @@ pub fn admit_hindsight_batch(l: &Ledger, batch: &[Value], max_text: usize) -> Va
         let reason = if ev
             .get("supersedes_event_id")
             .and_then(Value::as_str)
-            .map_or(false, |s| !s.is_empty())
+            .is_some_and(|s| !s.is_empty())
         {
             Some("correction_requires_reviewed_repair")
         } else if ev["consent"]["memory"] != json!(true) {
             Some("consent_missing")
         } else if !ev["payload"]["text"]
             .as_str()
-            .map_or(false, |t| !t.is_empty() && t.len() <= max_text)
+            .is_some_and(|t| !t.is_empty() && t.len() <= max_text)
         {
             Some("invalid_replacement_text")
         } else if l.get(ev["event_id"].as_str().unwrap_or(""), None).is_err() {

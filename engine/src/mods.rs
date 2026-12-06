@@ -332,7 +332,7 @@ where
     G: Fn(u64) -> Option<serde_json::Value>,
 {
     // borrow (don't move): fetch is needed again below for titles
-    let hits = contradiction(text, k, |q, kk| query(q, kk), |id| fetch(id));
+    let hits = contradiction(text, k, |q, kk| query(q, kk), &fetch);
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

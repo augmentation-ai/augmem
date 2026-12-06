@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
+authors = ["Augmentation AI"]
+repository = "https://github.com/augmentation-ai/augmem"
 description = "Native Rust reranker. Reranker::score stages (HD dedupe -> lexical shortlist -> native KaLM -> guard -> calibrated tie-break), each flag-gated so the default config reproduces the reference service decision exactly. C ABI librerank.so + Rust API."
 publish = false
 

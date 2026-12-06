@@ -1,8 +1,12 @@
 # Contributing
 
-Thanks for helping. A few rules keep the project healthy:
+Thanks for helping. This project is released under the
+[Code of Conduct](CODE_OF_CONDUCT.md). A few rules keep it healthy:
 
-1. **Build and test before a PR.** `scripts/build.sh && scripts/test.sh`.
+1. **Check, build, and test before a PR.** `scripts/check.sh && scripts/build.sh && scripts/test.sh`.
+   `scripts/check.sh` runs `cargo fmt --check` on every crate and
+   `cargo clippy -- -D warnings` on the engine (feature `v3-monolith`). CI runs
+   the same checks, plus a secret scan and a `Signed-off-by` check.
 2. **Never commit data.** No real memories, chat logs, user stores, eval
    answer files or model weights. Tests use small synthetic fixtures.
 3. **Never commit secrets.** CI runs `gitleaks`; a finding fails the build.

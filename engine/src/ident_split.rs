@@ -21,7 +21,7 @@ pub fn ident_words(tok: &str) -> Option<Vec<String>> {
         return None;
     }
     let mut parts: Vec<String> = Vec::new();
-    for seg in tok.split(|c| c == '_' || c == '.') {
+    for seg in tok.split(['_', '.']) {
         if seg.is_empty() {
             continue;
         }
@@ -35,7 +35,7 @@ pub fn ident_words(tok: &str) -> Option<Vec<String>> {
                 && c.is_ascii_uppercase())
                 || (p.is_ascii_uppercase()
                     && c.is_ascii_uppercase()
-                    && n.map_or(false, |x| x.is_ascii_lowercase()));
+                    && n.is_some_and(|x| x.is_ascii_lowercase()));
             if boundary {
                 parts.push(seg[start..i].to_string());
                 start = i;

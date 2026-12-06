@@ -1180,7 +1180,7 @@ fn census_route(store: &Arc<Mutex<Store>>, path: &str) -> (u16, serde_json::Valu
             .unwrap();
         st = g;
     }
-    if !wait && st.value.as_ref().map_or(true, |_| st.stamp_end != cur) && !st.computing {
+    if !wait && st.value.as_ref().is_none_or(|_| st.stamp_end != cur) && !st.computing {
         drop(st);
         census_kick(store);
         st = m.lock().unwrap();
@@ -2141,22 +2141,22 @@ fn install_refreshed_index_with(
                 return None;
             }
             let new = ix.take()?;
-            Some(std::mem::replace(wl, Some((stamped, new))))
+            Some(wl.replace((stamped, new)))
         };
     let outcome = loop {
         match idx.try_write() {
-            Ok(mut wl) => break swap(&mut *wl, &mut ix),
+            Ok(mut wl) => break swap(&mut wl, &mut ix),
             Err(std::sync::TryLockError::WouldBlock) if started.elapsed() < patience => {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             Err(std::sync::TryLockError::Poisoned(p)) => {
                 let mut wl = p.into_inner();
-                break swap(&mut *wl, &mut ix);
+                break swap(&mut wl, &mut ix);
             }
             Err(_) => {
                 eprintln!("augmem: index swap: try_write starved past the {} ms patience; blocking write (new readers queue until it lands)", patience.as_millis());
                 let mut wl = idx.write().unwrap_or_else(|p| p.into_inner());
-                break swap(&mut *wl, &mut ix);
+                break swap(&mut wl, &mut ix);
             }
         }
     };
@@ -2396,7 +2396,7 @@ fn drain_headers_with_length<R: BufRead>(reader: &mut R) -> Result<Option<usize>
                 context_deadline::set_actor(value);
             }
             crate::acl::note_header(name, value);
-            if name.to_ascii_lowercase() == "content-length" {
+            if name.eq_ignore_ascii_case("content-length") {
                 if length.is_some() {
                     return Err(HeaderError::Incomplete); // duplicate
                 }
@@ -2628,7 +2628,7 @@ fn handle(
             return respond(&mut stream, code, &body);
         }
         let len = content_length(&headers);
-        let (code, body) = channels_route(bare_path, &path, method, len, &mut reader);
+        let (code, body) = channels_route(bare_path, path, method, len, &mut reader);
         return respond(&mut stream, code, &body);
     }
     if bare_path == "/ingest" {
@@ -4195,7 +4195,7 @@ fn route_inner(
             };
             if index_missing {
                 if lowmemory_refresh_enabled() {
-                    refresh_if_stale(store, idx, &rebuilding, false);
+                    refresh_if_stale(store, idx, rebuilding, false);
                 }
                 return (
                     503,
@@ -4212,7 +4212,7 @@ fn route_inner(
             if crate::store::index_equiv_from_env() {
                 catch_up_recent_nodes(store, idx);
             }
-            refresh_if_stale(store, idx, &rebuilding, bare == "/query");
+            refresh_if_stale(store, idx, rebuilding, bare == "/query");
             context_checkpoint!(2);
             catch_up_recent_nodes(store, idx);
             // L20: min_stamp: wait (capped by SUBSTRATE_MIN_STAMP_WAIT_MS, by the request budget, and by client hangup) until the
@@ -5011,7 +5011,8 @@ fn route_inner(
                                                         detail["kalm_recall"] = serde_json::json!({"outcome": "margin_len_mismatch", "fail_open": true});
                                                     }
                                                     Err(e) => {
-                                                        let outcome = if format!("{e}")
+                                                        let outcome = if e
+                                                            .to_string()
                                                             .to_lowercase()
                                                             .contains("deadline")
                                                         {
@@ -5126,10 +5127,8 @@ fn route_inner(
                                                 .unwrap_or(12);
                                         let mut miss: Vec<(u64, Option<Vec<String>>)> = Vec::new();
                                         {
-                                            let cg = cache
-                                                .lock()
-                                                .map(|g| g)
-                                                .unwrap_or_else(|e| e.into_inner());
+                                            let cg =
+                                                cache.lock().unwrap_or_else(|e| e.into_inner());
                                             for id in sl.iter() {
                                                 if let Some((_, units)) = cg.get(id) {
                                                     let _ = units;
@@ -5222,10 +5221,7 @@ fn route_inner(
                                             }
                                         }
                                         // score from cache (pure cosine, no encoder)
-                                        let cg = cache
-                                            .lock()
-                                            .map(|g| g)
-                                            .unwrap_or_else(|e| e.into_inner());
+                                        let cg = cache.lock().unwrap_or_else(|e| e.into_inner());
                                         let doc_cos: Vec<Option<f64>> = sl
                                             .iter()
                                             .map(|id| {
@@ -5693,7 +5689,7 @@ fn route_inner(
                     // (organization None and not under another project's namespace). Over-fetch
                     // already happened via k_pool (k*4 cap 200) set before lane selection.
                     let h = if let Some(scope_key) = project_scope_active.as_ref() {
-                        let allowed = project_scope_allowed_ids(&store, scope_key);
+                        let allowed = project_scope_allowed_ids(store, scope_key);
                         let filtered: Vec<(u64, f64)> = h
                             .into_iter()
                             .filter(|(id, _)| allowed.contains(id))
@@ -7080,7 +7076,7 @@ fn route_inner(
                                     if let Some(item) =
                                         companion_candidates.iter().find(|c| c.node.id == id)
                                     {
-                                        input3["hits"].as_array_mut().map(|hits| {
+                                        if let Some(hits) = input3["hits"].as_array_mut() {
                                             hits.push(crate::context::v3_companion_hit(
                                                 item,
                                                 reference["content_blake3"]
@@ -7088,7 +7084,7 @@ fn route_inner(
                                                     .unwrap_or("unknown"),
                                                 observed_at as i64,
                                             ))
-                                        });
+                                        }
                                         context.ids.push(id);
                                         v3_node_ids.push(id);
                                     }
@@ -7101,9 +7097,9 @@ fn route_inner(
                                 for reference in source_refs.as_array_mut().into_iter().flatten() {
                                     reference["kind"] = serde_json::json!("ranked_center");
                                 }
-                                source_refs
-                                    .as_array_mut()
-                                    .map(|all| all.extend(companion_refs.iter().cloned()));
+                                if let Some(all) = source_refs.as_array_mut() {
+                                    all.extend(companion_refs.iter().cloned())
+                                }
                                 resp["context"] = serde_json::json!(context.text);
                                 resp["ids"] = serde_json::json!(context.ids);
                                 resp["source_refs"] = source_refs.clone();
@@ -7202,9 +7198,9 @@ fn route_inner(
                             for reference in source_refs.as_array_mut().into_iter().flatten() {
                                 reference["kind"] = serde_json::json!("ranked_center");
                             }
-                            source_refs
-                                .as_array_mut()
-                                .map(|all| all.extend(companion_refs.iter().cloned()));
+                            if let Some(all) = source_refs.as_array_mut() {
+                                all.extend(companion_refs.iter().cloned())
+                            }
                             resp["context"] = serde_json::json!(context.text);
                             resp["ids"] = serde_json::json!(context.ids);
                             resp["source_refs"] = source_refs.clone();
@@ -8131,7 +8127,7 @@ fn ingest_route(
             }
         };
         enc_secs += te.elapsed().as_secs_f64();
-        for (r, rep) in batch.iter_mut().zip(reps.into_iter()) {
+        for (r, rep) in batch.iter_mut().zip(reps) {
             r.node.representation = Some(rep);
         }
         // ---- 4+5. commit, then append to the served index, BOTH under the

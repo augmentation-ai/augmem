@@ -96,7 +96,7 @@ pub fn run(store: &str, dry_run: bool) {
             continue;
         }
         n.valid_from = vf;
-        if st.put_node(&mut n).is_ok() {
+        if st.put_node(&n).is_ok() {
             updated += 1;
         }
     }

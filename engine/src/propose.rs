@@ -121,7 +121,7 @@ pub fn atomic_facts(text: &str) -> Vec<String> {
         for (i, &c) in chars.iter().enumerate() {
             cur.push(c);
             let boundary = matches!(c, '.' | ';' | '!' | '?')
-                && chars.get(i + 1).map_or(true, |n| n.is_whitespace());
+                && chars.get(i + 1).is_none_or(|n| n.is_whitespace());
             if boundary {
                 push_fact(&mut out, &mut seen, &cur);
                 cur.clear();
@@ -140,7 +140,7 @@ fn push_fact(out: &mut Vec<String>, seen: &mut BTreeSet<String>, raw: &str) {
         }
     }
     let norm: String = s
-        .trim_end_matches(|c: char| matches!(c, '.' | ';' | '!' | '?' | ',' | ':'))
+        .trim_end_matches(['.', ';', '!', '?', ',', ':'])
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

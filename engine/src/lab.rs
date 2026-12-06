@@ -98,6 +98,8 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Rng(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
     }
+    // SplitMix step, not `Iterator::next`. The name is shared with the other generator.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -1817,7 +1819,7 @@ fn adjudicate(item: &mut Item, gold_texts: &[String]) {
         return;
     }
     item.adjudicated = true;
-    item.adjudication_note = format!("{bearing} gold(s) bear the answer").into();
+    item.adjudication_note = format!("{bearing} gold(s) bear the answer");
 }
 
 pub fn generate_corpus(store: &mut Store, plan: &Plan) -> Result<GeneratedCorpus> {

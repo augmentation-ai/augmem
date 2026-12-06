@@ -701,8 +701,7 @@ pub fn bind_captured_observations(
             .ok_or("receipt missing rendered byte count")? as usize;
         let expected_effective = capture.requested_budget_bytes.min(V3_DELIVERY_BUDGET_MAX);
         if effective != expected_effective
-            || effective < 512
-            || effective > V3_DELIVERY_BUDGET_MAX
+            || !(512..=V3_DELIVERY_BUDGET_MAX).contains(&effective)
             || context_bytes.len() > effective
             || rendered != context_bytes.len()
         {

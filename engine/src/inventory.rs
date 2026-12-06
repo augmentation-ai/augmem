@@ -476,10 +476,7 @@ fn exclusion(n: &Node, locked: bool) -> Option<&'static str> {
     if PROTECTED_NS.iter().any(|p| ns_under(&n.namespace, p)) {
         return Some("protected_namespace");
     }
-    if n.source
-        .as_deref()
-        .map_or(false, |s| s.starts_with("owner:"))
-    {
+    if n.source.as_deref().is_some_and(|s| s.starts_with("owner:")) {
         return Some("owner_source");
     }
     if n.reach == crate::node::Reach::Withheld {
@@ -540,7 +537,7 @@ struct NodeMeta {
 }
 
 fn class_str(n: &Node) -> String {
-    serde_json::to_value(&n.class)
+    serde_json::to_value(n.class)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
@@ -614,10 +611,7 @@ fn dup_candidate(n: &Node) -> bool {
         && n.block.is_none()
         && n.reach != crate::node::Reach::Withheld
         && !PROTECTED_NS.iter().any(|p| ns_under(&n.namespace, p))
-        && !n
-            .source
-            .as_deref()
-            .map_or(false, |s| s.starts_with("owner:"))
+        && !n.source.as_deref().is_some_and(|s| s.starts_with("owner:"))
         && record_class(n).is_none()
 }
 
@@ -1072,7 +1066,7 @@ fn build_lines(store: &Store, reg: &Registry, sc: Scan) -> Vec<Line> {
         });
     }
 
-    lines.sort_by(|a, b| (a.rank, a.node_id).cmp(&(b.rank, b.node_id)));
+    lines.sort_by_key(|a| (a.rank, a.node_id));
     lines
 }
 

@@ -485,7 +485,7 @@ fn applicable(sources: &[ValidatedSource], at: i64) -> bool {
     !sources.is_empty()
         && sources
             .iter()
-            .all(|s| s.valid_from <= at && s.valid_to.map_or(true, |end| at < end))
+            .all(|s| s.valid_from <= at && s.valid_to.is_none_or(|end| at < end))
 }
 
 fn tick(steps: &mut usize, max_steps: usize) -> bool {

@@ -1,5 +1,9 @@
 # augmem
 
+[![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
+[![MCP](https://img.shields.io/badge/MCP-stdio-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
+
 **A local, self-hosted long-term memory engine for AI agents.** Rust core,
 no LLM in the retrieval path, loopback-only, no telemetry. Python client
 included.
@@ -73,7 +77,7 @@ knowledge-update 94.9%, temporal-reasoning 94.7%, single-session-preference
 
 ## Quickstart (about 10 minutes, mostly the first build)
 
-Needs Rust 1.100 or newer (stable; candle-core 0.11.1 does not compile on 1.89), Python 3.9+, ~1 GB disk.
+Needs Rust 1.100 or newer (`rust-toolchain.toml` pins 1.100.1; candle-core 0.11.1 does not compile on 1.89), Python 3.9+, and about 1 GB of disk.
 
 ```bash
 git clone https://github.com/augmentation-ai/augmem && cd augmem
@@ -106,6 +110,46 @@ refuses non-loopback URLs and does not follow redirects or use proxy settings.
 The engine's HTTP interface is unauthenticated: loopback is not a per-user
 boundary, so do not run it on a shared host (see [SECURITY.md](SECURITY.md)).
 
+## MCP
+
+The binary speaks the [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18)
+(revision 2025-06-18) on stdin/stdout. It does not open a port in this mode.
+`--mcp` is the command, so it comes first:
+
+```bash
+target/release/augmem --mcp --store /absolute/path/to/my.store
+```
+
+`tools/list` advertises three tools:
+
+| Tool | Use it for |
+|---|---|
+| `memory_context` | Retrieval. Same scoped pipeline as the HTTP context route. Pass `query` (required) and optionally `k`, `ns`, and `render` (`v2` or `v3`). |
+| `memory_save` | Write one record. Requires `namespace` and `content`. |
+| `memory_query` | Lexical BM25 only. This is not the hybrid pipeline. |
+
+Dense retrieval uses the in-process nomic encoder. From the repository root,
+after `scripts/build.sh` and `scripts/fetch-models.sh`:
+
+```bash
+export SUBSTRATE_ENCODER=nomic
+export SUBSTRATE_TEXT_RECIPE=nomic
+export SUBSTRATE_NOMIC_TRANSPORT=inprocess
+export SUBSTRATE_NATIVE_WEIGHTS="$PWD/models/nomic-embed-text-v1.5/model.safetensors"
+export SUBSTRATE_NATIVE_TOKENIZER="$PWD/models/nomic-embed-text-v1.5/tokenizer.json"
+pin="$(target/release/augmem nomic-profile --out "$PWD/models/nomic-profile.json")"
+export SUBSTRATE_NOMIC_COMPATIBILITY="$PWD/models/nomic-profile.json"
+export SUBSTRATE_NOMIC_COMPATIBILITY_BLAKE3="$pin"
+target/release/augmem --mcp --store "$PWD/my.store"
+```
+
+A store created by the Python client already has this profile beside it, in
+`<store>.augmem/nomic-profile.json`, with the pin in
+`<store>.augmem/nomic-profile.blake3`. Point the two `SUBSTRATE_NOMIC_COMPATIBILITY*`
+variables at those files when you open that store. An MCP client config
+passes the same command, arguments, and environment. Use absolute paths.
+The in-house encoder adapter is not part of this release; leave it unset.
+
 ## Reproducing the benchmark
 
 **Free, local, retrieval-only check** (no API keys, nothing leaves the machine):
@@ -136,6 +180,19 @@ build's own sealed result.
 | `models-rs-kalm-ssd/`, `vendor/` | optional KaLM reranker and model runtime |
 | `python/` | `augmem` Python client |
 | `bench/`, `examples/`, `scripts/` | benchmark helpers, examples, build/test/fetch |
+
+## Development
+
+```bash
+scripts/check.sh     # cargo fmt --check, then clippy -D warnings
+scripts/build.sh
+scripts/test.sh
+```
+
+Contributions need a Developer Certificate of Origin sign-off on every commit
+(`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md),
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md).
+Release notes for 0.1.0 are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 

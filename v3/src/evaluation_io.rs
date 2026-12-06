@@ -63,7 +63,7 @@ fn identity(m: &Manifest) -> EvaluationIdentity {
 }
 
 fn parse_args(args: &[String]) -> Result<BTreeMap<String, String>, String> {
-    if args.len() % 2 != 0 {
+    if !args.len().is_multiple_of(2) {
         return Err("every option requires exactly one value".into());
     }
     let mut out = BTreeMap::new();

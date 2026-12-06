@@ -346,6 +346,9 @@ impl AugmemDb {
             .read(true)
             .write(true)
             .create(true)
+            // Existing files are stores. Truncate stays off (also the std default);
+            // turning it on would erase a live database at open.
+            .truncate(false)
             .open(path)?;
         // Recovery may truncate an uncommitted tail. Exclude every other
         // cooperating writer before inspecting or changing the file.
@@ -1298,7 +1301,7 @@ impl AugmemDb {
     /// (zero record reads, zero value materialisation).
     pub fn max_key8_of(&self, table: &str) -> u64 {
         let mut max = 0u64;
-        for ((t, k), _) in self.dir.iter() {
+        for (t, k) in self.dir.keys() {
             if t == table && k.len() == 8 {
                 let id = u64::from_be_bytes(k.as_slice().try_into().unwrap());
                 if id > max {

@@ -91,7 +91,7 @@ pub struct Weights {
     pub truncate_tokens: usize,
     /// THE PASSAGE ARM. 0 = whole document as one unit (today's behaviour).
     /// >0 = split the body into passages of this many tokens; each passage is
-    /// its own scoring unit and carries the title and namespace as a header.
+    /// > its own scoring unit and carries the title and namespace as a header.
     pub passage_len: usize,
     /// THE ABSTENTION FLOOR. A candidate scoring below this is not emitted at
     /// all, so the system returns nothing rather than its least-bad guess.
@@ -2472,7 +2472,7 @@ impl Index {
                     // never by position: v is score-ordered, ns_of_unit is
                     // unit-order — indexing one with the other's subscript is
                     // the bug that made the first arm run bit-identical.
-                    if let Some(&ns) = id_ns.get(&_id) {
+                    if let Some(&ns) = id_ns.get(_id) {
                         if day_ns.contains(&ns) {
                             *sc *= 1.0 + w.daybridge;
                         }
@@ -4248,7 +4248,7 @@ fn grade_set_gold_retrieval(
             });
             v
         } else {
-            full.iter().copied().collect()
+            full.to_vec()
         };
         for (id, s) in &full {
             // TAGPRIOR multipliers are already baked into `full` above.
@@ -5232,14 +5232,14 @@ fn ppr_boost(
             }
         }
     }
-    edges.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    edges.sort_by_key(|a| (a.0, a.1));
     edges.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
 
     if edges.is_empty() {
         // No pileup structure: r = s (the prereg's disclosed degenerate case).
         let sum: f64 = pool.iter().map(|&vi| v[vi].1.max(0.0)).sum();
         let uniform = 1.0 / pool_n as f64;
-        for (_i, &vi) in pool.iter().enumerate() {
+        for &vi in pool.iter() {
             let s = if sum > 0.0 {
                 v[vi].1.max(0.0) / sum
             } else {
@@ -6002,7 +6002,7 @@ mod gold_retrieval_tests {
             "t",
             0,
         );
-        new.valid_from = NOW_ANCHOR_DEFAULT - 1 * 86_400;
+        new.valid_from = NOW_ANCHOR_DEFAULT - 86_400;
         old.superseded_by = Some(2);
         let mut other = Node::new(
             3,

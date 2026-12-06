@@ -416,7 +416,11 @@ pub fn step(
     // 2. propose ONE bounded step and shadow-measure it
     let fl = floor();
     let up = obj < fl;
-    let knobs: [u8; 2] = if s.rev % 2 == 0 { [0, 1] } else { [1, 0] };
+    let knobs: [u8; 2] = if s.rev.is_multiple_of(2) {
+        [0, 1]
+    } else {
+        [1, 0]
+    };
     let mut cand = None;
     for kn in knobs {
         let (d, b) = match (kn, up) {

@@ -393,7 +393,10 @@ pub fn produce(
         });
     }
     let valid_end = sb.end();
-    if from_off % PAGE_LEN as u64 != 0 || from_off < 2 * PAGE_LEN as u64 || from_off > valid_end {
+    if !from_off.is_multiple_of(PAGE_LEN as u64)
+        || from_off < 2 * PAGE_LEN as u64
+        || from_off > valid_end
+    {
         return Err(ShipError::Anchor(format!(
             "offset {from_off} outside the sealed range (valid end {valid_end})"
         )));

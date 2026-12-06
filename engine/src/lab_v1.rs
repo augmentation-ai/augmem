@@ -93,6 +93,8 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Rng(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
     }
+    // SplitMix step, not `Iterator::next`. The name is shared with the other generator.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -419,7 +421,7 @@ pub fn generate_v1(
             nonce: nn,
         });
         id += 1;
-        if id % 5000 == 0 {
+        if id.is_multiple_of(5000) {
             store.commit()?;
         }
     }
@@ -459,7 +461,7 @@ pub fn generate_v1(
             store.put_node(&n)?;
             id += 1;
             made += 1;
-            if made % 5000 == 0 {
+            if made.is_multiple_of(5000) {
                 store.commit()?;
             }
         }
@@ -503,7 +505,7 @@ pub fn generate_v1(
             store.put_node(&n)?;
             id += 1;
             made += 1;
-            if made % 5000 == 0 {
+            if made.is_multiple_of(5000) {
                 store.commit()?;
             }
         }
@@ -538,7 +540,7 @@ pub fn generate_v1(
         id += 1;
         made += 1;
         bg += 1;
-        if made % 5000 == 0 {
+        if made.is_multiple_of(5000) {
             store.commit()?;
         }
     }

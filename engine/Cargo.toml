@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
+authors = ["Augmentation AI"]
+repository = "https://github.com/augmentation-ai/augmem"
 description = "The substrate engine. One store, one engine, one grader."
 
 # DEPENDENCY POLICY: build as much as practical in-tree.
@@ -71,6 +73,49 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Baseline for `cargo clippy -- -D warnings`. The lints named here already
+# fire across the lib and the binary, which compile the same modules twice.
+# Anything not listed still fails the build. Automatic rewrites that do not
+# compile (chunks_exact -> as_chunks) stay allowed rather than forced.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    "cfg(feature, values(\"rm2_tree\"))",
+] }
+dead_code = "allow"
+unused = { level = "allow", priority = -1 }
+unused_must_use = "allow"
+private_interfaces = "allow"
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+items_after_test_module = "allow"
+doc_lazy_continuation = "allow"
+doc_overindented_list_items = "allow"
+empty_line_after_doc_comments = "allow"
+chunks_exact_to_as_chunks = "allow"
+field_reassign_with_default = "allow"
+manual_is_multiple_of = "allow"
+needless_borrows_for_generic_args = "allow"
+cloned_ref_to_slice_refs = "allow"
+while_let_loop = "allow"
+unnecessary_unwrap = "allow"
+useless_format = "allow"
+clone_on_copy = "allow"
+unnecessary_map_or = "allow"
+unnecessary_get_then_check = "allow"
+useless_vec = "allow"
+int_plus_one = "allow"
+needless_range_loop = "allow"
+bool_assert_comparison = "allow"
+ok_expect = "allow"
+manual_range_contains = "allow"
+redundant_locals = "allow"
+unnecessary_sort_by = "allow"
+explicit_counter_loop = "allow"
+collapsible_match = "allow"
+needless_as_bytes = "allow"
 
 # The kalm fold. Path deps into the
 # harness build tree; enabled ONLY via --features kalm.

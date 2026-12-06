@@ -21,5 +21,7 @@ commercial licensing, contact **hello@augmentationai.com**.
 Third-party components and model artifacts remain under their identified
 licences; see [MODELS.md](MODELS.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `vendor/models-rs/licences/`.
 
-Contributions are accepted only after the contributor accepts the Contributor
-Licence Agreement in [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are accepted under AGPL-3.0-or-later. Every commit must carry a
+Developer Certificate of Origin sign-off, as described in
+[CONTRIBUTING.md](CONTRIBUTING.md). There is no separate contributor licence
+agreement.

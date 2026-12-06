@@ -22,4 +22,5 @@ pip install ./python
 
 The engine binary is found via `AUGMEM_BIN`, then `augmem`/`augmem-engine`
 on `PATH`, then `../target/release/augmem` in a source checkout. See the
-top-level README for building it and fetching the embedding model.
+top-level README for building it, fetching the embedding model, and speaking
+MCP over stdio (`augmem --mcp`).

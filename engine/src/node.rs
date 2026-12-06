@@ -222,18 +222,14 @@ pub enum ReachReason {
 /// V2 SPEC 3.8: files and images are FIRST-CLASS NODES, not attachments bolted onto a text store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum Kind {
+    #[default]
     Text,
     File,
     Image,
     Message,
     Code,
-}
-
-impl Default for Kind {
-    fn default() -> Self {
-        Kind::Text
-    }
 }
 
 /// MEM_TYPE -- WHICH OF THE TWO STORES THIS ROW BELONGS TO.
@@ -267,6 +263,7 @@ impl Default for Kind {
 /// evidence is inventing the label it needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum MemType {
     /// FAST STORE. A thing that happened, at a time, to someone. Conversation
     /// turns, handoffs, session records, run logs.
@@ -288,13 +285,8 @@ pub enum MemType {
     /// FAST STORE. A heartbeat or a snapshot. Fast and cheap to lose.
     SystemStatus,
     /// The writer said nothing. NOT episodic by default -- see the type docs.
+    #[default]
     Unknown,
-}
-
-impl Default for MemType {
-    fn default() -> Self {
-        MemType::Unknown
-    }
 }
 
 impl MemType {

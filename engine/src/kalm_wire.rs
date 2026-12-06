@@ -2742,7 +2742,9 @@ pub fn recall_fuse_with(margins: &[f32], alpha: f64, penalty: &[f64]) -> Vec<usi
     let mean = mf.iter().sum::<f64>() / n as f64;
     let var = mf.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / n as f64;
     let mut sd = var.sqrt();
-    if !(sd > 1e-9) {
+    // NaN and a non-positive spread both fall back to 1. `sd <= 1e-9` is false
+    // for NaN, which would leak NaN into every blended score.
+    if sd.partial_cmp(&1e-9) != Some(std::cmp::Ordering::Greater) {
         sd = 1.0;
     }
     let mut s: Vec<(f64, usize)> = (0..n)
@@ -2970,7 +2972,7 @@ pub fn recall_apply_typed(
     let texts = docs(&head_ids);
     let mut ids: Vec<u64> = Vec::new();
     let mut tx: Vec<String> = Vec::new();
-    for (id, t) in head_ids.iter().zip(texts.into_iter()) {
+    for (id, t) in head_ids.iter().zip(texts) {
         if let Some(t) = t {
             if !t.trim().is_empty() {
                 ids.push(*id);

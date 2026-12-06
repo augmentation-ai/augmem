@@ -142,7 +142,7 @@ pub(super) static PROBE_SKIPS: AtomicUsize = AtomicUsize::new(0);
 
 fn note_probe_skip(what: &str, why: WaitErr) {
     let n = PROBE_SKIPS.fetch_add(1, Ordering::Relaxed) + 1;
-    if n <= 20 || n % 100 == 0 {
+    if n <= 20 || n.is_multiple_of(100) {
         eprintln!("augmem: freshness probe skipped ({what}: {why:?}) (#{n}); serving the current snapshot");
     }
 }
@@ -287,7 +287,7 @@ pub(super) fn sweep(now: Instant, grace: Duration) {
         if now.saturating_duration_since(since) >= grace && !e.forced.swap(true, Ordering::AcqRel) {
             e.peer.shutdown_both();
             let n = FORCED.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 20 || n % 100 == 0 {
+            if n <= 20 || n.is_multiple_of(100) {
                 eprintln!(
                     "augmem: conn-watch: handler still running {} ms after its client left (connection age {} ms); socket shut down (#{n}); the handler finishes its work and frees its slot when it can",
                     now.saturating_duration_since(since).as_millis(),

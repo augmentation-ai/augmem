@@ -276,7 +276,7 @@ fn fixture_reproduces_the_miss_and_the_lane_recovers_inflection() {
     let j = d.to_json();
     assert_eq!(j["lane"], "lex_variant");
     assert_eq!(j["status"], "admitted");
-    assert!(j["probes"].as_array().unwrap().len() >= 1);
+    assert!(!j["probes"].as_array().unwrap().is_empty());
 }
 
 #[test]

@@ -29,3 +29,7 @@ dist/
 build/
 # test scratch written by engine tests
 v3/evaluation/
+# editor
+.DS_Store
+*.swp
+*~

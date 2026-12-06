@@ -164,7 +164,7 @@ pub fn credential_shaped(s: &str) -> bool {
                 d += 1;
             }
             let lead_ok =
-                d >= 8 && d <= 10 && (i - d == 0 || !b[i - d - 1].is_ascii_alphanumeric());
+                (8..=10).contains(&d) && (i - d == 0 || !b[i - d - 1].is_ascii_alphanumeric());
             if lead_ok {
                 let t = b[i + 1..]
                     .iter()
@@ -424,7 +424,7 @@ pub fn is_code_expression(v: &str, quote: Option<u8>) -> bool {
     let lower = v.to_ascii_lowercase();
 
     // 1. Strict call or index syntax: e.g. `db.Column(...)`, `data.get(...)`, `request.form[...]`
-    if let Some(open_idx) = v.find(|c| c == '(' || c == '[') {
+    if let Some(open_idx) = v.find(['(', '[']) {
         if open_idx == 0 {
             return false;
         }
@@ -499,11 +499,7 @@ pub fn is_code_expression(v: &str, quote: Option<u8>) -> bool {
     // 3. Plain unquoted identifiers (no parens, brackets, dots):
     //    ONLY exempt language keywords/null/self OR known non-secret variable references.
     //    NEVER arbitrary unquoted values (e.g. hunter2, secret, 9f8e7d6c5b4a3210).
-    if CODE_KEYWORDS.contains(&lower.as_str()) || KNOWN_CODE_VARS.contains(&lower.as_str()) {
-        return true;
-    }
-
-    false
+    CODE_KEYWORDS.contains(&lower.as_str()) || KNOWN_CODE_VARS.contains(&lower.as_str())
 }
 
 fn is_word(b: u8) -> bool {

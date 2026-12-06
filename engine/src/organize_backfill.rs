@@ -409,7 +409,7 @@ pub fn run(store: &mut Store, opts: &Opts, report_path: Option<&str>) -> Result<
     }
 
     // ---- canonicalize: slug -> proj_ id via alias map ----
-    for (_id, (key, _rule)) in updates.iter_mut() {
+    for (key, _rule) in updates.values_mut() {
         if !key.starts_with("proj_") {
             if let Some(canonical) = rep.alias_map.get(key.as_str()) {
                 *key = canonical.clone();
@@ -460,7 +460,7 @@ pub fn run(store: &mut Store, opts: &Opts, report_path: Option<&str>) -> Result<
         // the organization field we just set — verify by re-reading each
         // updated row and comparing content/title/namespace/created_at.
         let mut content_ok = true;
-        for (id, _) in &updates {
+        for id in updates.keys() {
             if let Ok(Some(raw)) = store.get_raw("nodes", &id.to_be_bytes()) {
                 if let Ok(n) = serde_json::from_slice::<Node>(&raw) {
                     if let Some(orig) = rows.iter().find(|r| r.id == *id) {

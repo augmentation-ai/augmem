@@ -438,10 +438,7 @@ fn prio_is_identity_without_a_clear_coverage_leader() {
         !prio_order("owner of resident", &same, 2).1,
         "uniform coverage keeps pre-rank order"
     );
-    assert_eq!(
-        prio_order("owner", &texts[..3].to_vec(), 2).0,
-        vec![0, 1, 2]
-    );
+    assert_eq!(prio_order("owner", &texts[..3], 2).0, vec![0, 1, 2]);
     assert!(!prio_order("", &texts, 2).1);
 }
 
