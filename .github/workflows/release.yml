@@ -34,7 +34,7 @@ jobs:
             archive: tar.gz
             bin_name: augmem
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-15-intel
             archive: tar.gz
             bin_name: augmem
     runs-on: ${{ matrix.os }}
