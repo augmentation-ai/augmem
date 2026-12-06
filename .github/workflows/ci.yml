@@ -43,6 +43,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          # pull_request otherwise checks out GitHub's synthetic merge commit,
+          # which has no Signed-off-by line.
+          ref: ${{ github.event.pull_request.head.sha }}
       - name: Require Signed-off-by on every new commit
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -56,7 +59,7 @@ jobs:
               git log -1 --format='%h %s' "$sha"
               missing=1
             fi
-          done < <(git rev-list "${BASE}..HEAD")
+          done < <(git rev-list --no-merges "${BASE}..HEAD")
           exit "$missing"
 
   rust:
