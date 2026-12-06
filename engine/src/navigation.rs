@@ -212,15 +212,29 @@ impl Registry {
 
 fn load_registry(path: &std::path::Path) -> Result<Registry, String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     if !path.is_absolute() {
         return Err("registry path must be absolute".into());
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| format!("registry open: {e}"))?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| format!("registry open: {e}"))?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let lm = std::fs::symlink_metadata(path).map_err(|e| format!("registry stat: {e}"))?;
+        if lm.file_type().is_symlink() {
+            return Err("registry must not be a symlink".into());
+        }
+        std::fs::OpenOptions::new()
+            .read(true)
+            .open(path)
+            .map_err(|e| format!("registry open: {e}"))?
+    };
     let meta = file
         .metadata()
         .map_err(|e| format!("registry metadata: {e}"))?;
@@ -370,9 +384,12 @@ mod registry_bounds_tests {
         assert!(load_registry(&p).unwrap().is_empty());
         assert!(load_registry(std::path::Path::new("relative.json")).is_err());
         assert!(load_registry(&d).is_err());
-        let link = d.join("link");
-        std::os::unix::fs::symlink(&p, &link).unwrap();
-        assert!(load_registry(&link).is_err());
+        #[cfg(unix)]
+        {
+            let link = d.join("link");
+            std::os::unix::fs::symlink(&p, &link).unwrap();
+            assert!(load_registry(&link).is_err());
+        }
         std::fs::write(&p, vec![b' '; REGISTRY_MAX_BYTES + 1]).unwrap();
         assert!(load_registry(&p).is_err());
         assert!(Registry::parse(&vec![b' '; REGISTRY_MAX_BYTES + 1]).is_err());

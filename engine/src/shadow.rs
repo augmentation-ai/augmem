@@ -341,6 +341,11 @@ fn inode_of(p: &Path) -> u64 {
     std::fs::metadata(p).map(|m| m.ino()).unwrap_or(0)
 }
 
+#[cfg(not(unix))]
+fn inode_of(_p: &Path) -> u64 {
+    0
+}
+
 impl Tailer {
     pub fn open(path: &Path, state: &Path, from_end: bool) -> Tailer {
         let mut t = Tailer {

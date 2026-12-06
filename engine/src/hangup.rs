@@ -21,6 +21,7 @@
 use std::cell::RefCell;
 use std::io::ErrorKind;
 use std::net::{Shutdown, TcpStream};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -47,6 +48,7 @@ pub(super) fn enabled() -> bool {
 
 /// True when the kernel reports the peer gone: EOF (FIN received, our side CLOSE-WAIT) or a socket error
 /// (ECONNRESET, EPIPE, ETIMEDOUT, ...). Never blocks, never consumes data.
+#[cfg(unix)]
 pub(super) fn peer_closed(fd: RawFd) -> bool {
     let mut b = 0u8;
     // SAFETY: one-byte stack buffer, valid for the call; MSG_PEEK leaves the queue untouched.
@@ -70,12 +72,18 @@ pub(super) fn peer_closed(fd: RawFd) -> bool {
     )
 }
 
+#[cfg(not(unix))]
+pub(super) fn peer_closed(_fd: i32) -> bool {
+    false
+}
+
 pub(super) enum Probe {
     Alive,
     Eof,
     Reset,
 }
 /// Like `peer_closed` but tells FIN (Eof) from RST/EPIPE/ETIMEDOUT (Reset). Never consumes data.
+#[cfg(unix)]
 pub(super) fn probe(fd: RawFd) -> Probe {
     let mut b = 0u8;
     let n = unsafe {
@@ -101,7 +109,14 @@ pub(super) fn probe(fd: RawFd) -> Probe {
         _ => Probe::Reset,
     }
 }
+
+#[cfg(not(unix))]
+pub(super) fn probe(_fd: i32) -> Probe {
+    Probe::Alive
+}
+
 /// tcp_info.tcpi_state (u8 at byte offset 0 of struct tcp_info): 7 = TCP_CLOSE, 8 = TCP_CLOSE_WAIT.
+#[cfg(target_os = "linux")]
 pub(super) fn tcp_state(fd: RawFd) -> Option<u8> {
     let mut buf = [0u8; 256];
     let mut len = buf.len() as libc::socklen_t;
@@ -119,7 +134,19 @@ pub(super) fn tcp_state(fd: RawFd) -> Option<u8> {
     }
     Some(buf[0])
 }
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(super) fn tcp_state(_fd: RawFd) -> Option<u8> {
+    None
+}
+
+#[cfg(not(unix))]
+pub(super) fn tcp_state(_fd: i32) -> Option<u8> {
+    None
+}
+
 /// Milliseconds since the last data segment arrived on `fd`: tcp_info.tcpi_last_data_recv (u32 at byte offset 52 of struct tcp_info).
+#[cfg(target_os = "linux")]
 pub(super) fn last_data_recv_ms(fd: RawFd) -> Option<u64> {
     let mut buf = [0u8; 256];
     let mut len = buf.len() as libc::socklen_t;
@@ -136,6 +163,16 @@ pub(super) fn last_data_recv_ms(fd: RawFd) -> Option<u64> {
         return None;
     }
     Some(u32::from_ne_bytes([buf[52], buf[53], buf[54], buf[55]]) as u64)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(super) fn last_data_recv_ms(_fd: RawFd) -> Option<u64> {
+    None
+}
+
+#[cfg(not(unix))]
+pub(super) fn last_data_recv_ms(_fd: i32) -> Option<u64> {
+    None
 }
 fn env_ms(name: &str, default: u64) -> u64 {
     std::env::var(name)
@@ -177,35 +214,43 @@ impl Peer {
         if self.gone.load(Ordering::Acquire) {
             return true;
         }
-        let fd = self.sock.as_raw_fd();
-        match probe(fd) {
-            Probe::Alive => return false,
-            Probe::Eof => {
-                if let Some(t) = self.half.get() {
-                    let cap = half_max_ms();
-                    if cap == 0 || (t.elapsed().as_millis() as u64) < cap {
-                        return false;
-                    }
-                } else {
-                    let win = half_close_ms();
-                    if win > 0 && matches!(last_data_recv_ms(fd), Some(ms) if ms <= win) {
-                        if self.half.set(std::time::Instant::now()).is_ok() {
-                            let n =
-                                HALF_CLOSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                            if n <= 20 || n.is_multiple_of(100) {
-                                eprintln!("augmem: client half-close (FIN within {win} ms of the request) (#{n}): serving the answer, not cancelling");
-                            }
+        #[cfg(not(unix))]
+        {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            let fd = self.sock.as_raw_fd();
+            match probe(fd) {
+                Probe::Alive => return false,
+                Probe::Eof => {
+                    if let Some(t) = self.half.get() {
+                        let cap = half_max_ms();
+                        if cap == 0 || (t.elapsed().as_millis() as u64) < cap {
+                            return false;
                         }
-                        return false;
+                    } else {
+                        let win = half_close_ms();
+                        if win > 0 && matches!(last_data_recv_ms(fd), Some(ms) if ms <= win) {
+                            if self.half.set(std::time::Instant::now()).is_ok() {
+                                let n = HALF_CLOSES
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                    + 1;
+                                if n <= 20 || n.is_multiple_of(100) {
+                                    eprintln!("augmem: client half-close (FIN within {win} ms of the request) (#{n}): serving the answer, not cancelling");
+                                }
+                            }
+                            return false;
+                        }
                     }
                 }
+                Probe::Reset => {}
             }
-            Probe::Reset => {}
+            if !self.gone.swap(true, Ordering::AcqRel) {
+                HANGUPS.fetch_add(1, Ordering::Relaxed);
+            }
+            true
         }
-        if !self.gone.swap(true, Ordering::AcqRel) {
-            HANGUPS.fetch_add(1, Ordering::Relaxed);
-        }
-        true
     }
     /// a FIN that was classified as a half-close (the client shut its write side and still reads its answer).
     pub(super) fn half_closed(&self) -> bool {
@@ -311,6 +356,7 @@ mod tests {
         f()
     }
     #[test]
+    #[cfg(unix)]
     fn peer_closed_probe_distinguishes_alive_pending_data_fin_and_rst() {
         let (mut s, mut c) = pair();
         assert!(!peer_closed(s.as_raw_fd()), "idle open socket is not gone");
@@ -348,6 +394,7 @@ mod tests {
         assert!(peer_closed(s2.as_raw_fd()), "and stays gone on re-probe");
     }
     #[test]
+    #[cfg(unix)]
     fn peer_gone_is_cached_and_counted_once() {
         let (s, c) = pair();
         let p = Peer::new(&s).unwrap();
@@ -376,6 +423,7 @@ mod tests {
         drop(keep);
     }
     #[test]
+    #[cfg(target_os = "linux")]
     fn last_data_recv_ms_tracks_time_since_last_data() {
         use std::io::Write;
         let (mut a, b) = pair();
@@ -388,6 +436,7 @@ mod tests {
         assert!(old >= 250 && old < 5000, "old data: {old} ms");
     }
     #[test]
+    #[cfg(unix)]
     fn probe_tells_fin_from_rst() {
         let (a, b) = pair();
         assert!(matches!(probe(b.as_raw_fd()), Probe::Alive));
@@ -417,6 +466,7 @@ mod tests {
         );
     }
     #[test]
+    #[cfg(target_os = "linux")]
     fn rst_after_fin_is_reset() {
         let (a, b) = pair();
         a.shutdown(std::net::Shutdown::Write).unwrap();

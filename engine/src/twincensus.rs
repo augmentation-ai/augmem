@@ -33,6 +33,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
@@ -164,14 +165,26 @@ fn try_shared_flock(canon: &Path) -> Result<std::fs::File, CensusError> {
         .read(true)
         .open(canon)
         .map_err(|e| CensusError::Failed(format!("open {}: {e}", canon.display())))?;
-    // SAFETY: flock on a valid owned fd; no memory touched.
-    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
-    if rc != 0 {
-        let e = std::io::Error::last_os_error();
-        return Err(CensusError::Refused(format!(
-            "advisory lock on {} is held ({e})",
-            canon.display()
-        )));
+    #[cfg(unix)]
+    {
+        // SAFETY: flock on a valid owned fd; no memory touched.
+        let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+        if rc != 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(CensusError::Refused(format!(
+                "advisory lock on {} is held ({e})",
+                canon.display()
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(e) = f.try_lock_shared() {
+            return Err(CensusError::Refused(format!(
+                "advisory lock on {} is held ({e})",
+                canon.display()
+            )));
+        }
     }
     Ok(f)
 }
@@ -685,6 +698,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn flock_probe_refuses_when_exclusively_held_and_allows_when_free() {
         let d = std::env::temp_dir().join(format!("twc-flock-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();

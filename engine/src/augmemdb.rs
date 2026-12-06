@@ -385,6 +385,7 @@ impl AugmemDb {
         // FADVISE-WARM: default-off, best-effort page-cache warm at open. Pure advice — no pinning,
         // no semantics change; errs are ignored by design. Pulls data pages for the read paths boot
         // will pay (scan_max_id / iterate / point gets) after a cold start.
+        #[cfg(target_os = "linux")]
         if std::env::var("SUBSTRATE_FADVISE_WARM").ok().as_deref() == Some("1") {
             use std::os::unix::io::AsRawFd;
             // SAFETY: posix_fadvise is async-signal-safe, takes only the raw fd
