@@ -132,7 +132,7 @@ build's own sealed result.
 |---|---|
 | `engine/` | the engine crate (`augmem` binary): store, index, wire, CLI |
 | `v3/src/` | evidence ledger, evaluation and knowledge modules compiled into the engine |
-| `encoder/native/` | in-process nomic-embed-text-v1.5 inference (candle) |
+| `encoder/rust/` | in-process nomic-embed-text-v1.5 inference (candle) |
 | `models-rs-kalm-ssd/`, `vendor/` | optional KaLM reranker and model runtime |
 | `python/` | `augmem` Python client |
 | `bench/`, `examples/`, `scripts/` | benchmark helpers, examples, build/test/fetch |

@@ -52,7 +52,7 @@ serde_json = "1"
 # no reason to hand-roll a hash.
 blake3 = "1"
 sha2 = "0.10"
-augmem-nomic = { path = "../encoder/native", optional = true }
+augmem-nomic = { path = "../encoder/rust", optional = true }
 
 # SUPERSEDE-APPROVAL: verify-only ed25519 so
 # human approval authority stays OUTSIDE the engine process (the engine holds

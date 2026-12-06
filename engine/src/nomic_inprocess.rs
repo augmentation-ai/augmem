@@ -40,13 +40,13 @@ pub fn implementation_blake3() -> String {
     for (name, bytes) in [
         ("bridge", include_str!("nomic_inprocess.rs")),
         ("seam", include_str!("encode.rs")),
-        ("runtime", include_str!("../../encoder/native/src/lib.rs")),
-        ("model", include_str!("../../encoder/native/src/model.rs")),
+        ("runtime", include_str!("../../encoder/rust/src/lib.rs")),
+        ("model", include_str!("../../encoder/rust/src/model.rs")),
         ("lock", include_str!("../Cargo.lock")),
         ("engine_manifest", include_str!("../Cargo.toml")),
         (
             "runtime_manifest",
-            include_str!("../../encoder/native/Cargo.toml"),
+            include_str!("../../encoder/rust/Cargo.toml"),
         ),
     ] {
         h.update(name.as_bytes());
