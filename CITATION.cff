@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+title: augmem
+message: If you use augmem, please cite this software.
+type: software
+authors:
+  - name: Augmentation AI
+repository-code: https://github.com/augmentation-ai/augmem
+url: https://augmentationai.com
+license: AGPL-3.0-or-later
+version: 0.1.0
+keywords:
+  - memory
+  - retrieval
+  - agents
+  - rust
+  - mcp

@@ -121,7 +121,7 @@ impl RerankTable {
                 let r = ((state >> 33) as usize) % (j + 1);
                 vals.swap(j, r);
             }
-            let m2: HashMap<u64, f64> = ids.into_iter().zip(vals.into_iter()).collect();
+            let m2: HashMap<u64, f64> = ids.into_iter().zip(vals).collect();
             t.rows.insert((set, i), m2);
         }
         t

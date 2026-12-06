@@ -35,7 +35,9 @@
 //! decay is now carried by the renorm/downscale/ebbinghaus stages below).
 
 use crate::consolidation;
-use crate::node::{MemType, Node, Reach, ReachReason};
+#[cfg(test)]
+use crate::node::Node;
+use crate::node::{MemType, Reach, ReachReason};
 use crate::store::Store;
 use crate::topology;
 use serde::{Deserialize, Serialize};
@@ -1219,13 +1221,11 @@ fn downscale_pass(store: &mut Store, now: i64) -> crate::store::Result<u64> {
         }
         let new_v = (n.importance as f64 * DOWNSCALE_FACTOR).clamp(0.0, 1.0);
         n.importance = new_v as f32;
-        if new_v < DOWNSCALE_PRUNE_THRESHOLD {
-            if n.reach_prior.is_none() {
-                n.reach_prior = Some((n.reach, n.reach_reason));
-                n.reach = Reach::OnDemand;
-                n.reach_reason = ReachReason::LowSignal;
-                n.reach_changed_at = Some(now);
-            }
+        if new_v < DOWNSCALE_PRUNE_THRESHOLD && n.reach_prior.is_none() {
+            n.reach_prior = Some((n.reach, n.reach_reason));
+            n.reach = Reach::OnDemand;
+            n.reach_reason = ReachReason::LowSignal;
+            n.reach_changed_at = Some(now);
         }
         if !tier_gate(store, id, "downscale", now)? {
             continue;

@@ -474,7 +474,7 @@ mod tests {
             let reader = BufReader::new(nodes_file);
             let mut recovered = 0;
             let mut retained = 0;
-            for line in reader.lines().flatten() {
+            for line in reader.lines().map_while(Result::ok) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
                     let ns = v.get("namespace").and_then(|x| x.as_str()).unwrap_or("");
                     let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("");

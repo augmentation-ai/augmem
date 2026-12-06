@@ -106,7 +106,7 @@ impl Hv {
         let mut re = vec![0f64; DIM];
         let mut im = vec![0f64; DIM];
         re[0] = 1.0;
-        if DIM % 2 == 0 {
+        if DIM.is_multiple_of(2) {
             re[DIM / 2] = if splitmix(&mut st) & 1 == 0 {
                 1.0
             } else {

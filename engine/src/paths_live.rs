@@ -666,7 +666,7 @@ impl Live {
                         };
                         raws.push((node, row));
                     }
-                    if probed % 8 == 0 && h0.elapsed() >= budget {
+                    if probed.is_multiple_of(8) && h0.elapsed() >= budget {
                         break;
                     }
                 }
@@ -938,7 +938,7 @@ pub fn route(store: &Mutex<Store>, live: &Live, path: &str) -> (u16, serde_json:
     let bare = path.split('?').next().unwrap_or(path);
     let who = crate::acl::active();
     if bare == "/paths/status" {
-        if !who.as_ref().map_or(true, |r| r.is_operator()) {
+        if !who.as_ref().is_none_or(|r| r.is_operator()) {
             return crate::acl::denied("paths status summarises the whole store; operator only");
         }
         return (200, status_json(store, live));
@@ -958,11 +958,11 @@ pub fn route(store: &Mutex<Store>, live: &Live, path: &str) -> (u16, serde_json:
         None => None,
     };
     let scope_ok = |u: &str| {
-        who.as_ref().map_or(true, |r| {
+        who.as_ref().is_none_or(|r| {
             crate::acl::uri_scope(u).is_some_and(|sc| crate::acl::owns_scope(r, sc))
         })
     };
-    let aggregates_ok = who.as_ref().map_or(true, |r| r.owner);
+    let aggregates_ok = who.as_ref().is_none_or(|r| r.owner);
     let s = store.lock().unwrap();
     // The store is held, so no write can land between this drain and the
     // answer: what is served includes every write so far.
@@ -970,7 +970,7 @@ pub fn route(store: &Mutex<Store>, live: &Live, path: &str) -> (u16, serde_json:
     let t = live.tree.read().unwrap();
     let leaf_ok = |id: u64| {
         who.as_ref()
-            .map_or(true, |r| crate::acl::readable_id(&s, r, id))
+            .is_none_or(|r| crate::acl::readable_id(&s, r, id))
     };
     let fresh = Status::Fresh.as_str();
     let tier_word = |t: u8| match t {

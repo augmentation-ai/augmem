@@ -192,7 +192,7 @@ impl Peer {
                         if self.half.set(std::time::Instant::now()).is_ok() {
                             let n =
                                 HALF_CLOSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                            if n <= 20 || n % 100 == 0 {
+                            if n <= 20 || n.is_multiple_of(100) {
                                 eprintln!("augmem: client half-close (FIN within {win} ms of the request) (#{n}): serving the answer, not cancelling");
                             }
                         }
@@ -241,7 +241,7 @@ pub(super) fn current_gone() -> bool {
 
 pub(super) fn note_cancel(what: &str, phase: &str) {
     let n = CANCELLED.fetch_add(1, Ordering::Relaxed) + 1;
-    if n <= 50 || n % 100 == 0 {
+    if n <= 50 || n.is_multiple_of(100) {
         eprintln!("augmem: client hangup: cancelled {what} work at phase {phase} (#{n}); connection closed, slot released");
     }
 }
@@ -267,7 +267,7 @@ pub(super) fn is_hangup_error(e: &std::io::Error) -> bool {
 }
 pub(super) fn note_io_hangup(e: &std::io::Error) {
     let n = IO_HANGUPS.fetch_add(1, Ordering::Relaxed) + 1;
-    if n <= 20 || n % 100 == 0 {
+    if n <= 20 || n.is_multiple_of(100) {
         eprintln!("augmem: client hangup ({e}) (#{n}); connection closed, slot released");
     }
 }

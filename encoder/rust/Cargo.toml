@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
+authors = ["Augmentation AI"]
+repository = "https://github.com/augmentation-ai/augmem"
 publish = false
 description = "Native in-process Nomic inference; extracted from the existing augmem encoder"
 

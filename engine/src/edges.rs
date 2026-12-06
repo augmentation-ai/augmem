@@ -147,11 +147,11 @@ impl Edge {
     }
     /// Valid-time filter: held at `t`.
     pub fn valid_at_time(&self, t: i64) -> bool {
-        self.valid_at <= t && self.invalid_at.map_or(true, |i| i > t)
+        self.valid_at <= t && self.invalid_at.is_none_or(|i| i > t)
     }
     /// Transaction-time filter: believed at `t`.
     pub fn known_at_time(&self, t: i64) -> bool {
-        self.created_at <= t && self.expired_at.map_or(true, |e| e > t)
+        self.created_at <= t && self.expired_at.is_none_or(|e| e > t)
     }
 }
 
@@ -540,10 +540,10 @@ impl Resolver {
             dir.push_str(seg);
             let d = self.dirs.entry(dir.clone()).or_default();
             d.count += 1;
-            if d.first.map_or(true, |f| n.id < f) {
+            if d.first.is_none_or(|f| n.id < f) {
                 d.first = Some(n.id);
             }
-            if live && d.first_live.map_or(true, |f| n.id < f) {
+            if live && d.first_live.is_none_or(|f| n.id < f) {
                 d.first_live = Some(n.id);
             }
             self.leaf_dirs
@@ -1309,7 +1309,7 @@ pub fn all_proposals(store: &Store) -> Vec<EdgeProposal> {
         }
         true
     });
-    v.sort_by(|a, b| (a.created_at, a.id).cmp(&(b.created_at, b.id)));
+    v.sort_by_key(|a| (a.created_at, a.id));
     v
 }
 
@@ -1572,7 +1572,7 @@ pub fn is_route(bare: &str) -> bool {
         || bare == "/edges/proposals"
         || bare
             .strip_prefix("/edges/")
-            .map_or(false, |r| r.parse::<u64>().is_ok())
+            .is_some_and(|r| r.parse::<u64>().is_ok())
 }
 
 fn qparam<'a>(path: &'a str, k: &str) -> Option<&'a str> {
@@ -1672,7 +1672,7 @@ pub fn get_route(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
     let built = load_meta(&s).is_some();
     let mut out: Vec<Value> = Vec::new();
     let mut es = edges_of(&s, id);
-    es.sort_by(|a, b| (a.valid_at, a.id).cmp(&(b.valid_at, b.id)));
+    es.sort_by_key(|a| (a.valid_at, a.id));
     for e in es {
         let d = if e.src == id { "out" } else { "in" };
         if dir != "both" && dir != d {

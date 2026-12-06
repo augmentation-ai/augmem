@@ -1787,6 +1787,12 @@ impl CensusAcc {
     }
 }
 
+impl Default for CensusAcc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod native_tests {
     use super::Store;

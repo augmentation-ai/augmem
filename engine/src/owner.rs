@@ -339,7 +339,7 @@ pub(crate) fn common(req: &Value, need_reason: bool) -> Result<Common, Reply> {
         None if req
             .get("reason")
             .and_then(|v| v.as_str())
-            .map_or(false, |r| r.len() > 2000) =>
+            .is_some_and(|r| r.len() > 2000) =>
         {
             return Err(err(400, "reason too long (max 2000 bytes)"))
         }
@@ -464,7 +464,7 @@ pub fn refused_lock(s: &Store, old: &Node, new: Option<&Node>) -> bool {
     if ns_lock_covering(&ns_locks(s), &old.namespace).is_some() {
         return true;
     }
-    let block_pair = old.block.is_some() && new.map_or(false, |n| n.block.is_some());
+    let block_pair = old.block.is_some() && new.is_some_and(|n| n.block.is_some());
     !(block_pair && engine_block_lock(s, old.id))
 }
 
@@ -1123,9 +1123,8 @@ pub fn resolve_target(t: &Value) -> Result<(Target, Option<String>), String> {
             "target must be N | node:N | ns:<namespace> | page:<mx:// uri or vault path>".into(),
         );
     }
-    if page.starts_with(crate::paths::SCHEME) {
+    if let Some(body) = page.strip_prefix(crate::paths::SCHEME) {
         if crate::paths::is_dir_uri(page) {
-            let body = &page[crate::paths::SCHEME.len()..];
             let ns: Vec<&str> = body.split('/').filter(|x| !x.is_empty()).skip(1).collect();
             return clean_ns(&ns.join("/"))
                 .map(|ns| (Target::Ns(ns), Some(raw.to_owned())))
@@ -1390,7 +1389,7 @@ pub fn locks(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
         .into_iter()
         .filter(|(id, _, _)| {
             who.as_ref()
-                .map_or(true, |r| crate::acl::readable_id(&s, r, *id))
+                .is_none_or(|r| crate::acl::readable_id(&s, r, *id))
         })
         .map(|(id, kind, rec)| {
             let n = s.get_node(id).ok().flatten();
@@ -1399,7 +1398,7 @@ pub fn locks(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
         })
         .collect();
     let mut namespaces = vec![];
-    let ns_visible = who.as_ref().map_or(true, |r| r.is_operator());
+    let ns_visible = who.as_ref().is_none_or(|r| r.is_operator());
     if ns_visible {
         let _ = s.for_each_raw(NS_LOCKS, &mut |k, v| {
             let rec: Value = serde_json::from_slice(v).unwrap_or(Value::Null);
@@ -1468,7 +1467,7 @@ pub fn drift(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
         Err(e) => return err(500, &e),
     };
     let under = |n: &Option<String>, p: &str| {
-        n.as_deref().map_or(false, |n| {
+        n.as_deref().is_some_and(|n| {
             n == p || (n.starts_with(p) && n.as_bytes().get(p.len()) == Some(&b'/'))
         })
     };
@@ -1479,26 +1478,22 @@ pub fn drift(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
         .iter()
         .filter(|r| {
             who.as_ref()
-                .map_or(true, |w| crate::acl::row_visible(&s, w, r))
+                .is_none_or(|w| crate::acl::row_visible(&s, w, r))
         })
         .collect();
     let total = visible.len();
     let mut matching = visible
         .into_iter()
         .rev()
-        .filter(|r| before.map_or(true, |b| r.id < b))
-        .filter(|r| since.map_or(true, |t| r.ts >= t))
-        .filter(|r| {
-            kinds
-                .as_ref()
-                .map_or(true, |k| k.iter().any(|k| *k == r.kind))
-        })
+        .filter(|r| before.is_none_or(|b| r.id < b))
+        .filter(|r| since.is_none_or(|t| r.ts >= t))
+        .filter(|r| kinds.as_ref().is_none_or(|k| k.contains(&r.kind)))
         .filter(|r| {
             project
                 .as_deref()
-                .map_or(true, |p| r.project.as_deref() == Some(p) || under(&r.ns, p))
+                .is_none_or(|p| r.project.as_deref() == Some(p) || under(&r.ns, p))
         })
-        .filter(|r| ns.as_deref().map_or(true, |p| under(&r.ns, p)));
+        .filter(|r| ns.as_deref().is_none_or(|p| under(&r.ns, p)));
     let out: Vec<&AuditRow> = matching.by_ref().take(limit).collect();
     if !paged {
         return (

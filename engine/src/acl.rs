@@ -90,11 +90,7 @@ impl OrgClaim {
         })
     }
     fn covers(&self, s: &crate::organization::Scope) -> bool {
-        self.tenant == s.tenant_id()
-            && self
-                .project
-                .as_deref()
-                .map_or(true, |p| p == s.project_id())
+        self.tenant == s.tenant_id() && self.project.as_deref().is_none_or(|p| p == s.project_id())
     }
 }
 

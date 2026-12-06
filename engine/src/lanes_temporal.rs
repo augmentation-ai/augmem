@@ -361,7 +361,7 @@ pub fn content_event_day(content: &str, fallback_day: i64) -> i64 {
     for tok in first
         .split(|c: char| c.is_whitespace() || (c.is_ascii_punctuation() && c != '/' && c != '-'))
     {
-        let parts: Vec<&str> = tok.split(|c| c == '/' || c == '-').collect();
+        let parts: Vec<&str> = tok.split(['/', '-']).collect();
         if parts.len() == 3 {
             if let (Ok(y), Ok(m), Ok(d)) = (
                 parts[0].parse::<i64>(),

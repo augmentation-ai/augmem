@@ -668,7 +668,7 @@ fn v3_companion_block(
         .unwrap_or_else(|| "unknown".into());
     let flags = format!("source_for=m{},offset={:+},speaker={},recorded_at_unix={},source_event_at_unix={},content_blake3={content_hash}",
         item.anchor_id, item.offset, v3_line(&speaker), node.created_at, event_at);
-    let excerpt = v3_body(&clip(
+    let excerpt = v3_body(clip(
         &escape_companion_body(&v3_compact(&node.content)),
         excerpt_bytes,
     ));
@@ -718,7 +718,7 @@ fn append_v3_block_fitting(
     let mut low = 200usize;
     let mut high = max_excerpt_bytes.max(200);
     while low < high {
-        let mid = low + (high - low + 1) / 2;
+        let mid = low + (high - low).div_ceil(2);
         let block = v3_companion_block(item, content_hash, now, mid);
         if let Some(doc) = append_v3_block(base, &block, budget) {
             best = doc;
@@ -1255,7 +1255,7 @@ fn split_compound_identifiers(s: &str) -> (Vec<String>, String) {
         }
         let r = std::mem::take(run);
         let c = r
-            .split(|ch: char| ch == '-' || ch == '_')
+            .split(['-', '_'])
             .filter(|p| !p.is_empty())
             .collect::<Vec<&str>>()
             .join("-")
@@ -1303,11 +1303,11 @@ fn contains_whole_token(hay: &str, t: &str) -> bool {
         hay[..i]
             .chars()
             .next_back()
-            .map_or(true, |c| !c.is_alphanumeric())
+            .is_none_or(|c| !c.is_alphanumeric())
             && hay[i + m.len()..]
                 .chars()
                 .next()
-                .map_or(true, |c| !c.is_alphanumeric())
+                .is_none_or(|c| !c.is_alphanumeric())
     })
 }
 /// Does lowercase candidate text `h` support the lowercase query term `t`? Legacy (`whole` false): plain substring. With `whole`:
@@ -1408,7 +1408,7 @@ pub fn abstain_missing_terms_opts(
     let sup: Vec<&Node> = nodes
         .iter()
         .map(|(n, _)| n)
-        .filter(|n| supports(*n))
+        .filter(|n| supports(n))
         .collect();
     let hay: Vec<String> = sup
         .iter()
@@ -1801,7 +1801,7 @@ pub fn recall_document_v3(v: &serde_json::Value) -> Result<String, String> {
         if let Some(a) = h.get("attribution") {
             out.push_str(" | source");
             if let Some(stream) = a["stream"].as_str() {
-                let stream = v3_line(&clip(stream, 96))
+                let stream = v3_line(clip(stream, 96))
                     .replace('|', "\\u007c")
                     .replace('"', "'");
                 out.push_str(&format!(" stream=\"{stream}\""));
@@ -1809,7 +1809,7 @@ pub fn recall_document_v3(v: &serde_json::Value) -> Result<String, String> {
             if let Some(speaker) = a["speaker"].as_str() {
                 // Position.validate caps normal writer values at 128 bytes;
                 // keep the prompt field smaller even for old/malformed rows.
-                let mut rendered_speaker = v3_line(&clip(speaker, 64)).replace('|', "\\u007c");
+                let mut rendered_speaker = v3_line(clip(speaker, 64)).replace('|', "\\u007c");
                 rendered_speaker = rendered_speaker.replace('"', "'");
                 out.push_str(&format!(" speaker=\"{rendered_speaker}\""));
             }

@@ -772,8 +772,7 @@ mod tests {
                 cache.observe("ns", b);
             }
             std::env::remove_var("SUBSTRATE_S2_WT");
-            let out = s2_rescore_with_cos(q, "ns", &cache, &mk_pool(), &[], &|_| None);
-            out
+            s2_rescore_with_cos(q, "ns", &cache, &mk_pool(), &[], &|_| None)
         };
         assert_eq!(base, with0, "WT unset == no feature");
         // id 4 (weakest overlap) has cosine 0.9; id 1 has 0.0: WT large -> 4 lifts above 1

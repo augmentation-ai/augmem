@@ -576,7 +576,7 @@ fn word_matches_leaf(w: &SubjWord, leaf: &HashSet<String>) -> bool {
 fn leaf_forms(leaf: &str) -> HashSet<String> {
     let parts: Vec<String> = leaf
         .to_lowercase()
-        .split(|c: char| matches!(c, '-' | '_' | '/' | '.'))
+        .split(['-', '_', '/', '.'])
         .filter(|p| !p.is_empty())
         .map(|p| p.to_string())
         .collect();
@@ -1195,7 +1195,7 @@ fn diversity_pass(
             best_for.push(None);
             continue;
         }
-        let b = order.iter().copied().filter(|&i| cover(i, u) >= 0.5).next();
+        let b = order.iter().copied().find(|&i| cover(i, u) >= 0.5);
         // best-fit (p.aspect_best): only when the first-fit cover sits outside the top-k (a move happens anyway), move in the
         // best-covering candidate instead; a strictly greater cover wins, so ties keep the higher-ranked one.
         let b = match b {
@@ -1204,7 +1204,7 @@ fn diversity_pass(
                     && order
                         .iter()
                         .position(|&x| x == first)
-                        .map_or(false, |pos| pos >= slots) =>
+                        .is_some_and(|pos| pos >= slots) =>
             {
                 order
                     .iter()

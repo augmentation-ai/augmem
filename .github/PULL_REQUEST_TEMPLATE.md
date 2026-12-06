@@ -2,6 +2,7 @@
 
 ## Test plan
 
+- [ ] `scripts/check.sh` (`cargo fmt --check` and `cargo clippy -- -D warnings`)
 - [ ] `scripts/build.sh && scripts/test.sh`
 
 ## Checklist

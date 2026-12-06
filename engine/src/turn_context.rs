@@ -534,10 +534,8 @@ fn companions_store_inner(
             }
             continue;
         }
-        if diagnostics && crate::evidence::validate_source_integrity(&n).is_err() {
-            if is_candidate {
-                count_stage!(candidate_integrity_invalid_observed);
-            }
+        if diagnostics && crate::evidence::validate_source_integrity(&n).is_err() && is_candidate {
+            count_stage!(candidate_integrity_invalid_observed);
         }
         if !eligible(&n, now) {
             if is_candidate {
@@ -892,7 +890,7 @@ pub fn prepare_store_with_diagnostics(
                         .is_none_or(|r| crate::acl::can_read_in(store, r, n))
             })
         },
-        || stopped(),
+        &mut stopped,
     );
     if diagnostics && (add || scoring) && prepared.report.outcome != "cancelled" {
         let traced = candidate_stage_counts(graph, store, hits, now, &allowed_node, &mut stopped);

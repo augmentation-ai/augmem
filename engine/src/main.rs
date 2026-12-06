@@ -135,7 +135,7 @@ mod tuner;
 #[path = "../../v3/src/mod.rs"]
 mod v3;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const DEFAULT_STORE: &str = "/var/lib/substrate/memory.store";
@@ -146,6 +146,7 @@ fn usage_text() -> String {
 
 USAGE:
   augmem start   [--store PATH] [--port N]   serve the wire (loopback only)
+  augmem --mcp   [--store PATH]              Model Context Protocol on stdio
   augmem paths-backfill [--store PATH] [--dry-run] [--mark-only] [--readonly-file F] [--hash-only]
                                                 W3-P1 derived paths/tiers tables (engine stopped)
   augmem edges-backfill [--store PATH] [--dry-run] [--readonly-file F] [--no-verify]
@@ -1200,10 +1201,11 @@ fn main() {
                     "{:>6} {:>5} {:>10.4} {:>8.4}",
                     c.dim, c.load, c.recovery, c.chance
                 );
-                if c.recovery >= 0.9 && c.chance <= 0.05 {
-                    if best_amp.map(|(_, l)| c.load > l).unwrap_or(true) {
-                        best_amp = Some((c.dim, c.load));
-                    }
+                if c.recovery >= 0.9
+                    && c.chance <= 0.05
+                    && best_amp.map(|(_, l)| c.load > l).unwrap_or(true)
+                {
+                    best_amp = Some((c.dim, c.load));
                 }
             }
             if let Some((d, l)) = best_amp {
@@ -1375,10 +1377,11 @@ fn main() {
                     "{:>6} {:>5} {:>10.4} {:>8.4}",
                     c.dim, c.load, c.recovery, c.chance
                 );
-                if c.recovery >= 0.9 && c.chance <= 0.05 {
-                    if best_amp.map(|(_, l)| c.load > l).unwrap_or(true) {
-                        best_amp = Some((c.dim, c.load));
-                    }
+                if c.recovery >= 0.9
+                    && c.chance <= 0.05
+                    && best_amp.map(|(_, l)| c.load > l).unwrap_or(true)
+                {
+                    best_amp = Some((c.dim, c.load));
                 }
             }
             match best_amp {
@@ -1746,8 +1749,8 @@ fn main() {
             println!("               arithmetic at b=0; reported, not refused. What must hold is");
             println!("               that the id tie-break resolving them is FAIR.");
             println!(
-                "  {:<24} {:>7} {:>10} {:>11}  {}",
-                "family", "probed", "IN-FAMILY", "out-family", "first"
+                "  {:<24} {:>7} {:>10} {:>11}  first",
+                "family", "probed", "IN-FAMILY", "out-family"
             );
             let mut tie_total = 0usize;
             let mut out_total = 0usize;
@@ -1823,8 +1826,8 @@ fn main() {
             let _ = std::fs::write(&sets_path, lab::sets_to_json(&g.sets));
             println!("\nQUESTION SETS");
             println!(
-                "  {:<24} {:>6} {:>8} {:>7} {:>7}  {:<8} {}",
-                "family", "items", "ceiling", "unansw", "dropped", "sealed", "lock"
+                "  {:<24} {:>6} {:>8} {:>7} {:>7}  {:<8} lock",
+                "family", "items", "ceiling", "unansw", "dropped", "sealed"
             );
             for s in &g.sets {
                 println!(
@@ -2299,7 +2302,7 @@ fn main() {
                     eprintln!("\nencode: {e}");
                     std::process::exit(1)
                 });
-                for ((id, _), rep) in group.iter().zip(reps.into_iter()) {
+                for ((id, _), rep) in group.iter().zip(reps) {
                     let mut n = match st.get_node(*id) {
                         Ok(Some(n)) => n,
                         _ => continue,
@@ -3650,8 +3653,8 @@ fn main() {
                     );
                     println!("\n  PLANTED EFFECTS -- known magnitude in, measured magnitude out");
                     println!(
-                        "    {:<12} {:>8} {:>10} {:>10} {:>8} {:>9}  {}",
-                        "plant", "touched", "predicted", "measured", "d", "p", "verdict"
+                        "    {:<12} {:>8} {:>10} {:>10} {:>8} {:>9}  verdict",
+                        "plant", "touched", "predicted", "measured", "d", "p"
                     );
                     for t in &c.trials {
                         println!(
@@ -4548,14 +4551,13 @@ fn miss_note(c: index::MissClass) -> &'static str {
     }
 }
 
-fn open_or_die(path: &PathBuf) -> store::Store {
+fn open_or_die(path: &Path) -> store::Store {
     let opened = store::Store::open(path, 64);
     match opened {
         Ok(s) => s,
         Err(e) => {
             eprintln!(
-                "augmem: cannot open {} store at {}: {e}",
-                "native",
+                "augmem: cannot open native store at {}: {e}",
                 path.display()
             );
             std::process::exit(1);
@@ -4701,7 +4703,7 @@ fn selftest() {
         let texts: Vec<&str> = units.iter().map(|(_, t)| t.as_str()).collect();
         let reps = enc.encode(&texts).expect("encode");
         let era_id = enc.era_id();
-        for ((id, _), rep) in units.iter().zip(reps.into_iter()) {
+        for ((id, _), rep) in units.iter().zip(reps) {
             let mut n = st.get_node(*id).expect("get").expect("node");
             n.representation = Some(rep);
             st.put_node(&n).expect("put");

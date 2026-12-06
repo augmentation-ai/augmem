@@ -229,7 +229,7 @@ fn tags_exist_anywhere(store: &Store, tag: &str) -> Result<bool, String> {
     let mut found = false;
     store
         .for_each_raw(TAG_OF, &mut |_, v| {
-            if decode_tags(&v).iter().any(|t| t == tag) {
+            if decode_tags(v).iter().any(|t| t == tag) {
                 found = true;
                 return false; // stop early
             }
@@ -349,7 +349,7 @@ pub fn ingest_file_manifest(store: &mut Store, path: &Path, now: i64) -> Result<
             let n = Node::new(
                 id,
                 title,
-                &format!(
+                format!(
                     "blake3: {hash}\ncrc32: {crc:08x}\nsize: {}\nmtime: {mtime}\nkind: {kind}",
                     meta.len()
                 ),

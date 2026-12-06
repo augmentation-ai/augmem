@@ -12,7 +12,6 @@
 //! phrasing that is already IN the content verbatim is a no-op. The marker
 //! `user phrasing:` is the on-node record that the seam ran.
 
-use crate::node::Node;
 use crate::store::Store;
 
 pub const MARKER: &str = "user phrasing:";
@@ -108,7 +107,7 @@ pub fn resolve_batch(store: &mut Store, pairs: &[(u64, &str)]) -> Vec<ResolveRec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::node::Class;
+    use crate::node::{Class, Node};
 
     fn tmp_store(tag: &str) -> (Store, u64) {
         let dir = std::env::temp_dir().join(format!("resolve-test-{}-{tag}", std::process::id()));

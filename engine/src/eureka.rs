@@ -29,8 +29,8 @@
 //!   2. CORRELATE. For each problem: take the discriminative terms T of its
 //!      ACCEPTANCE text (top by term frequency, kept only if they appear in
 //!      >= `MIN_DF` and <= `MAX_DF_FRAC` of premise documents — idf logic,
-//!      corpus-computed). For every premise PAIR sharing >= 2 of T, compute
-//!      the corpus co-occurrence lift of the shared vocabulary:
+//!      > corpus-computed). For every premise PAIR sharing >= 2 of T, compute
+//!      > the corpus co-occurrence lift of the shared vocabulary:
 //!
 //!      ```text
 //!      lift(x, y) = P(x AND y) / (P(x) * P(y)) = n_xy * N / (n_x * n_y)
@@ -484,7 +484,7 @@ pub fn pass(store: &mut Store, now: i64) -> Result<PassReport> {
     let title_of: HashMap<u64, String> = premises.iter().map(|p| (p.id, p.title.clone())).collect();
 
     // Deterministic problem order: by id.
-    problems.sort_by(|a, b| a.id.cmp(&b.id));
+    problems.sort_by_key(|a| a.id);
 
     for problem in &problems {
         let findings = correlate(problem, &premises);

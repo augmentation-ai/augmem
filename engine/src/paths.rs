@@ -938,17 +938,17 @@ pub fn route(store: &std::sync::Mutex<Store>, path: &str) -> (u16, serde_json::V
         None => None,
     };
     let scope_ok = |u: &str| {
-        who.as_ref().map_or(true, |r| {
+        who.as_ref().is_none_or(|r| {
             crate::acl::uri_scope(u).is_some_and(|sc| crate::acl::owns_scope(r, sc))
         })
     };
     // Directory aggregates (counts, L0/L1 text, tree) summarise every record
     // in the scope; only the space owner may see them.
-    let aggregates_ok = who.as_ref().map_or(true, |r| r.owner);
+    let aggregates_ok = who.as_ref().is_none_or(|r| r.owner);
     let s = store.lock().unwrap();
     let leaf_ok = |id: u64| {
         who.as_ref()
-            .map_or(true, |r| crate::acl::readable_id(&s, r, id))
+            .is_none_or(|r| crate::acl::readable_id(&s, r, id))
     };
     let stamp = s.change_stamp().unwrap_or(0);
     let l = loaded(&s);
@@ -962,7 +962,7 @@ pub fn route(store: &std::sync::Mutex<Store>, path: &str) -> (u16, serde_json::V
         _ => "L2 detail",
     };
     match bare {
-        "/paths/status" if !who.as_ref().map_or(true, |r| r.is_operator()) => {
+        "/paths/status" if !who.as_ref().is_none_or(|r| r.is_operator()) => {
             crate::acl::denied("paths status summarises the whole store; operator only")
         }
         "/paths/status" => (

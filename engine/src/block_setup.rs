@@ -410,7 +410,7 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
         .filter(|n| *n > 0)
         .ok_or_else(|| {
             let _ = s.discard_staged();
-            return err(422, "registry_binding_required: trusted registry_node_id selector missing (BFF-supplied per request)");
+            err(422, "registry_binding_required: trusted registry_node_id selector missing (BFF-supplied per request)")
         });
     let registry_node_id = match registry_node_id {
         Ok(v) => v,
@@ -557,7 +557,7 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
         }
         Err(e) => {
             let _ = s.discard_staged();
-            return err(400, &e);
+            return err(400, e);
         }
     };
     let staged = match crate::block::stage_head_setup(

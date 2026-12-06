@@ -221,7 +221,7 @@ pub fn populate(store: &mut Store) -> PopulateReport {
             }
         }
         let sampled = ((edges.len() / 100).max(1).min(edges.len())) as u64;
-        if spot_ok * 2 >= sampled as u64 {
+        if spot_ok * 2 >= sampled {
             return PopulateReport {
                 nodes_scanned,
                 e1_session_adjacent: 0,
@@ -244,7 +244,7 @@ pub fn populate(store: &mut Store) -> PopulateReport {
     PopulateReport {
         nodes_scanned,
         e1_session_adjacent: edges.values().filter(|&&w| w >= 1.0).count() as u64,
-        e2_same_day_speaker: edges.values().filter(|&&w| w >= 0.6 && w < 1.0).count() as u64,
+        e2_same_day_speaker: edges.values().filter(|&&w| (0.6..1.0).contains(&w)).count() as u64,
         e3_same_day_ns: edges.values().filter(|&&w| w < 0.6).count() as u64,
         already_present: already,
         written,

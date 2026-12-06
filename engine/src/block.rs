@@ -80,7 +80,7 @@ pub struct Doc {
 /// Token estimate used for the budget gate. Deliberately simple and
 /// deterministic (the same function exists in the contract fixture).
 pub fn estimate_tokens(s: &str) -> usize {
-    (s.len() + 3) / 4
+    s.len().div_ceil(4)
 }
 
 /// THE renderer. The bytes are the contract (tests/fixtures/core_block_contract.json
@@ -590,10 +590,7 @@ fn roadmap_titles(src: &Sources) -> Result<Vec<String>, String> {
         if let Some(i) = title.find(" (") {
             title.truncate(i);
         }
-        let title = title
-            .trim()
-            .trim_end_matches(|c| c == ':' || c == '.')
-            .to_owned();
+        let title = title.trim().trim_end_matches([':', '.']).to_owned();
         if !title.is_empty() {
             out.push(title);
         }
@@ -1522,8 +1519,7 @@ pub fn propose_at(store: &Arc<Mutex<Store>>, body: &[u8], now: i64) -> Reply {
         );
     }
     let authority = sec.authority.clone();
-    let auto_path =
-        authority == "auto" && src_rev.is_some() && proposers().iter().any(|p| *p == proposer);
+    let auto_path = authority == "auto" && src_rev.is_some() && proposers().contains(&proposer);
     sec.text = text;
     sec.src_rev = if auto_path {
         src_rev.clone().unwrap()

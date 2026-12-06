@@ -8,19 +8,19 @@
 //!   explicit bound project_id (foreign = REFUSED not passed) > binding
 //!   default > registry exact-when-unique > entropy/MinHash-0.9 unique-best
 //!   > personal+unfiled (fail-closed). Ambiguous >=2 equal-best ->
-//!   personal+unfiled. NO model; entropy/MinHash from edges.rs doctrine
-//!   (re-implemented here as pure fns so the lane has no cross-module
-//!   mutable state).
-//! S3 — capture screen gates (design-s3-capture.md): deny.conf+floor,
-//!   credential shapes (11 shapes incl. elevenlabs near-miss), known-value
-//!   fail-closed ScreenUnavailable, declared-secret both-forms, PII
-//!   redaction; reason-only refusals; screening BEFORE organize.
-//! S4 — reader fold surface (design-s4-reader.md): /v1/catalog,/v1/graph,
-//!   /census?wait, tenant, allow-list read-only principal decision fn +
-//!   owner-controls split (write family 405 like reader.py:120).
-//! S11 — Wiki/Vault IO gate (cutover flag AUG_DOCS_VAULT_IO=0): the
-//!   import/export verbs already exist (vault_import/vault_export); this
-//!   lane provides the single gate decision fn both verbs must consult.
+//! > personal+unfiled. NO model; entropy/MinHash from edges.rs doctrine
+//! > (re-implemented here as pure fns so the lane has no cross-module
+//! > mutable state).
+//! > S3 — capture screen gates (design-s3-capture.md): deny.conf+floor,
+//! > credential shapes (11 shapes incl. elevenlabs near-miss), known-value
+//! > fail-closed ScreenUnavailable, declared-secret both-forms, PII
+//! > redaction; reason-only refusals; screening BEFORE organize.
+//! > S4 — reader fold surface (design-s4-reader.md): /v1/catalog,/v1/graph,
+//! > /census?wait, tenant, allow-list read-only principal decision fn +
+//! > owner-controls split (write family 405 like reader.py:120).
+//! > S11 — Wiki/Vault IO gate (cutover flag AUG_DOCS_VAULT_IO=0): the
+//! > import/export verbs already exist (vault_import/vault_export); this
+//! > lane provides the single gate decision fn both verbs must consult.
 //!
 //! Each lane: pure decision fns + fixtures inline. No HTTP wiring here —
 //! wiring is a separate flag-gated commit per lane after fixtures land.
