@@ -1823,13 +1823,16 @@ impl NomicChild {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(10);
             cmd.env("RAYON_NUM_THREADS", threads.to_string());
-            use std::os::unix::process::CommandExt;
-            // SAFETY: nice(2) is async-signal-safe and touches no Rust state.
-            unsafe {
-                cmd.pre_exec(move || {
-                    let _ = libc::nice(nice);
-                    Ok(())
-                });
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                // SAFETY: nice(2) is async-signal-safe and touches no Rust state.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        let _ = libc::nice(nice);
+                        Ok(())
+                    });
+                }
             }
         }
         // NOMIC_ADAPTER flows through the environment untouched: the child

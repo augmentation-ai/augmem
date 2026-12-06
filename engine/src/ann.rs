@@ -1029,6 +1029,7 @@ pub fn find_sidecar(
     best.map(|(_, p)| p)
 }
 
+#[cfg(unix)]
 pub fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let mut p = dir.to_path_buf();
@@ -1043,6 +1044,11 @@ pub fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
         return None;
     }
     Some(s.f_bavail as u64 * s.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+pub fn free_disk_bytes(_dir: &std::path::Path) -> Option<u64> {
+    None
 }
 
 /// The served index's view of an installed graph: graph position -> index

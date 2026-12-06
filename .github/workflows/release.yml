@@ -1,0 +1,168 @@
+name: Release augmem
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag label for archive naming (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            archive: tar.gz
+            bin_name: augmem
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            bin_name: augmem.exe
+          - target: aarch64-apple-darwin
+            os: macos-14
+            archive: tar.gz
+            bin_name: augmem
+          - target: x86_64-apple-darwin
+            os: macos-13
+            archive: tar.gz
+            bin_name: augmem
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          set -euo pipefail
+          CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+          export RUSTFLAGS="--remap-path-prefix=${{ github.workspace }}=/build --remap-path-prefix=${{ runner.temp }}=/tmp --remap-path-prefix=${CARGO_DIR}=/cargo --remap-path-prefix=${RUSTUP_DIR}=/rustup -C strip=symbols"
+          cd engine
+          cargo build --locked --release --target "${{ matrix.target }}" --features v3-monolith --bin augmem
+
+      - name: Package release archive (Unix tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          ARCH_NAME="augmem-${TAG}-${{ matrix.target }}.tar.gz"
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "$STAGE/${{ matrix.bin_name }}"
+          chmod 0755 "$STAGE/${{ matrix.bin_name }}"
+          cp LICENSE README.md MODELS.md SECURITY.md INTEGRATIONS.md "$STAGE/"
+          if [ -f RELEASE-NOTES-v0.1.0.md ]; then cp RELEASE-NOTES-v0.1.0.md "$STAGE/"; fi
+          mkdir -p "$STAGE/scripts" "$STAGE/examples" "$STAGE/bench"
+          cp scripts/fetch-models.sh "$STAGE/scripts/fetch-models.sh"
+          chmod 0755 "$STAGE/scripts/fetch-models.sh"
+          cp -R python "$STAGE/python"
+          cp -R templates "$STAGE/templates"
+          cp examples/quickstart.py "$STAGE/examples/quickstart.py"
+          cp bench/longmemeval_retrieval.py "$STAGE/bench/longmemeval_retrieval.py"
+          mkdir -p dist
+          tar -C "$STAGE" -czf "dist/${ARCH_NAME}" .
+          (cd dist && shasum -a 256 "${ARCH_NAME}" > "${ARCH_NAME}.sha256")
+
+      - name: Package release archive (Windows zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $ArchName = "augmem-$Tag-${{ matrix.target }}.zip"
+          $Stage = Join-Path $env:RUNNER_TEMP "augmem-stage"
+          if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
+          New-Item -ItemType Directory -Path $Stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" (Join-Path $Stage "${{ matrix.bin_name }}")
+          foreach ($f in @("LICENSE", "README.md", "MODELS.md", "SECURITY.md", "INTEGRATIONS.md", "RELEASE-NOTES-v0.1.0.md")) {
+            if (Test-Path $f) { Copy-Item $f $Stage }
+          }
+          New-Item -ItemType Directory -Path (Join-Path $Stage "scripts"), (Join-Path $Stage "examples"), (Join-Path $Stage "bench") | Out-Null
+          Copy-Item "scripts/fetch-models.sh" (Join-Path $Stage "scripts/fetch-models.sh")
+          Copy-Item -Recurse "python" (Join-Path $Stage "python")
+          Copy-Item -Recurse "templates" (Join-Path $Stage "templates")
+          Copy-Item "examples/quickstart.py" (Join-Path $Stage "examples/quickstart.py")
+          Copy-Item "bench/longmemeval_retrieval.py" (Join-Path $Stage "bench/longmemeval_retrieval.py")
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath (Join-Path "dist" $ArchName) -Force
+          $Hash = (Get-FileHash -Algorithm SHA256 (Join-Path "dist" $ArchName)).Hash.ToLower()
+          "$Hash  $ArchName" | Out-File -FilePath (Join-Path "dist" "$ArchName.sha256") -Encoding ascii -NoNewline
+          "`n" | Out-File -FilePath (Join-Path "dist" "$ArchName.sha256") -Encoding ascii -Append -NoNewline
+
+      - name: Smoke test unpacked binary (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERIFY="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY"' EXIT
+          tar -xzf "dist/augmem-${TAG}-${{ matrix.target }}.tar.gz" -C "$VERIFY"
+          "$VERIFY/${{ matrix.bin_name }}" --help >/dev/null
+
+      - name: Smoke test unpacked binary (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $Verify = Join-Path $env:RUNNER_TEMP "augmem-verify"
+          if (Test-Path $Verify) { Remove-Item -Recurse -Force $Verify }
+          Expand-Archive -Path "dist/augmem-$Tag-${{ matrix.target }}.zip" -DestinationPath $Verify -Force
+          & (Join-Path $Verify "${{ matrix.bin_name }}") --help | Out-Null
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: augmem-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Create GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd artifacts
+          cat *.sha256 | sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            artifacts/augmem-*.tar.gz
+            artifacts/augmem-*.zip
+            artifacts/SHA256SUMS

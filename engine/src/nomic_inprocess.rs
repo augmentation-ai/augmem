@@ -3,7 +3,10 @@
 //! A profile can only describe tested immutable assets and this exact source.
 use super::*;
 use augmem_nomic::{Role, Runtime};
-use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 
 // Only this measured tokenizer may retain the historical tokenizer-less era
 // schema. A new tokenizer needs a new era design and a corpus re-encode.
@@ -113,6 +116,7 @@ pub fn legacy_era(
 type FileIdentity = (u64, u64, u64, i64, i64, i64, i64);
 struct AssetFile {
     file: std::fs::File,
+    path: PathBuf,
     identity: FileIdentity,
 }
 impl AssetFile {
@@ -124,20 +128,43 @@ impl AssetFile {
                 "model asset is not a regular file",
             ));
         }
-        Ok((
-            m.dev(),
-            m.ino(),
-            m.len(),
-            m.mtime(),
-            m.mtime_nsec(),
-            m.ctime(),
-            m.ctime_nsec(),
-        ))
+        #[cfg(unix)]
+        {
+            Ok((
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            ))
+        }
+        #[cfg(not(unix))]
+        {
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| (d.as_secs() as i64, d.subsec_nanos() as i64))
+                .unwrap_or((0, 0));
+            let ct = m
+                .created()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| (d.as_secs() as i64, d.subsec_nanos() as i64))
+                .unwrap_or((0, 0));
+            Ok((0, 0, m.len(), mt.0, mt.1, ct.0, ct.1))
+        }
     }
     fn open(path: &Path) -> std::result::Result<Self, EncodeError> {
         let file = std::fs::File::open(path).map_err(bad)?;
         let identity = Self::identity(&file).map_err(bad)?;
-        Ok(Self { file, identity })
+        Ok(Self {
+            file,
+            path: path.to_path_buf(),
+            identity,
+        })
     }
     fn check(&self) -> std::result::Result<(), EncodeError> {
         if Self::identity(&self.file).map_err(bad)? != self.identity {
@@ -146,7 +173,14 @@ impl AssetFile {
         Ok(())
     }
     fn path(&self) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+        #[cfg(target_os = "linux")]
+        {
+            PathBuf::from(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.path.clone()
+        }
     }
     fn hash(&self) -> std::result::Result<String, EncodeError> {
         self.check()?;

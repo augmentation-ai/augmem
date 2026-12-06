@@ -8291,7 +8291,7 @@ fn respond(stream: &mut TcpStream, code: u16, body: &serde_json::Value) -> std::
     stream.flush()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod relations_fence_tests {
     use super::fenced_file;
     use std::os::unix::fs::symlink;
@@ -11098,7 +11098,7 @@ mod r23_deadline_tests {
 // A real TcpListener + spawn_conn + handle, a local client that connects, sends (part of) a request and hangs
 // up abruptly (FIN, or RST via SO_LINGER 0) at several points. Asserts: the server closes its fd, no socket is
 // left in CLOSE-WAIT, the live-connection count returns to its base and the long work was cancelled.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod hangup_regress_tests {
     use super::*;
     use std::os::fd::AsRawFd;
@@ -11618,6 +11618,7 @@ mod nonblock_refresh_tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn refresh_thread_nice_is_per_thread() {
         let get = || unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
         let main_before = get();

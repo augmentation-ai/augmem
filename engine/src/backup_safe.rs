@@ -53,8 +53,12 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+#[cfg(target_os = "linux")]
 use std::os::unix::io::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt as WinFileExt;
 use std::path::{Component, Path, PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
@@ -205,39 +209,87 @@ struct Ident {
 }
 
 fn ident_of(m: &fs::Metadata) -> Ident {
-    Ident {
-        dev: m.dev(),
-        ino: m.ino(),
-        size: m.size(),
-        mtime: m.mtime(),
-        mtime_ns: m.mtime_nsec(),
-        ctime: m.ctime(),
-        ctime_ns: m.ctime_nsec(),
+    #[cfg(unix)]
+    {
+        Ident {
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.size(),
+            mtime: m.mtime(),
+            mtime_ns: m.mtime_nsec(),
+            ctime: m.ctime(),
+            ctime_ns: m.ctime_nsec(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let mt = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs() as i64, d.subsec_nanos() as i64))
+            .unwrap_or((0, 0));
+        let ct = m
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs() as i64, d.subsec_nanos() as i64))
+            .unwrap_or((0, 0));
+        Ident {
+            dev: 0,
+            ino: 0,
+            size: m.len(),
+            mtime: mt.0,
+            mtime_ns: mt.1,
+            ctime: ct.0,
+            ctime_ns: ct.1,
+        }
     }
 }
 
 fn fsync_dir(p: &Path) -> Result<()> {
-    File::open(p)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| format!("fsync {}: {e}", p.display()))
+    #[cfg(unix)]
+    {
+        File::open(p)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| format!("fsync {}: {e}", p.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        Ok(())
+    }
 }
 
 fn drop_cache(f: &File) {
     // Best effort: after fsync, ask the kernel to drop the copy's clean pages so the
     // verification re-read comes from the device, not from the page cache we just wrote.
+    #[cfg(target_os = "linux")]
     unsafe {
         libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = f;
     }
 }
 
 fn free_bytes(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
     }
-    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 fn plain_absolute(p: &Path, what: &str) -> Result<()> {
@@ -338,7 +390,11 @@ impl Locked {
     fn check_path(&self) -> Result<()> {
         let m = fs::symlink_metadata(&self.path)
             .map_err(|e| format!("source pathname changed during backup: {e}"))?;
-        if !m.is_file() || m.dev() != self.dev || m.ino() != self.ino {
+        #[cfg(unix)]
+        let same = m.is_file() && m.dev() == self.dev && m.ino() == self.ino;
+        #[cfg(not(unix))]
+        let same = m.is_file() && ident_of(&m) == self.ident;
+        if !same {
             return Err("source pathname changed during backup; the writer lock no longer protects that path".into());
         }
         Ok(())
@@ -356,9 +412,11 @@ fn lock_source(dir: &Path, exclusive: bool) -> Result<Locked> {
     if !lm.is_file() {
         return Err("store.mdbx must be a regular non-symlink file".into());
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+    let mut oo = OpenOptions::new();
+    oo.read(true);
+    #[cfg(unix)]
+    oo.custom_flags(libc::O_NOFOLLOW);
+    let file = oo
         .open(&path)
         .map_err(|e| format!("open {} read-only: {e}", path.display()))?;
     let got = if exclusive {
@@ -378,15 +436,19 @@ fn lock_source(dir: &Path, exclusive: bool) -> Result<Locked> {
     }
     let fm = file.metadata().map_err(es)?;
     let pm = fs::symlink_metadata(&path).map_err(es)?;
-    if fm.dev() != pm.dev() || fm.ino() != pm.ino() {
+    let ident = ident_of(&fm);
+    #[cfg(unix)]
+    let same = fm.dev() == pm.dev() && fm.ino() == pm.ino();
+    #[cfg(not(unix))]
+    let same = pm.is_file() && ident_of(&pm) == ident;
+    if !same {
         return Err("store.mdbx was replaced (compaction or restore?) while locking; retry".into());
     }
-    let ident = ident_of(&fm);
     Ok(Locked {
         file,
         path,
-        dev: fm.dev(),
-        ino: fm.ino(),
+        dev: ident.dev,
+        ino: ident.ino,
         ident,
     })
 }
@@ -398,6 +460,7 @@ fn dev_parts(dev: u64) -> (u64, u64) {
 }
 
 /// Linux /proc scan for other processes that hold the inode open or mapped.
+#[cfg(target_os = "linux")]
 fn scan_holders(dev: u64, ino: u64, include_self: bool) -> HolderScan {
     let mut out = HolderScan {
         performed: true,
@@ -491,9 +554,21 @@ fn scan_holders(dev: u64, ino: u64, include_self: bool) -> HolderScan {
     out
 }
 
+#[cfg(not(target_os = "linux"))]
+fn scan_holders(_dev: u64, _ino: u64, _include_self: bool) -> HolderScan {
+    HolderScan {
+        performed: false,
+        ..Default::default()
+    }
+}
+
 fn read_at_retry(f: &File, buf: &mut [u8], off: u64) -> Result<usize> {
     loop {
-        match f.read_at(buf, off) {
+        #[cfg(unix)]
+        let res = f.read_at(buf, off);
+        #[cfg(windows)]
+        let res = f.seek_read(buf, off);
+        match res {
             Ok(n) => return Ok(n),
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => return Err(es(e)),
@@ -725,9 +800,10 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
         }
     }
     // 3. destination (0700 dir, 0600 files); from here on a failure RETAINS the partial output
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(dest)
+    let mut db = fs::DirBuilder::new();
+    #[cfg(unix)]
+    db.mode(0o700);
+    db.create(dest)
         .map_err(|e| format!("create {}: {e}", dest.display()))?;
     let marker = dest.join(INCOMPLETE);
     let run = || -> Result<BackupReceipt> {
@@ -737,12 +813,11 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
         fsync_dir(dest)?;
         fsync_dir(parent)?;
         let output = dest.join(STORE_FILE);
-        let mut dst = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&output)
-            .map_err(es)?;
+        let mut dst_oo = OpenOptions::new();
+        dst_oo.write(true).create_new(true);
+        #[cfg(unix)]
+        dst_oo.mode(0o600);
+        let mut dst = dst_oo.open(&output).map_err(es)?;
         let (bytes, src_hash) = hash_stream(&guard.file, Some(&mut dst))?;
         dst.sync_all().map_err(es)?;
         drop_cache(&dst);
@@ -815,12 +890,11 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
             fsynced: vec!["copy", "marker", "receipt", "destination-dir", "parent-dir"],
             finished_unix: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         };
-        let mut rf = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(dest.join(RECEIPT_FILE))
-            .map_err(es)?;
+        let mut rf_oo = OpenOptions::new();
+        rf_oo.write(true).create_new(true);
+        #[cfg(unix)]
+        rf_oo.mode(0o600);
+        let mut rf = rf_oo.open(dest.join(RECEIPT_FILE)).map_err(es)?;
         serde_json::to_writer_pretty(&mut rf, &receipt).map_err(es)?;
         rf.write_all(b"\n").map_err(es)?;
         rf.sync_all().map_err(es)?;
@@ -834,13 +908,11 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
     if result.is_err() {
         // Even a failure after marker removal (e.g. a directory fsync) leaves
         // an unmistakably incomplete artifact. Preserve the copy and receipt.
-        if let Ok(mut f) = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&marker)
-        {
+        let mut mf_oo = OpenOptions::new();
+        mf_oo.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        mf_oo.mode(0o600);
+        if let Ok(mut f) = mf_oo.open(&marker) {
             let _ = f.write_all(b"BACKUP FAILED: verification or durability did not complete\n");
             let _ = f.sync_all();
             let _ = fsync_dir(dest);
