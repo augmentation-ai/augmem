@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "augmem": {
+      "command": "/path/to/augmem",
+      "args": ["--mcp", "--store", "/path/to/memory.store"],
+      "disabled": false,
+      "autoApprove": ["memory_query", "memory_context"]
+    }
+  }
+}

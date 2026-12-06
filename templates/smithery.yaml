@@ -1,0 +1,14 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      storePath:
+        type: string
+        default: "/data/memory.store"
+        description: "Path to the local single-file augmem store."
+  commandFunction: |-
+    (config) => ({
+      command: "/usr/local/bin/augmem",
+      args: ["--mcp", "--store", config.storePath || "/data/memory.store"]
+    })

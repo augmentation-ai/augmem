@@ -1,0 +1,3 @@
+[mcp_servers.augmem]
+command = "/path/to/augmem"
+args = ["--mcp", "--store", "/path/to/memory.store"]

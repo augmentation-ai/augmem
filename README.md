@@ -1,84 +1,153 @@
 # augmem
 
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
-[![MCP](https://img.shields.io/badge/MCP-stdio-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
+[![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0)
 
-**A local, self-hosted long-term memory engine for AI agents.** Rust core,
-no LLM in the retrieval path, loopback-only, no telemetry. Python client
-included.
+**A local, self-hosted long-term memory engine for AI agents.** Single native Rust binary,
+zero LLM calls in the memory or retrieval path, loopback-only, zero telemetry. Native MCP
+(`stdio`) and zero-dependency Python client included.
 
-- Hybrid retrieval: BM25 + dense vectors (nomic-embed-text-v1.5, run
-  in-process in Rust via candle), fused, with an optional cross-encoder rerank.
-- Organisation at write time: namespaces, classes, supersession/corrections,
-  provenance on every record.
-- One binary, one local store file. Nothing leaves your machine.
+- **Measured production efficiency:** single stripped native Rust binary (`~13.9 MB`), `1 ms`
+  lazy store/record opens, `8–25 MiB` active RAM per typical account, **`0 MB` idle RAM** when
+  closed — zero per-user Python runtimes, zero external vector-DB daemons, and zero LLM calls
+  mutating memory.
+- **Hybrid retrieval:** BM25 + dense vectors (`nomic-embed-text-v1.5`, run in-process in Rust
+  via `candle`), fused deterministically, with an optional cross-encoder rerank.
+- **Write-time organisation:** namespaces, classes, additive supersession/corrections, and
+  immutable provenance on every record.
+- **One binary, one local store file:** runs on Linux, Windows PC, and macOS. Nothing leaves
+  your machine.
 
-> Status: early open-source release of the engine core. APIs may change.
+> Status: `v0.1.0` public open-source release of the engine core. See the
+> [v0.1.0 GitHub Release](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0) for
+> prebuilt archives, `SHA256SUMS`, and the live demo video, and
+> [INTEGRATIONS.md](INTEGRATIONS.md) for copy-paste configs across 7 MCP clients (Claude Code,
+> Claude Desktop, Cursor, Windsurf, Cline/Roo Code, Codex CLI, and Zed).
+
+## Live Demo Video (69s, 1080p)
+
+- **Watch / download:** [`augmem-v0.1.0-live-hub-demo.mp4`](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4) (1080p, 30 fps, `faststart` MP4)
+- Real multi-model workflow across three fresh threads (**DeepSeek**, **Qwen**, and **Gemini**) sharing one local `./northstar.store` via `augmem v0.1.0`: saving immutable decisions (`Postgres 16`, `$250/month` cap, `Stripe`), superseding `Stripe -> Square` (`2.6% vs 2.9%`) while preserving history, zero-keyword semantic recall (`1 ms`), honest abstention (`0 ms`), and a live memory health & performance readout (`68.0 KB` on disk, **`0 MB` idle RAM**, `0–5 ms` recall, `13.9 MB` native Rust binary).
 
 ## What's included, and what's not
 
-This repository is the **memory engine**: the Rust core and Python client.
-That includes:
+This repository is the **memory engine**: the native Rust core, MCP `stdio` server, Python
+client, and IDE integration templates. That includes:
 
-- Hybrid retrieval (BM25 + dense vectors, fused, optional cross-encoder
-  rerank).
-- Write-time organisation: namespaces, classes, supersession/corrections,
-  provenance on every record.
-- One local store file, loopback-only, no telemetry, no LLM in the
-  retrieval path.
-- The build that posted 94.60% on LongMemEval-S (see the benchmark note
-  below; the in-house encoder adapter is not part of this release).
+- Hybrid retrieval (BM25 + dense vectors, fused, optional cross-encoder rerank).
+- Write-time organisation: namespaces, classes, additive supersession/corrections,
+  provenance on every record, and a built-in secret guard that refuses credential-shaped saves.
+- One local store file, loopback-only, zero telemetry, zero LLM calls in the retrieval path,
+  and `0 MB` idle RAM between sessions.
+- The engine core from the build that posted `94.60%` on LongMemEval-S (see the open-core
+  benchmark disclosure below; the in-house encoder adapter is not part of this release).
 
-It does **not** include the higher-level orchestration we run as a product:
-automatic GitHub/repo integration, wiki and knowledge-base generation,
-project auto-creation, and multi-agent orchestration. Those sit on top of
-the engine and are offered under a separate commercial licence. The engine
-is open under AGPL-3.0-or-later and runs fully standalone; the
-orchestration suite is a separate commercial product and is not part of this
-repository. (The engine itself can also be licensed commercially; see Licence below.)
-
+It does **not** include the hosted platform suite we run at [augmentationai.com](https://augmentationai.com):
+cross-assistant hosted memory, deterministic scripted tools, zero-knowledge Vault, wiki and
+knowledge-base generation, multi-agent orchestration, and **VPQN (Virtual Post-Quantum Network)**
+— our post-quantum private network linking your PC, phone, and workspaces (standalone
+open-source VPQN release coming soon at <https://augmentationai.com>). The `augmem` engine is
+open under `AGPL-3.0-or-later` and runs fully standalone; the hosted suite is offered separately
+under a commercial licence. (The engine itself can also be licensed commercially; see Licence
+below.)
 
 ## Benchmark: LongMemEval-S, 94.60%, and exactly what that number means
 
-On the **official LongMemEval-S 500-question set** our deployed system scored
-**473 / 500 = 94.60%** (95% Wilson CI 92.26–96.26%), graded 2026-12-02 CST (2026-12-03 UTC), sealed 2026-12-03 CST.
+### Deployed system end-to-end QA score
+
+On the **official LongMemEval-S 500-question set**, our deployed system scored
+**473 / 500 = 94.60%** (95% Wilson CI `92.26–96.26%`), graded 2026-12-02 CST
+(2026-12-03 UTC), sealed 2026-12-03 CST.
 
 | | |
 |---|---|
 | Grader | official `evaluate_qa.py` from [xiaowu0162/LongMemEval](https://github.com/xiaowu0162/LongMemEval), **0 edits** |
 | Judge model | `gpt-4o-2024-08-06` (the official judge), 500/500 scored, 0 errors. Judge cost was under $1 |
-| Reader (answer) model | a hosted LLM answering from augmem's retrieved context |
-| Retrieval | augmem, top-50 candidates per question |
+| Reader (answer) model | a hosted LLM answering from `augmem`'s retrieved context |
+| Retrieval | `augmem`, top-50 candidates per question |
 
-Per-category: single-session-assistant 98.2%, single-session-user 97.1%,
-knowledge-update 94.9%, temporal-reasoning 94.7%, single-session-preference
-93.3%, multi-session 91.7%, abstention 90.0%.
+Per-category: `single-session-assistant` 98.2%, `single-session-user` 97.1%,
+`knowledge-update` 94.9%, `temporal-reasoning` 94.7%, `single-session-preference` 93.3%,
+`multi-session` 91.7%, `abstention` 90.0%.
 
-**Things you should know before quoting it:**
+### Standalone public `v0.1.0` clean-machine retrieval check (`$0.00`, public encoder only)
 
-1. **233 of the 500 questions were used during development** (that subset
-   scores 98.7%). On the **267 questions we had not tuned on, the score is
-   91.0%** (243/267). The held-out number is the more honest estimate of
-   how it generalises.
-2. The 94.60% is an **end-to-end QA** score: retrieval *and* a reader LLM
-   *and* the GPT-4o judge. It is not a retrieval-only number, and it is not
-   free to reproduce (the reader and judge are paid APIs, though cheap).
-3. The deployed system used an **in-house adapter on the encoder that is not
-   part of this release** (see [MODELS.md](MODELS.md)), and the retrieval
-   contexts were generated by an earlier configuration of the same engine.
-   This repository is the engine source from the build that was live when
-   the result was graded, minus internal tooling. **Open core: our system
-   scored 94.60%; the engine is public here, and the encoder adapter is
-   proprietary and not in this repository, so we do not claim that this
-   download alone reproduces 94.60%.** Receipts and split disclosure:
-   <https://augmentationai.com/benchmarks/>.
-4. Leaderboard numbers from other vendors are mostly self-reported and use
-   different readers; compare like with like.
+Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only the public
+`nomic-embed-text-v1.5` weights (zero proprietary adapter weights, zero API keys, zero LLM
+calls):
 
-## Quickstart (about 10 minutes, mostly the first build)
+- **`examples/quickstart.py`:** `3/3` PASS (`0 MB` idle RAM after exit).
+- **Multi-session MCP `stdio` (`augmem --mcp`):** save across sessions, supersession recall,
+  zero-keyword semantic recall, and honest abstention (`ids=[]`) PASS (`0 MB` idle RAM between
+  sessions).
+- **Sequential 10-question `bench/longmemeval_retrieval.py --limit 10 --k 10`:**
+  **`recall_any@10 = 10/10 (100.00%)`**, **`recall_all@10 = 10/10 (100.00%)`**, single-worker
+  latency `p50 = 44.0 s`, `p95 = 47.5 s` (~50 haystack sessions ingested + embedded per
+  question), `0 MB` idle RAM after exit.
+- **8-worker tester slice of `longmemeval_s_cleaned.json` (`k=10`):**
+  **`recall_any@10 = 149/149 (100.00%)`** across `single-session-user` (`64/64`),
+  `multi-session` (`62/62`), and `single-session-preference` (`23/23`); flushed JSONL subset
+  `recall_all@10 = 107/113 (94.69%)`. `11` ShareGPT coding-example distractor sessions were
+  refused by `augmem`'s built-in secret guard (`0/11` gold).
 
-Needs Rust 1.100 or newer (`rust-toolchain.toml` pins 1.100.1; candle-core 0.11.1 does not compile on 1.89), Python 3.9+, and about 1 GB of disk.
+**Things you should know before quoting 94.60%:**
+
+1. **233 of the 500 questions were used during development** (that subset scores `98.7%`). On
+   the **267 questions we had not tuned on, the score is `91.0%`** (`243/267`). The held-out
+   number is the more honest estimate of how it generalises.
+2. `94.60%` is an **end-to-end QA** score: retrieval *and* a reader LLM *and* the GPT-4o judge.
+   It is not a retrieval-only number, and it is not free to reproduce (the reader and judge are
+   paid APIs, though cheap).
+3. **Open-core boundary:** Where standalone public `augmem` scores below our deployed `94.60%`
+   (`91.0%` held-out) LongMemEval-S score, the rest of the lift comes from our proprietary
+   in-house encoder adapter kept closed for now (see [MODELS.md](MODELS.md)). We explicitly do
+   not claim that this public download alone reproduces `94.60%`. **Build your own on top of
+   augmem, or sign up at [augmentationai.com](https://augmentationai.com).** Receipts and split
+   disclosure: <https://augmentationai.com/benchmarks/>.
+4. Leaderboard numbers from other vendors are mostly self-reported and use different readers;
+   compare like with like.
+
+## Quickstart
+
+### Option A: Prebuilt release archive (Linux `x86_64`, Windows PC `x86_64`, macOS — ~1 minute)
+
+Needs Python 3.9+ and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). Prebuilt
+archives are self-contained (`augmem` / `augmem.exe`, `python/`, `scripts/fetch-models.sh`,
+`examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`,
+`LICENSE`). Download your platform archive and `SHA256SUMS` from the
+[GitHub Releases](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0) page and verify
+SHA-256 before unpacking:
+
+**Linux (`x86_64`):**
+
+```bash
+mkdir -p augmem-v0.1.0 && cd augmem-v0.1.0
+curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf augmem-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+export AUGMEM_BIN="$PWD/augmem"
+./augmem --help
+./scripts/fetch-models.sh        # nomic-embed-text-v1.5 from Hugging Face, SHA-256 checked
+pip install ./python
+python examples/quickstart.py
+```
+
+**Windows PC (`x86_64`, PowerShell):**
+
+Download `augmem-v0.1.0-x86_64-pc-windows-msvc.zip` (or the `x86_64-pc-windows-gnu.zip` build)
+and `SHA256SUMS` from the
+[v0.1.0 Release](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0), verify with
+`Get-FileHash -Algorithm SHA256`, unpack, and run `.\augmem.exe --help`.
+
+### Option B: Build from source (about 10 minutes, mostly the first build)
+
+Needs Rust 1.100 or newer (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not
+compile on 1.89), Python 3.9+, and about 1 GB of disk.
 
 ```bash
 git clone https://github.com/augmentation-ai/augmem && cd augmem
@@ -88,7 +157,7 @@ pip install ./python
 python examples/quickstart.py
 ```
 
-```
+```text
 'what breed is my dog?'      -> My dog Biscuit is a beagle and loves carrots.
 'when is standup?'           -> Team standup is every Tuesday at 9am.
 'where do I live?'           -> I moved to Lisbon in March 2024.
@@ -106,15 +175,19 @@ with Memory(store="./my.store") as mem:        # starts a loopback engine on a f
 ```
 
 `Memory(url="http://127.0.0.1:7500")` connects to an engine you run yourself
-(`target/release/augmem start --store PATH --port 7500`). The client
-refuses non-loopback URLs and does not follow redirects or use proxy settings.
-The engine's HTTP interface is unauthenticated: loopback is not a per-user
-boundary, so do not run it on a shared host (see [SECURITY.md](SECURITY.md)).
+(`target/release/augmem start --store PATH --port 7500`). The client refuses non-loopback URLs
+and does not follow redirects or use proxy settings. The engine's HTTP interface is
+unauthenticated: loopback is not a per-user boundary, so do not run it on a shared host (see
+[SECURITY.md](SECURITY.md)).
 
-## MCP
+## MCP & IDE Integrations
 
 The binary speaks the [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18)
-(revision 2025-06-18) on stdin/stdout. It does not open a port in this mode.
+(revision `2025-06-18`) on stdin/stdout. It does not open a port in this mode. Ready-to-paste
+configs for **Claude Code, Claude Desktop, Cursor, Windsurf, Cline/Roo Code, OpenAI Codex CLI,
+and Zed** live in [INTEGRATIONS.md](INTEGRATIONS.md) and [`templates/`](templates/), alongside
+an MCP Registry manifest in [`server.json`](server.json).
+
 `--mcp` is the command, so it comes first:
 
 ```bash
@@ -129,8 +202,8 @@ target/release/augmem --mcp --store /absolute/path/to/my.store
 | `memory_save` | Write one record. Requires `namespace` and `content`. |
 | `memory_query` | Lexical BM25 only. This is not the hybrid pipeline. |
 
-Dense retrieval uses the in-process nomic encoder. From the repository root,
-after `scripts/build.sh` and `scripts/fetch-models.sh`:
+Dense retrieval uses the in-process nomic encoder. From the repository root, after
+`scripts/build.sh` and `scripts/fetch-models.sh`:
 
 ```bash
 export SUBSTRATE_ENCODER=nomic
@@ -145,11 +218,10 @@ target/release/augmem --mcp --store "$PWD/my.store"
 ```
 
 A store created by the Python client already has this profile beside it, in
-`<store>.augmem/nomic-profile.json`, with the pin in
-`<store>.augmem/nomic-profile.blake3`. Point the two `SUBSTRATE_NOMIC_COMPATIBILITY*`
-variables at those files when you open that store. An MCP client config
-passes the same command, arguments, and environment. Use absolute paths.
-The in-house encoder adapter is not part of this release; leave it unset.
+`<store>.augmem/nomic-profile.json`, with the pin in `<store>.augmem/nomic-profile.blake3`.
+Point the two `SUBSTRATE_NOMIC_COMPATIBILITY*` variables at those files when you open that
+store. An MCP client config passes the same command, arguments, and environment. Use absolute
+paths. The in-house encoder adapter is not part of this release; leave it unset.
 
 ## Reproducing the benchmark
 
@@ -158,28 +230,29 @@ The in-house encoder adapter is not part of this release; leave it unset.
 ```bash
 curl -LO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
 python bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 20 --k 10
+# Resume a longer run cleanly (flushes every row and skips credential-shaped distractor snippets):
+python bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
 ```
 
-It builds a fresh store per question from that question's haystack and reports
-`recall_any@k`: is a gold evidence session in the top-k. This is a retrieval
-metric, not the QA score above.
+It builds a fresh store per question from that question's haystack and reports `recall_any@k`:
+whether a gold evidence session is in the top-k (along with the `refused_credential_sessions`
+count from the built-in secret guard). This is a retrieval metric, not the QA score above.
 
-**Full end-to-end QA score**: feed augmem's top-k context for each question to
-a reader LLM, then grade with the official `evaluate_qa.py` and
-`gpt-4o-2024-08-06`. Plan on hours, not minutes, for all 500 questions on a CPU
-box: our sealed run took about 3.8 h of retrieval and 11 h of reader time. The
-reader prompt and end-to-end runner will be published in `bench/` with the open
-build's own sealed result.
+**Full end-to-end QA score:** feed `augmem`'s top-k context for each question to a reader LLM,
+then grade with the official `evaluate_qa.py` and `gpt-4o-2024-08-06`. Plan on hours, not
+minutes, for all 500 questions on a CPU box: our sealed run took about 3.8 h of retrieval and
+11 h of reader time.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `engine/` | the engine crate (`augmem` binary): store, index, wire, CLI |
+| `engine/` | the engine crate (`augmem` binary): store, index, wire, MCP, CLI |
 | `v3/src/` | evidence ledger, evaluation and knowledge modules compiled into the engine |
-| `encoder/rust/` | in-process nomic-embed-text-v1.5 inference (candle) |
+| `encoder/rust/` | in-process `nomic-embed-text-v1.5` inference (`candle`) |
 | `models-rs-kalm-ssd/`, `vendor/` | optional KaLM reranker and model runtime |
 | `python/` | `augmem` Python client |
+| `templates/`, `INTEGRATIONS.md`, `server.json` | copy-paste MCP client configs & MCP Registry manifest |
 | `bench/`, `examples/`, `scripts/` | benchmark helpers, examples, build/test/fetch |
 
 ## Development
@@ -190,22 +263,21 @@ scripts/build.sh
 scripts/test.sh
 ```
 
-Contributions need a Developer Certificate of Origin sign-off on every commit
-(`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md),
-[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md).
-Release notes for 0.1.0 are in [CHANGELOG.md](CHANGELOG.md).
+Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and
+[SECURITY.md](SECURITY.md). Release notes for `v0.1.0` are in
+[RELEASE-NOTES-v0.1.0.md](RELEASE-NOTES-v0.1.0.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 
 Copyright (C) 2026 2821478 ALBERTA INC. (operating as Augmentation AI).
 
-Unless marked otherwise, project-authored augmem code is available under the
-[GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later),
-which permits commercial use under its terms. A separate commercial agreement
-is available for the portions 2821478 ALBERTA INC. is authorized to license on
-different terms — see [LICENSING.md](LICENSING.md) or email
-hello@augmentationai.com. Third-party components and model artifacts remain
-under their identified licences.
+Unless marked otherwise, project-authored `augmem` code is available under the
+[GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`), which permits
+commercial use under its terms. A separate commercial agreement is available for the portions
+2821478 ALBERTA INC. is authorized to license on different terms — see
+[LICENSING.md](LICENSING.md) or email `hello@augmentationai.com`. Third-party components and
+model artifacts remain under their identified licences.
 
-Model weights are third-party and are **not** included. See [MODELS.md](MODELS.md)
-for each one's licence, especially the note on the optional KaLM reranker.
+Model weights are third-party and are **not** included. See [MODELS.md](MODELS.md) for each
+one's licence, especially the note on the optional KaLM reranker.

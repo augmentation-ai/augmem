@@ -1,0 +1,11 @@
+{
+  "context_servers": {
+    "augmem": {
+      "command": {
+        "path": "/path/to/augmem",
+        "args": ["--mcp", "--store", "/path/to/memory.store"],
+        "env": {}
+      }
+    }
+  }
+}
