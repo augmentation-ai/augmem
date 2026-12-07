@@ -61,6 +61,15 @@ augmem-nomic = { path = "../encoder/rust", optional = true }
 # only the public key). No signing, no rng: default features off.
 ed25519-dalek = { version = "3", default-features = false }
 
+# v0.2.0 AT-REST ENCRYPTION (augmem.dbf v2 per-page AEAD):
+# Audited RustCrypto primitives only — never hand-rolled ciphers or KDFs.
+# XChaCha20-Poly1305 (192-bit random nonces, 128-bit auth tag), Argon2id KDF,
+# OS CSPRNG (getrandom), and zero-on-drop key buffers (zeroize).
+chacha20poly1305 = "0.10"
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = { version = "1", features = ["derive"] }
+getrandom = "0.3"
+
 
 
 

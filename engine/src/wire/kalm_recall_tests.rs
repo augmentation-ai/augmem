@@ -124,8 +124,21 @@ fn child(body: &str) {
     if std::env::var("KALM_FRESH_CHILD").is_ok() {
         return;
     }
+    let _env_lock = super::WIRE_ENV_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let exe = std::env::current_exe().unwrap();
-    let st = std::process::Command::new(exe)
+    let mut cmd = std::process::Command::new(exe);
+    for (k, _) in std::env::vars() {
+        if k.starts_with("SUBSTRATE_")
+            || k.starts_with("AUGMEM_")
+            || k.starts_with("NOMIC_")
+            || k.starts_with("KALM_")
+        {
+            cmd.env_remove(&k);
+        }
+    }
+    let st = cmd
         .args([
             "--exact",
             &format!("wire::kalm_recall_tests::{body}"),

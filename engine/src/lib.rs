@@ -22,6 +22,8 @@ pub mod chunk;
 pub mod coherence;
 pub mod consolidation;
 pub mod context;
+/// v0.2.0 native per-page AEAD encryption at rest (`augmem.dbf v2`).
+pub mod crypto;
 /// W3-P2 typed bi-temporal edges (derived tables, proposals, edge-seeded lane).
 pub mod edges;
 pub mod encode;
@@ -35,6 +37,8 @@ pub mod ingest;
 /// Build row I-14: the Tier-1 deterministic judge. Baked in natively like
 /// the encoder — no sidecars, no API calls. See its header.
 pub mod judge;
+/// Opt-in OS Keychain & Android Keystore local key custody (ADR-0002).
+pub mod keychain;
 pub mod lab;
 #[allow(dead_code)]
 pub mod lab_v1;
