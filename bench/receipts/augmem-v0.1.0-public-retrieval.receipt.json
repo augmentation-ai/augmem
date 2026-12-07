@@ -1,0 +1,94 @@
+{
+  "schema_version": "augmem-benchmark-receipt/v1",
+  "receipt_id": "augmem-v0.1.0-public-retrieval",
+  "scope": "standalone-public-binary-retrieval",
+  "release": {
+    "version": "v0.1.0",
+    "binary_size_mb": 13.9,
+    "idle_ram_mb": 0,
+    "encoder": "nomic-embed-text-v1.5",
+    "encoder_upstream": "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5",
+    "encoder_revision": "e9b67630",
+    "uses_proprietary_encoder_adapter": false,
+    "llm_calls_in_retrieval_path": 0,
+    "api_cost_usd": 0.0
+  },
+  "harness": {
+    "script_path": "bench/longmemeval_retrieval.py",
+    "script_sha256": "4ab958b2355ee2733fc5d9616822fa848b73015a75eac72e57e290aebeed963d",
+    "dataset_file": "longmemeval_s_cleaned.json",
+    "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "reproduction_commands": [
+      "curl -LO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json",
+      "python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 10 --k 10",
+      "python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume"
+    ]
+  },
+  "checks": {
+    "quickstart": {
+      "script": "examples/quickstart.py",
+      "passed": 3,
+      "total": 3,
+      "status": "PASS",
+      "idle_ram_mb": 0
+    },
+    "mcp_stdio_multi_session": {
+      "command": "augmem --mcp",
+      "verified_behaviors": [
+        "cross-session save",
+        "additive supersession recall",
+        "zero-keyword semantic recall",
+        "honest abstention (ids=[])"
+      ],
+      "status": "PASS",
+      "idle_ram_mb_between_sessions": 0
+    },
+    "sequential_10q": {
+      "command": "python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 10 --k 10",
+      "k": 10,
+      "recall_any_hits": 10,
+      "recall_any_total": 10,
+      "recall_any_pct": 100.0,
+      "recall_all_hits": 10,
+      "recall_all_total": 10,
+      "recall_all_pct": 100.0,
+      "latency_p50_seconds": 44.0,
+      "latency_p95_seconds": 47.5,
+      "idle_ram_mb_after_exit": 0,
+      "note": "Single-worker wall time includes ingesting and embedding ~50 haystack sessions into a fresh store per question."
+    },
+    "parallel_8_worker_slice": {
+      "workers": 8,
+      "k": 10,
+      "recall_any_hits": 149,
+      "recall_any_total": 149,
+      "recall_any_pct": 100.0,
+      "by_category": {
+        "single-session-user": {
+          "hits": 64,
+          "total": 64
+        },
+        "multi-session": {
+          "hits": 62,
+          "total": 62
+        },
+        "single-session-preference": {
+          "hits": 23,
+          "total": 23
+        }
+      },
+      "flushed_jsonl_subset_recall_all": {
+        "hits": 107,
+        "total": 113,
+        "pct": 94.69
+      },
+      "refused_credential_distractor_sessions": 11,
+      "refused_credential_gold_sessions": 0
+    }
+  },
+  "open_core_disclosure": {
+    "public_v010_reproduces_this_score": true,
+    "is_retrieval_only": true,
+    "summary": "All results in this receipt were produced by the standalone public augmem v0.1.0 binary (~13.9 MB, 0 MB idle RAM) using only the public nomic-embed-text-v1.5 weights ($0.00 API cost, zero LLM calls, zero proprietary adapter). This measures retrieval recall, not end-to-end QA accuracy."
+  }
+}

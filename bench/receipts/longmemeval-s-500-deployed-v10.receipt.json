@@ -1,0 +1,72 @@
+{
+  "schema_version": "augmem-benchmark-receipt/v1",
+  "receipt_id": "lme-s-500-v10-official",
+  "scope": "deployed-end-to-end-qa",
+  "benchmark": {
+    "name": "LongMemEval-S",
+    "upstream_repo": "https://github.com/xiaowu0162/LongMemEval",
+    "dataset_file": "longmemeval_s_cleaned.json",
+    "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "question_count": 500
+  },
+  "timeline": {
+    "graded_date_cst": "2026-12-02",
+    "graded_date_utc": "2026-12-03",
+    "sealed_date_cst": "2026-12-03",
+    "timezone_note": "CST refers to America/Regina (UTC-6)."
+  },
+  "grader": {
+    "script": "evaluate_qa.py",
+    "unmodified": true,
+    "edits": 0,
+    "sha256": "ecce9c4c79dc89d99534ac17b383a5cbb5b9f0c69ee98adaf0684742e3d95251",
+    "judge_model": "gpt-4o-2024-08-06",
+    "scored_questions": 500,
+    "errors": 0
+  },
+  "artifacts": {
+    "retrieval_jsonl_sha256": "54fe5d41dc2229ddb00bb1e59ef9c4f02d5a7f5efd54e1e03d70f2de098b3374",
+    "judge_output_jsonl_sha256": "4b2fc9ddf17cfca7efa0ea5207fadcb79116cfd209ae51b5ceb2db483659abf5",
+    "retrieval_top_k": 50,
+    "contents_included_in_repo": false,
+    "contents_note": "Per MODELS.md, this repository publishes cryptographic SHA-256 commitments and aggregate metrics only; it does not redistribute upstream dataset text, retrieved contexts, generated answers, or judge transcripts."
+  },
+  "results": {
+    "correct": 473,
+    "total": 500,
+    "accuracy_pct": 94.6,
+    "wilson_95_ci_pct": {
+      "low": 92.26,
+      "high": 96.26,
+      "z": 1.959963984540054
+    },
+    "split_disclosure": {
+      "development_questions": 233,
+      "development_accuracy_pct": 98.7,
+      "held_out_questions": 267,
+      "held_out_correct": 243,
+      "held_out_accuracy_pct": 91.01,
+      "held_out_wilson_95_ci_pct": {
+        "low": 86.97,
+        "high": 93.89
+      },
+      "note": "233 of 500 questions were used during development (98.7%); the 267 held-out questions scored 243/267 = 91.01% (91.0%), which is the more conservative estimate of generalisation."
+    },
+    "per_category_accuracy_pct": {
+      "single-session-assistant": 98.2,
+      "single-session-user": 97.1,
+      "knowledge-update": 94.9,
+      "temporal-reasoning": 94.7,
+      "single-session-preference": 93.3,
+      "multi-session": 91.7,
+      "abstention": 90.0
+    }
+  },
+  "open_core_disclosure": {
+    "public_v010_reproduces_this_score": false,
+    "uses_proprietary_encoder_adapter": true,
+    "reader_model_type": "hosted LLM answering from retrieved top-50 context",
+    "summary": "This 94.60% (91.0% held-out) end-to-end QA score was produced by our deployed system combining the augmem engine core with our proprietary in-house encoder adapter and a hosted reader LLM, graded by unmodified upstream evaluate_qa.py with gpt-4o-2024-08-06. The proprietary encoder adapter is NOT included in the public augmem v0.1.0 binary. Where standalone public augmem scores below this deployed score, the remaining lift comes from the closed adapter — build your own adapter on top of augmem, or sign up at https://augmentationai.com.",
+    "public_benchmarks_url": "https://augmentationai.com/benchmarks/"
+  }
+}

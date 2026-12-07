@@ -191,6 +191,14 @@ It builds a fresh store per question from that question's haystack and reports `
 
 **Full end-to-end QA score:** feed `augmem`'s top-k context for each question to a reader LLM, then grade with the official `evaluate_qa.py` and `gpt-4o-2024-08-06`. Plan on hours, not minutes, for all 500 questions on a CPU box: our sealed run took about 3.8 h of retrieval and 11 h of reader time.
 
+**Offline cryptographic receipts:** Machine-readable receipts, pinned SHA-256 commitments, and
+a zero-dependency offline verifier live in [`bench/receipts/`](bench/receipts/README.md).
+Verify hashes, Wilson 95% confidence intervals, and disclosure checks locally in one command:
+
+```bash
+python3 bench/verify_receipts.py
+```
+
 ## Layout
 
 | Path | What |
