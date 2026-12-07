@@ -23,8 +23,10 @@ Starting in `v0.2.0`, `augmem` supports opt-in native per-page authenticated enc
 - **Audited RustCrypto primitives only** (zero hand-rolled ciphers or KDFs):
   - **AEAD:** `chacha20poly1305::XChaCha20Poly1305` (256-bit key, 192-bit OS-CSPRNG nonces via `getrandom`, 128-bit Poly1305 authentication tag).
   - **Key derivation:** `argon2` (`Argon2id` v0x13, OWASP defaults `m=65536 KiB`, `t=3`, `p=1`, 128-bit random salt) for passphrases, plus domain-separated `blake3::derive_key` for DEK wrapping and page-key derivation.
-  - **Memory hygiene:** `zeroize` (`ZeroizeOnDrop`) on all key buffers and temporary plaintext buffers, with redacted `Debug` implementations.
-- **DEK wrapping in page 0:** Each encrypted store generates a random 128-bit `store_uuid` and a random 256-bit Data Encryption Key (DEK), wrapped in page 0 using the caller's KEK with AAD binding the superblock header (`magic`, `version`, `cipher_id`, `kdf_mode`, `store_uuid`, KDF parameters, and salt). `compact()` rotates `store_uuid`, DEK, and nonces so pre-compaction pages cannot be transplanted into a compacted store.
+  - **Memory hygiene:** `KeyBytes` backs every 256-bit key in a dedicated page-aligned allocation with best-effort `mlock(2)` (and Linux `MADV_DONTDUMP` to exclude key pages from core dumps) and volatile `zeroize` (`ZeroizeOnDrop`) before `munlock(2)` and deallocation, so unlocking one key never affects sibling pages. All intermediate KDF/DEK/plaintext buffers use `Zeroizing<...>` with redacted `Debug` output.
+- **DEK wrapping in page 0:** Each encrypted store generates a random 128-bit `store_uuid` and a random 256-bit Data Encryption Key (DEK), wrapped in page 0 using the caller's KEK with AAD binding the superblock header (`magic`, `version`, `cipher_id`, `kdf_mode`, `store_uuid`, KDF parameters, and salt). Both `compact()` and `augmem rekey` rotate `store_uuid`, DEK, and all per-page nonces so pre-rotation/pre-compaction pages cannot be transplanted.
+- **Owner-only permissions (`0600` / `0700`):** New store directories are created `0700` and database, compaction, encryption, and rekey temp files are created `0600` (`O_CREAT` mode + locked-fd `fchmod` before writes, preserving any stricter owner-only mode such as `0400`).
+- **OS Keychain / Android Keystore custody roadmap:** `engine/src/crypto.rs` exposes the `KeyProvider` trait seam; see [`docs/ADR-0002-os-keychain-and-android-keystore.md`](docs/ADR-0002-os-keychain-and-android-keystore.md) for the opt-in Linux Secret Service, macOS Keychain, Windows DPAPI, and Android Keystore hardware-backed design.
 - **Per-page AAD:** Every 4096-byte page (`T_SUPER`, `T_DATA`, `T_COMMIT`, `T_DIR`, `T_DEL`) is encrypted to full fixed page size with a fresh 192-bit nonce and AAD binding:
   `b"augmem.dbf v2\0" || store_uuid (16 B) || page_id (u64 LE) || generation (u64 LE) || ptype (u8) || reserved (3 B)`
   This detects and fails closed on ciphertext bitflips, page swaps/reordering, page-type confusion, cross-store page transplants (even under the same master key), KDF parameter tampering, and generation replay.
@@ -45,6 +47,12 @@ augmem start --store ~/.augmem/memory.store --port 7500 --key-file ~/.augmem/sto
 
 # Atomically migrate an existing unencrypted v1 store offline (stop engine first):
 augmem encrypt-store --store ~/.augmem/memory.store --key-file ~/.augmem/store.key
+
+# Atomically rotate an encrypted store to a new key or passphrase (preserves 0600 perms,
+# rotates KEK/KDF, store_uuid, DEK, and all page nonces; stop engine first):
+augmem rekey --store ~/.augmem/memory.store \
+  --old-key-file ~/.augmem/store.key \
+  --generate-new-key ~/.augmem/store.key.next
 ```
 - Opening an unencrypted `v1` store without key flags continues to work unchanged.
 - Opening an encrypted `v2` store without a key, or with the wrong key/passphrase, fails closed.

@@ -152,6 +152,9 @@ USAGE:
                                                 run the Model Context Protocol server on stdio
   augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)
                                                 migrate unencrypted v1 store to encrypted augmem.dbf v2 (engine stopped)
+  augmem rekey   --store PATH (--old-key-file PATH | --old-passphrase-file PATH)
+                              (--new-key-file PATH | --new-passphrase-file PATH | --generate-new-key PATH)
+                                                atomically rotate encryption key/passphrase, DEK, and store_uuid (0600, engine stopped)
   augmem keygen  --out PATH                     generate a 0600 256-bit key file (never prints key bytes)
   augmem paths-backfill [--store PATH] [--dry-run] [--mark-only] [--readonly-file F] [--hash-only]
                                                 rebuild derived path/tier index tables (store offline)
@@ -204,6 +207,7 @@ fn help(args: &[String]) -> ! {
         "ingest" => "augmem ingest --from PATH.jsonl [--store PATH] [--conf PATH] [--batch N]\n\nIngest JSONL documents into a native store, applying configured classification and chunking.\n",
         "query" => "augmem query \"TEXT\" [--store PATH] [--k N] [--backend native]\n\nSearch the selected native store and return ranked evidence rows.\n",
         "encrypt-store" => "augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)\n\nAtomically migrate an existing unencrypted v0/v1 store to encrypted augmem.dbf v2 (XChaCha20-Poly1305 per-page AEAD).\nStop the serving engine first; refuses if a writer lock is held or if the store is already encrypted.\nEnv alternatives: AUGMEM_KEY_FILE, AUGMEM_PASSPHRASE_FILE, AUGMEM_PASSPHRASE.\n",
+        "rekey" => "augmem rekey --store PATH (--old-key-file PATH | --old-passphrase-file PATH) (--new-key-file PATH | --new-passphrase-file PATH | --generate-new-key PATH)\n\nAtomically rotate an encrypted augmem.dbf v2 store to a new key or passphrase (rotating KEK/KDF, store_uuid, DEK, and all page nonces while preserving 0600 owner-only permissions).\nStop the serving engine first; refuses if a writer lock is held, if the old key is wrong, or if the store is unencrypted.\nEnv alternatives: AUGMEM_OLD_KEY_FILE, AUGMEM_OLD_PASSPHRASE_FILE, AUGMEM_OLD_PASSPHRASE, AUGMEM_NEW_KEY_FILE, AUGMEM_NEW_PASSPHRASE_FILE, AUGMEM_NEW_PASSPHRASE.\n",
         "keygen" => "augmem keygen --out PATH\n\nGenerate a fresh 256-bit random key file (64 hex chars, mode 0600, refuses overwrite).\nNever prints key material to stdout or stderr.\n",
         _ => print_top_level_help(),
     };
@@ -457,6 +461,116 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("augmem encrypt-store: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if verb == "rekey" {
+        let Some(store_arg) = arg_value(&args, "--store") else {
+            eprintln!("augmem rekey: requires --store PATH");
+            std::process::exit(2);
+        };
+        let old_key_file = arg_value(&args, "--old-key-file");
+        let old_pass_file = arg_value(&args, "--old-passphrase-file");
+        let new_key_file = arg_value(&args, "--new-key-file");
+        let new_pass_file = arg_value(&args, "--new-passphrase-file");
+        let gen_new_key = arg_value(&args, "--generate-new-key");
+
+        let old_key = match crypto::KeySource::from_scoped_cli_or_env(
+            old_key_file.as_deref(),
+            old_pass_file.as_deref(),
+            "AUGMEM_OLD_KEY_FILE",
+            "AUGMEM_OLD_PASSPHRASE_FILE",
+            "AUGMEM_OLD_PASSPHRASE",
+            "old",
+        ) {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                eprintln!("augmem rekey: requires --old-key-file PATH, --old-passphrase-file PATH, or AUGMEM_OLD_KEY_FILE / AUGMEM_OLD_PASSPHRASE_FILE / AUGMEM_OLD_PASSPHRASE");
+                std::process::exit(2);
+            }
+            Err(e) => {
+                eprintln!("augmem rekey: {e}");
+                std::process::exit(2);
+            }
+        };
+
+        let raw_path = PathBuf::from(&store_arg);
+        let file_path = if raw_path.is_dir() {
+            raw_path.join("store.mdbx")
+        } else {
+            raw_path
+        };
+
+        let new_key = if let Some(gen_path) = &gen_new_key {
+            if new_key_file.is_some()
+                || new_pass_file.is_some()
+                || env_nonempty("AUGMEM_NEW_KEY_FILE").is_some()
+                || env_nonempty("AUGMEM_NEW_PASSPHRASE_FILE").is_some()
+                || env_nonempty("AUGMEM_NEW_PASSPHRASE").is_some()
+            {
+                eprintln!("augmem rekey: --generate-new-key cannot be combined with --new-key-file, --new-passphrase-file, or AUGMEM_NEW_*");
+                std::process::exit(2);
+            }
+            if let Err(e) = augmemdb::AugmemDb::verify_rekey_source(&file_path, &old_key) {
+                eprintln!("augmem rekey: {e}");
+                std::process::exit(1);
+            }
+            if let Err(e) = crypto::generate_key_file(Path::new(gen_path)) {
+                eprintln!("augmem rekey: cannot generate new key file: {e}");
+                std::process::exit(1);
+            }
+            match crypto::KeySource::from_key_file(Path::new(gen_path)) {
+                Ok(k) => k,
+                Err(e) => {
+                    eprintln!("augmem rekey: cannot load generated new key file: {e}");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            match crypto::KeySource::from_scoped_cli_or_env(
+                new_key_file.as_deref(),
+                new_pass_file.as_deref(),
+                "AUGMEM_NEW_KEY_FILE",
+                "AUGMEM_NEW_PASSPHRASE_FILE",
+                "AUGMEM_NEW_PASSPHRASE",
+                "new",
+            ) {
+                Ok(Some(k)) => k,
+                Ok(None) => {
+                    eprintln!("augmem rekey: requires --new-key-file PATH, --new-passphrase-file PATH, --generate-new-key PATH, or AUGMEM_NEW_KEY_FILE / AUGMEM_NEW_PASSPHRASE_FILE / AUGMEM_NEW_PASSPHRASE");
+                    std::process::exit(2);
+                }
+                Err(e) => {
+                    eprintln!("augmem rekey: {e}");
+                    std::process::exit(2);
+                }
+            }
+        };
+
+        match augmemdb::AugmemDb::rekey_store(&file_path, &old_key, &new_key) {
+            Ok(rep) => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "rekeyed": true,
+                        "format": "augmem.dbf v2",
+                        "cipher": "XChaCha20-Poly1305",
+                        "old_kdf": rep.old_kdf,
+                        "new_kdf": rep.new_kdf,
+                        "old_store_uuid": rep.old_store_uuid_hex,
+                        "new_store_uuid": rep.new_store_uuid_hex,
+                        "live_records": rep.live_records,
+                        "old_bytes": rep.old_bytes,
+                        "new_bytes": rep.new_bytes,
+                        "key_memory_locked": rep.key_memory_locked,
+                    })
+                );
+            }
+            Err(e) => {
+                eprintln!("augmem rekey: {e}");
                 std::process::exit(1);
             }
         }

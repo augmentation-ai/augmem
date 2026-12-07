@@ -75,23 +75,200 @@ const DOMAIN_PAGE_KEY: &str = "augmem.dbf v2 page-key";
 const WRAP_AAD_PREFIX: &[u8] = b"augmem.dbf v2 wrap\0";
 const PAGE_AAD_PREFIX: &[u8] = b"augmem.dbf v2\0";
 
-/// 256-bit key buffer zeroized on drop and redacted in `Debug`.
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
-pub struct KeyBytes([u8; 32]);
+/// 256-bit key buffer backed by a dedicated page-aligned allocation so
+/// best-effort `mlock`/`munlock` (and Linux `MADV_DONTDUMP`) never affect
+/// adjacent heap allocations, and key bytes are volatile-zeroized on drop
+/// while still locked. Redacted in `Debug`.
+pub struct KeyBytes {
+    #[cfg(unix)]
+    ptr: *mut u8,
+    #[cfg(unix)]
+    layout: std::alloc::Layout,
+    #[cfg(unix)]
+    locked: bool,
+    #[cfg(target_os = "linux")]
+    dontdump: bool,
+    #[cfg(not(unix))]
+    buf: Box<[u8; 32]>,
+}
+
+// SAFETY: `KeyBytes` uniquely owns its heap allocation and never exposes
+// interior mutability; transferring or sharing `&KeyBytes` across threads is
+// identical to `Box<[u8; 32]>`.
+#[cfg(unix)]
+unsafe impl Send for KeyBytes {}
+#[cfg(unix)]
+unsafe impl Sync for KeyBytes {}
+
+#[cfg(unix)]
+fn os_page_size() -> usize {
+    // SAFETY: `sysconf(_SC_PAGESIZE)` is thread-safe and has no preconditions.
+    let ps = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if ps >= 4096 && (ps as usize).is_power_of_two() {
+        ps as usize
+    } else {
+        4096
+    }
+}
 
 impl KeyBytes {
-    pub fn from_array(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+    pub fn from_array(mut bytes: [u8; 32]) -> Self {
+        let out = Self::from_slice_exact(&bytes);
+        bytes.zeroize();
+        out
+    }
+
+    pub fn from_slice_exact(bytes: &[u8; 32]) -> Self {
+        #[cfg(unix)]
+        {
+            let page_size = os_page_size();
+            let layout = std::alloc::Layout::from_size_align(page_size, page_size)
+                .expect("valid page-aligned layout");
+            // SAFETY: `layout` has non-zero page-aligned size.
+            let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+            if ptr.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            // Best-effort mlock: never fail closed in containers or low-ulimit hosts.
+            // SAFETY: `ptr` points to `page_size` owned bytes on a dedicated page.
+            let locked = unsafe { libc::mlock(ptr as *const libc::c_void, page_size) } == 0;
+            #[cfg(target_os = "linux")]
+            let dontdump = unsafe {
+                libc::madvise(ptr as *mut libc::c_void, page_size, libc::MADV_DONTDUMP) == 0
+            };
+            // SAFETY: `ptr` is valid for at least 32 writable bytes (page_size >= 4096).
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, 32);
+            }
+            Self {
+                ptr,
+                layout,
+                locked,
+                #[cfg(target_os = "linux")]
+                dontdump,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                buf: Box::new(*bytes),
+            }
+        }
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+        #[cfg(unix)]
+        {
+            // SAFETY: `self.ptr` is valid for at least 32 initialized bytes for `&self`'s lifetime.
+            unsafe { &*(self.ptr as *const [u8; 32]) }
+        }
+        #[cfg(not(unix))]
+        {
+            &self.buf
+        }
+    }
+
+    /// Returns `true` if this key buffer's dedicated RAM page is currently
+    /// pinned against swap via `mlock(2)`.
+    pub fn is_mlocked(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.locked
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 }
+
+impl Clone for KeyBytes {
+    fn clone(&self) -> Self {
+        Self::from_slice_exact(self.as_bytes())
+    }
+}
+
+impl Zeroize for KeyBytes {
+    fn zeroize(&mut self) {
+        #[cfg(unix)]
+        {
+            // SAFETY: `self.ptr` is uniquely owned and valid for 32 writable bytes.
+            let slice = unsafe { std::slice::from_raw_parts_mut(self.ptr, 32) };
+            slice.zeroize();
+        }
+        #[cfg(not(unix))]
+        {
+            self.buf.zeroize();
+        }
+    }
+}
+
+impl Drop for KeyBytes {
+    fn drop(&mut self) {
+        // Scrub key material via volatile writes while the page is still locked.
+        self.zeroize();
+        #[cfg(unix)]
+        {
+            let size = self.layout.size();
+            #[cfg(target_os = "linux")]
+            if self.dontdump {
+                // SAFETY: restore dumpability before returning page to allocator.
+                unsafe {
+                    let _ = libc::madvise(self.ptr as *mut libc::c_void, size, libc::MADV_DODUMP);
+                }
+            }
+            if self.locked {
+                // SAFETY: `self.ptr` owns this entire dedicated page; unlocking
+                // cannot affect any sibling allocation.
+                unsafe {
+                    let _ = libc::munlock(self.ptr as *const libc::c_void, size);
+                }
+            }
+            // SAFETY: `self.ptr` was allocated with `self.layout` in `from_slice_exact`.
+            unsafe {
+                std::alloc::dealloc(self.ptr, self.layout);
+            }
+        }
+    }
+}
+
+impl ZeroizeOnDrop for KeyBytes {}
 
 impl fmt::Debug for KeyBytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("KeyBytes([REDACTED])")
+    }
+}
+
+/// Pluggable local key custody seam (see `docs/ADR-0002-os-keychain-and-android-keystore.md`).
+/// Keeps default builds dependency-free while allowing opt-in OS Keychain /
+/// Android Keystore backends to supply `KeySource` into the engine process.
+#[allow(dead_code)]
+pub trait KeyProvider {
+    fn provider_name(&self) -> &'static str;
+    fn load_key(&self, store_path: &Path) -> io::Result<KeySource>;
+}
+
+/// Default local key provider backed by an explicit `0600` key file.
+#[allow(dead_code)]
+pub struct FileKeyProvider {
+    path: std::path::PathBuf,
+}
+
+#[allow(dead_code)]
+impl FileKeyProvider {
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+impl KeyProvider for FileKeyProvider {
+    fn provider_name(&self) -> &'static str {
+        "file"
+    }
+
+    fn load_key(&self, _store_path: &Path) -> io::Result<KeySource> {
+        KeySource::from_key_file(&self.path)
     }
 }
 
@@ -175,9 +352,9 @@ impl KeySource {
         ensure_regular_non_symlink(path, "key file")?;
         let raw = Zeroizing::new(std::fs::read(path)?);
         if raw.len() == 32 {
-            let mut arr = [0u8; 32];
+            let mut arr = Zeroizing::new([0u8; 32]);
             arr.copy_from_slice(&raw);
-            return Ok(KeySource::RawKey(KeyBytes::from_array(arr)));
+            return Ok(KeySource::RawKey(KeyBytes::from_slice_exact(&arr)));
         }
         let s = std::str::from_utf8(&raw).map_err(|_| {
             io::Error::new(
@@ -193,7 +370,7 @@ impl KeySource {
             ));
         }
         let arr = decode_hex_32(trimmed)?;
-        Ok(KeySource::RawKey(KeyBytes::from_array(arr)))
+        Ok(KeySource::RawKey(KeyBytes::from_slice_exact(&arr)))
     }
 
     /// Load a passphrase from a regular non-symlink file (trims a single trailing CR/LF).
@@ -209,32 +386,35 @@ impl KeySource {
         Self::passphrase(&raw)
     }
 
-    /// Resolve optional encryption key from CLI flags (`--key-file`, `--passphrase-file`)
-    /// or process environment (`AUGMEM_KEY_FILE`, `AUGMEM_PASSPHRASE_FILE`, `AUGMEM_PASSPHRASE`).
-    /// Refuses ambiguous dual configuration (both key file and passphrase set).
-    pub fn from_cli_or_env(
+    /// Resolve an explicit credential pair from CLI flags or scoped environment variables
+    /// (`key_env`, `pass_file_env`, `pass_env`). Refuses ambiguous dual configuration.
+    pub fn from_scoped_cli_or_env(
         cli_key_file: Option<&str>,
         cli_passphrase_file: Option<&str>,
+        key_env: &str,
+        pass_file_env: &str,
+        pass_env: &str,
+        role_label: &str,
     ) -> io::Result<Option<Self>> {
         let key_file = cli_key_file
             .map(str::to_string)
-            .or_else(|| env_nonempty("AUGMEM_KEY_FILE"));
+            .or_else(|| env_nonempty(key_env));
         let pass_file = cli_passphrase_file
             .map(str::to_string)
-            .or_else(|| env_nonempty("AUGMEM_PASSPHRASE_FILE"));
-        let pass_env = env_nonempty("AUGMEM_PASSPHRASE").map(|s| Zeroizing::new(s.into_bytes()));
+            .or_else(|| env_nonempty(pass_file_env));
+        let pass_val = env_nonempty(pass_env).map(|s| Zeroizing::new(s.into_bytes()));
 
-        let pass_count = usize::from(pass_file.is_some()) + usize::from(pass_env.is_some());
+        let pass_count = usize::from(pass_file.is_some()) + usize::from(pass_val.is_some());
         if key_file.is_some() && pass_count > 0 {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
-                "augmem crypto: specify either a key file (--key-file / AUGMEM_KEY_FILE) or a passphrase, not both",
+                format!("augmem crypto: specify either a {role_label} key file or a {role_label} passphrase, not both"),
             ));
         }
-        if pass_file.is_some() && pass_env.is_some() {
+        if pass_file.is_some() && pass_val.is_some() {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
-                "augmem crypto: specify either --passphrase-file / AUGMEM_PASSPHRASE_FILE or AUGMEM_PASSPHRASE, not both",
+                format!("augmem crypto: specify either {pass_file_env} or {pass_env}, not both"),
             ));
         }
         if let Some(p) = key_file {
@@ -243,10 +423,27 @@ impl KeySource {
         if let Some(p) = pass_file {
             return Self::from_passphrase_file(Path::new(&p)).map(Some);
         }
-        if let Some(secret) = pass_env {
+        if let Some(secret) = pass_val {
             return Self::passphrase(&secret).map(Some);
         }
         Ok(None)
+    }
+
+    /// Resolve optional encryption key from CLI flags (`--key-file`, `--passphrase-file`)
+    /// or process environment (`AUGMEM_KEY_FILE`, `AUGMEM_PASSPHRASE_FILE`, `AUGMEM_PASSPHRASE`).
+    /// Refuses ambiguous dual configuration (both key file and passphrase set).
+    pub fn from_cli_or_env(
+        cli_key_file: Option<&str>,
+        cli_passphrase_file: Option<&str>,
+    ) -> io::Result<Option<Self>> {
+        Self::from_scoped_cli_or_env(
+            cli_key_file,
+            cli_passphrase_file,
+            "AUGMEM_KEY_FILE",
+            "AUGMEM_PASSPHRASE_FILE",
+            "AUGMEM_PASSPHRASE",
+            "store",
+        )
     }
 }
 
@@ -302,6 +499,16 @@ pub struct PageCipher {
     page_key: KeyBytes,
 }
 
+impl Drop for PageCipher {
+    fn drop(&mut self) {
+        self.store_uuid.zeroize();
+        self.kdf_salt.zeroize();
+        self.wrap_nonce.zeroize();
+        self.wrapped_dek.zeroize();
+        // `wrap_key` and `page_key` are `KeyBytes` and zeroize + munlock on drop.
+    }
+}
+
 impl fmt::Debug for PageCipher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PageCipher")
@@ -317,12 +524,11 @@ impl PageCipher {
     pub fn create_new(key: &KeySource) -> io::Result<Self> {
         let mut store_uuid = [0u8; 16];
         let mut kdf_salt = [0u8; 16];
-        let mut dek_arr = [0u8; 32];
+        let mut dek_arr = Zeroizing::new([0u8; 32]);
         fill_random(&mut store_uuid)?;
         fill_random(&mut kdf_salt)?;
-        fill_random(&mut dek_arr)?;
-        let dek = KeyBytes::from_array(dek_arr);
-        dek_arr.zeroize();
+        fill_random(&mut dek_arr[..])?;
+        let dek = KeyBytes::from_slice_exact(&dek_arr);
 
         let (kdf_mode, m_cost, t_cost, p_cost) = match key {
             KeySource::RawKey(_) => (KDF_RAW_KEY, 0, 0, 0),
@@ -343,11 +549,10 @@ impl PageCipher {
     /// `wrap_key` so pre-compaction pages cannot be transplanted into the compacted file.
     pub fn rotate_for_compact(&self) -> io::Result<Self> {
         let mut store_uuid = [0u8; 16];
-        let mut dek_arr = [0u8; 32];
+        let mut dek_arr = Zeroizing::new([0u8; 32]);
         fill_random(&mut store_uuid)?;
-        fill_random(&mut dek_arr)?;
-        let dek = KeyBytes::from_array(dek_arr);
-        dek_arr.zeroize();
+        fill_random(&mut dek_arr[..])?;
+        let dek = KeyBytes::from_slice_exact(&dek_arr);
 
         Self::from_parts(
             store_uuid,
@@ -400,7 +605,8 @@ impl PageCipher {
         }
         wrapped_dek.copy_from_slice(&wrapped);
 
-        let page_key = KeyBytes::from_array(blake3::derive_key(DOMAIN_PAGE_KEY, dek.as_bytes()));
+        let page_key_raw = Zeroizing::new(blake3::derive_key(DOMAIN_PAGE_KEY, dek.as_bytes()));
+        let page_key = KeyBytes::from_slice_exact(&page_key_raw);
         Ok(Self {
             store_uuid,
             kdf_mode,
@@ -413,6 +619,19 @@ impl PageCipher {
             wrap_key,
             page_key,
         })
+    }
+
+    /// Returns `true` if both `wrap_key` and `page_key` RAM pages are locked via `mlock(2)`.
+    pub fn key_memory_locked(&self) -> bool {
+        self.wrap_key.is_mlocked() && self.page_key.is_mlocked()
+    }
+
+    pub fn kdf_name(&self) -> &'static str {
+        match self.kdf_mode {
+            KDF_RAW_KEY => "raw-key-256",
+            KDF_ARGON2ID => "argon2id",
+            _ => "unknown",
+        }
     }
 
     pub fn store_uuid(&self) -> &[u8; 16] {
@@ -512,12 +731,12 @@ impl PageCipher {
                 "augmem crypto: invalid unwrapped DEK length",
             ));
         }
-        let mut dek_arr = [0u8; 32];
+        let mut dek_arr = Zeroizing::new([0u8; 32]);
         dek_arr.copy_from_slice(&dek_plain);
-        let dek = KeyBytes::from_array(dek_arr);
-        dek_arr.zeroize();
+        let dek = KeyBytes::from_slice_exact(&dek_arr);
 
-        let page_key = KeyBytes::from_array(blake3::derive_key(DOMAIN_PAGE_KEY, dek.as_bytes()));
+        let page_key_raw = Zeroizing::new(blake3::derive_key(DOMAIN_PAGE_KEY, dek.as_bytes()));
+        let page_key = KeyBytes::from_slice_exact(&page_key_raw);
         let cipher = Self {
             store_uuid,
             kdf_mode,
@@ -831,7 +1050,7 @@ fn derive_wrap_key(
             material[..32].copy_from_slice(raw.as_bytes());
             material[32..48].copy_from_slice(salt);
             *kek = blake3::derive_key(DOMAIN_DEK_WRAP, &material[..]);
-            return Ok(KeyBytes::from_array(*kek));
+            return Ok(KeyBytes::from_slice_exact(&kek));
         }
         (KeySource::Passphrase { secret, .. }, KDF_ARGON2ID) => {
             validate_argon2_params(m_cost, t_cost, p_cost)?;
@@ -865,8 +1084,8 @@ fn derive_wrap_key(
             ));
         }
     }
-    let wrap = blake3::derive_key(DOMAIN_DEK_WRAP, &kek[..]);
-    Ok(KeyBytes::from_array(wrap))
+    let wrap = Zeroizing::new(blake3::derive_key(DOMAIN_DEK_WRAP, &kek[..]));
+    Ok(KeyBytes::from_slice_exact(&wrap))
 }
 
 fn validate_argon2_params(m_cost: u32, t_cost: u32, p_cost: u32) -> io::Result<()> {
@@ -904,7 +1123,7 @@ fn ensure_regular_non_symlink(path: &Path, label: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn decode_hex_32(s: &str) -> io::Result<[u8; 32]> {
+fn decode_hex_32(s: &str) -> io::Result<Zeroizing<[u8; 32]>> {
     let bytes = s.as_bytes();
     if bytes.len() != 64 {
         return Err(io::Error::new(
@@ -912,7 +1131,7 @@ fn decode_hex_32(s: &str) -> io::Result<[u8; 32]> {
             "augmem crypto: expected 64 hex characters",
         ));
     }
-    let mut out = [0u8; 32];
+    let mut out = Zeroizing::new([0u8; 32]);
     for i in 0..32 {
         let hi = hex_nibble(bytes[2 * i])?;
         let lo = hex_nibble(bytes[2 * i + 1])?;
@@ -1010,6 +1229,9 @@ mod tests {
         // Loads cleanly
         let loaded = KeySource::from_key_file(&kp).unwrap();
         assert_eq!(loaded.kdf_name(), "raw-key-256");
+        let prov = FileKeyProvider::new(&kp);
+        assert_eq!(prov.provider_name(), "file");
+        assert_eq!(prov.load_key(&kp).unwrap().kdf_name(), "raw-key-256");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1020,5 +1242,50 @@ mod tests {
             assert!(KeySource::from_key_file(&sym).is_err());
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn key_bytes_zeroize_scrub_and_best_effort_mlock() {
+        let mut raw = [0xA5u8; 32];
+        let mut kb = KeyBytes::from_slice_exact(&raw);
+        assert_eq!(kb.as_bytes(), &[0xA5u8; 32]);
+        assert!(format!("{kb:?}").contains("REDACTED"));
+
+        // Clone owns an independent page-isolated buffer: zeroizing the clone
+        // must never alter or unlock the original.
+        let mut cloned = kb.clone();
+        assert_eq!(cloned.as_bytes(), &[0xA5u8; 32]);
+        cloned.zeroize();
+        assert_eq!(cloned.as_bytes(), &[0u8; 32]);
+        assert_eq!(kb.as_bytes(), &[0xA5u8; 32]);
+        drop(cloned);
+        assert_eq!(kb.as_bytes(), &[0xA5u8; 32]);
+
+        // Volatile scrub clears buffer to all zeros deterministically.
+        kb.zeroize();
+        assert_eq!(kb.as_bytes(), &[0u8; 32]);
+
+        // On Linux with positive RLIMIT_MEMLOCK, verify OS-level VmLck tracks lock/unlock.
+        #[cfg(target_os = "linux")]
+        {
+            fn vm_lck_kb() -> Option<u64> {
+                let s = std::fs::read_to_string("/proc/self/status").ok()?;
+                for line in s.lines() {
+                    if let Some(rest) = line.strip_prefix("VmLck:") {
+                        return rest.split_whitespace().next()?.parse().ok();
+                    }
+                }
+                None
+            }
+            let key = KeySource::raw_key(raw);
+            let cipher = PageCipher::create_new(&key).unwrap();
+            if cipher.key_memory_locked() {
+                if let Some(vmlck) = vm_lck_kb() {
+                    assert!(vmlck > 0, "expected positive VmLck when mlock succeeded");
+                }
+            }
+            drop(cipher);
+        }
+        raw.zeroize();
     }
 }
