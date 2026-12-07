@@ -41,7 +41,7 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 | **Binary footprint** | **`13.9 MB`** single stripped native Rust binary (zero Python/Node runtime required) |
 | **Idle RAM** | **`0 MB`** idle RAM when closed — zero background daemons, zero external vector DB |
 | **Store / record open** | **`1 ms`** lazy store/record opens |
-| **Active RAM** | **`8–25 MiB`** active RAM per typical account |
+| **Active RAM** | **`8–25 MiB`** active RAM (measured across a five-account sample) |
 | **Exact dense scan** | **`~37 ms`** exact cosine scan at **`1.03M x 384`** vectors (zero ANN recall loss) |
 | **LLM calls in memory/retrieval** | **`0`** — purely deterministic BM25 + in-process Rust dense vectors (`candle`) |
 
@@ -106,9 +106,9 @@ Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only t
 
 ## Quickstart & Python Client
 
-### Option A: Prebuilt Linux `x86_64` Release Archive (~1 minute)
+### Option A: Prebuilt Linux `x86_64` Release Archive (only prebuilt download attached for `v0.1.0`, ~1 minute)
 
-Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). Prebuilt archives are self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`).
+Currently, **Linux `x86_64`** is the only prebuilt `v0.1.0` archive attached to the GitHub Release (Windows and macOS users should use Option B below until those prebuilt archives are attached). Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`).
 
 ```bash
 mkdir -p augmem-v0.1.0 && cd augmem-v0.1.0

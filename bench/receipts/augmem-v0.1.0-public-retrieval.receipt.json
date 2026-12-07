@@ -16,6 +16,8 @@
   "harness": {
     "script_path": "bench/longmemeval_retrieval.py",
     "script_sha256": "4ab958b2355ee2733fc5d9616822fa848b73015a75eac72e57e290aebeed963d",
+    "current_script_sha256": "f2c14055c024b33e49cb1aae55f318e883869e2eec8e65a0265cae56e663e443",
+    "script_evolution_note": "v0.1.0 measurements ran with script_sha256; current_script_sha256 adds exact-run --resume metadata validation and torn-line recovery without changing retrieval or scoring logic.",
     "dataset_file": "longmemeval_s_cleaned.json",
     "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
     "reproduction_commands": [

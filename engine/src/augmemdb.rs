@@ -59,6 +59,8 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const PAGE_LEN: usize = 4096;
@@ -342,14 +344,16 @@ impl AugmemDb {
     ///   directory, so the NEXT open is lazy.
     /// * torn/corrupt tail after the directory is truncated, as v0.
     pub fn open(path: &Path) -> std::io::Result<AugmemDb> {
-        let file = OpenOptions::new()
-            .read(true)
+        let mut oo = OpenOptions::new();
+        oo.read(true)
             .write(true)
             .create(true)
             // Existing files are stores. Truncate stays off (also the std default);
             // turning it on would erase a live database at open.
-            .truncate(false)
-            .open(path)?;
+            .truncate(false);
+        #[cfg(unix)]
+        oo.mode(0o600);
+        let file = oo.open(path)?;
         // Recovery may truncate an uncommitted tail. Exclude every other
         // cooperating writer before inspecting or changing the file.
         file.try_lock().map_err(std::io::Error::from)?;
@@ -358,6 +362,8 @@ impl AugmemDb {
 
     fn open_locked(path: &Path, mut file: File) -> std::io::Result<AugmemDb> {
         if file.metadata()?.len() == 0 {
+            #[cfg(unix)]
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             // fresh file: self-identifying superblock from byte zero
             let sb = super_page(0, 0, 1, 0);
             file.write_all(&sb)?;
@@ -1170,14 +1176,29 @@ impl AugmemDb {
             .collect();
         items.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
 
-        let mut nf = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(new_path)?;
+        #[cfg(unix)]
+        let target_mode = {
+            let src_mode = self.file.metadata()?.permissions().mode() & 0o777;
+            if src_mode == 0 {
+                0o600
+            } else {
+                src_mode
+            }
+        };
+
+        let mut nf_oo = OpenOptions::new();
+        nf_oo.read(true).write(true).create(true).truncate(false);
+        // Always create the staging file owner-only so there is no window where
+        // compacted store bytes are readable by group/other under permissive umask.
+        #[cfg(unix)]
+        nf_oo.mode(0o600);
+        let mut nf = nf_oo.open(new_path)?;
         // Lock before truncation: aliases of the live inode must fail safely.
         nf.try_lock().map_err(std::io::Error::from)?;
+        // Apply the source file's permissions BEFORE writing any bytes (also
+        // tightens any pre-existing staging file at `new_path` before reuse).
+        #[cfg(unix)]
+        nf.set_permissions(std::fs::Permissions::from_mode(target_mode))?;
         nf.set_len(0)?;
         let mut sb = super_page(0, 0, 1, 0);
         nf.write_all(&sb)?;
@@ -2743,6 +2764,58 @@ mod writer_exclusion_tests {
         for i in 0u64..5249 {
             assert_eq!(db.get("nodes", &i.to_be_bytes()), Some(b"staged".to_vec()));
         }
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_creates_owner_only_and_compact_preserves_restrictive_permissions() {
+        let root = std::env::temp_dir().join(format!("augmem-perm-compact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let p = root.join("private.dbf");
+
+        // Fresh creation must be owner-only (0600) by default.
+        let mut db = AugmemDb::open(&p).unwrap();
+        let mode_before = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_before, 0o600,
+            "newly created store must be 0600, got {:o}",
+            mode_before
+        );
+
+        db.put("nodes", b"k1", b"secret-v1").unwrap();
+        db.commit().unwrap();
+        db.put("nodes", b"k1", b"secret-v2").unwrap();
+        db.commit().unwrap();
+
+        // Even if a pre-existing world-readable staging file sits at new_path,
+        // compact() must tighten it before writing and preserve 0600 after rename.
+        let tmp = root.join("compact.tmp");
+        std::fs::write(&tmp, b"stale").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        db.compact(&tmp).unwrap();
+        let mode_after = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_after, 0o600,
+            "compaction must preserve 0600 owner-only mode, got {:o}",
+            mode_after
+        );
+        assert_eq!(db.get("nodes", b"k1"), Some(b"secret-v2".to_vec()));
+
+        // Restrictive custom permissions (e.g. 0640) are also preserved without widening.
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let tmp2 = root.join("compact2.tmp");
+        db.compact(&tmp2).unwrap();
+        let mode_custom = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_custom, 0o640,
+            "compaction must preserve restrictive custom mode 0640, got {:o}",
+            mode_custom
+        );
+
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
