@@ -1042,11 +1042,14 @@ fn main() {
             if args.iter().any(|a| a == "--probe-compact") && path_len > 0 {
                 let tmpdir = store_path.join(".stats-probe-tmp");
                 let _ = std::fs::remove_dir_all(&tmpdir);
-                if std::fs::create_dir_all(&tmpdir).is_ok() {
+                if crate::augmemdb::create_dir_owner_only(&tmpdir).is_ok() {
                     let copy = tmpdir.join("store.mdbx");
                     let out = tmpdir.join("compact-tmp").join("store.mdbx");
-                    let _ = std::fs::create_dir_all(out.parent().unwrap());
+                    let _ = crate::augmemdb::create_dir_owner_only(out.parent().unwrap());
                     if std::fs::copy(store_path.join("store.mdbx"), &copy).is_ok() {
+                        if let Ok(f) = std::fs::File::open(&copy) {
+                            let _ = crate::augmemdb::enforce_owner_only_fd(&f);
+                        }
                         if let Ok(mut db) = crate::augmemdb::AugmemDb::open(&copy) {
                             if let Ok(rep) = db.compact(&out) {
                                 if rep.old_bytes > 0 {

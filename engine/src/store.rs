@@ -882,7 +882,8 @@ impl Store {
     pub fn open_native_wait(path: &Path, wait: std::time::Duration) -> Result<Self> {
         Self::check_native_path(path)?;
         let existed = path.exists();
-        std::fs::create_dir_all(path).map_err(|e| StoreError::Backend(e.to_string()))?;
+        crate::augmemdb::create_dir_owner_only(path)
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
         if !existed {
             // L15: a new directory is a new entry in its parent; make it durable.
             crate::augmemdb::AugmemDb::sync_parent_dir(path).map_err(|e| {

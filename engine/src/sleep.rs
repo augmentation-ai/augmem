@@ -107,14 +107,17 @@ pub const AUTO_COMPACT_MIN_LIVE_RECORDS: u64 = 1000;
 fn probe_compact_on_copy(store_file: &std::path::Path) -> Option<(u64, u64)> {
     let tmpdir = store_file.parent()?.join(".sleep-compact-probe");
     let _ = std::fs::remove_dir_all(&tmpdir);
-    std::fs::create_dir_all(&tmpdir).ok()?;
+    crate::augmemdb::create_dir_owner_only(&tmpdir).ok()?;
     let copy = tmpdir.join("store.mdbx");
     let out = tmpdir.join("compact-tmp").join("store.mdbx");
     let result = (|| {
         std::fs::copy(store_file, &copy).ok()?;
+        if let Ok(f) = std::fs::File::open(&copy) {
+            let _ = crate::augmemdb::enforce_owner_only_fd(&f);
+        }
         let mut db = crate::augmemdb::AugmemDb::open(&copy).ok()?;
         if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).ok()?;
+            crate::augmemdb::create_dir_owner_only(parent).ok()?;
         }
         let rep = db.compact(&out).ok()?;
         Some((rep.old_bytes, rep.new_bytes))
