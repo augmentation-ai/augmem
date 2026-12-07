@@ -1,5 +1,20 @@
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+/// Serializes tests in this integration binary so sibling threads calling
+/// `Command::new(CARGO_BIN_EXE_augmem)` (`fork` -> `execve`) cannot briefly
+/// inherit another test thread's `AugmemDb` `flock(2)` open file description
+/// across the `fork` -> `O_CLOEXEC` window and cause spurious `WouldBlock`.
+static REKEY_CLI_TEST_LOCK: Mutex<()> = Mutex::new(());
+static TEST_ROOT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn lock_rekey_cli_test() -> MutexGuard<'static, ()> {
+    REKEY_CLI_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn augmem_cmd() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_augmem"));
@@ -21,16 +36,8 @@ fn augmem_cmd() -> Command {
 
 #[test]
 fn cli_rekey_end_to_end_preserves_0600_and_never_leaks_key_bytes() {
-    let root = std::env::temp_dir().join(format!(
-        "augmem-rekey-cli-e2e-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let _guard = lock_rekey_cli_test();
+    let root = fresh_test_root("cli-e2e");
 
     let store_dir = root.join("enc.store");
     let key1 = root.join("k1.key");
@@ -166,9 +173,11 @@ fn cli_rekey_end_to_end_preserves_0600_and_never_leaks_key_bytes() {
 }
 
 fn fresh_test_root(tag: &str) -> PathBuf {
+    let seq = TEST_ROOT_SEQ.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!(
-        "augmem-rekey-{tag}-{}-{}",
+        "augmem-rekey-{tag}-{}-{}-{}",
         std::process::id(),
+        seq,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -196,6 +205,7 @@ fn assert_no_tmp_files(dir: &std::path::Path) {
 
 #[test]
 fn cli_rekey_all_transitions_plaintext_key_passphrase_and_back() {
+    let _guard = lock_rekey_cli_test();
     let root = fresh_test_root("all-modes");
     let store_dir = root.join("lifecycle.store");
     let db_file = store_dir.join("store.mdbx");
@@ -439,6 +449,7 @@ fn cli_rekey_all_transitions_plaintext_key_passphrase_and_back() {
 
 #[test]
 fn cli_rekey_exclusive_flock_and_failure_safety() {
+    let _guard = lock_rekey_cli_test();
     let root = fresh_test_root("flock-safety");
     let store_dir = root.join("locked.store");
     let db_file = store_dir.join("store.mdbx");
