@@ -1,6 +1,6 @@
 # ADR-0002: OS Keychain and Android Keystore Local Key Custody for `augmem`
 
-- **Status:** Accepted design (Decision `#23852`, 2026-12-06 CST); `KeyProvider` trait seam landed in `engine/src/crypto.rs` (`v0.2.0` hardening); opt-in platform backends gated behind Cargo features in `v0.2.x`.
+- **Status:** Implemented (`v0.2.0`, Decision `#23852`, 2026-12-06 CST): `KeyProvider` trait seam in `engine/src/crypto.rs`, zero-extra-crate local OS Keychain backend (`engine/src/keychain.rs`, Linux Secret Service / `keyctl`, macOS Keychain via stdin-only `/usr/bin/security -i`, Windows current-user DPAPI, two-phase `:pending` crash-safe rotation, and Android Keystore `import_unwrapped_keystore_bytes` bridge), and CLI `--keychain` / `--old-keychain` / `--new-keychain` flags.
 - **Context:** `augmem.dbf v2` encrypts every 4096-byte store page with XChaCha20-Poly1305 and wraps a random 256-bit DEK in page 0. Today users supply a `0600` raw key file (`--key-file`) or Argon2id passphrase (`--passphrase-file`). Desktop and mobile users want zero-file local key custody backed by their operating system's native keystore—without adding runtime bloat, background daemons, or cloud sync to default unencrypted or file-key builds.
 
 ## Decision

@@ -37,6 +37,8 @@ pub mod ingest;
 /// Build row I-14: the Tier-1 deterministic judge. Baked in natively like
 /// the encoder — no sidecars, no API calls. See its header.
 pub mod judge;
+/// Opt-in OS Keychain & Android Keystore local key custody (ADR-0002).
+pub mod keychain;
 pub mod lab;
 #[allow(dead_code)]
 pub mod lab_v1;

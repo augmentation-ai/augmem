@@ -26,7 +26,7 @@ Starting in `v0.2.0`, `augmem` supports opt-in native per-page authenticated enc
   - **Memory hygiene:** `KeyBytes` backs every 256-bit key in a dedicated page-aligned allocation with best-effort `mlock(2)` (and Linux `MADV_DONTDUMP` to exclude key pages from core dumps) and volatile `zeroize` (`ZeroizeOnDrop`) before `munlock(2)` and deallocation, so unlocking one key never affects sibling pages. All intermediate KDF/DEK/plaintext buffers use `Zeroizing<...>` with redacted `Debug` output.
 - **DEK wrapping in page 0:** Each encrypted store generates a random 128-bit `store_uuid` and a random 256-bit Data Encryption Key (DEK), wrapped in page 0 using the caller's KEK with AAD binding the superblock header (`magic`, `version`, `cipher_id`, `kdf_mode`, `store_uuid`, KDF parameters, and salt). Both `compact()` and `augmem rekey` rotate `store_uuid`, DEK, and all per-page nonces so pre-rotation/pre-compaction pages cannot be transplanted.
 - **Owner-only permissions (`0600` / `0700`):** New store directories are created `0700` and database, compaction, encryption, and rekey temp files are created `0600` (`O_CREAT` mode + locked-fd `fchmod` before writes, preserving any stricter owner-only mode such as `0400`).
-- **OS Keychain / Android Keystore custody roadmap:** `engine/src/crypto.rs` exposes the `KeyProvider` trait seam; see [`docs/ADR-0002-os-keychain-and-android-keystore.md`](docs/ADR-0002-os-keychain-and-android-keystore.md) for the opt-in Linux Secret Service, macOS Keychain, Windows DPAPI, and Android Keystore hardware-backed design.
+- **OS Keychain / Android Keystore local key custody:** `engine/src/keychain.rs` implements `crypto::KeyProvider` with zero extra Cargo dependencies or C header requirements (Linux Secret Service `secret-tool` / kernel keyring `keyctl`, macOS Keychain via stdin-only `/usr/bin/security -i`, Windows current-user DPAPI, plus the Android Keystore zeroizing bridge), using two-phase `:pending` slot promotion and automatic post-crash recovery; see [`docs/ADR-0002-os-keychain-and-android-keystore.md`](docs/ADR-0002-os-keychain-and-android-keystore.md).
 - **Per-page AAD:** Every 4096-byte page (`T_SUPER`, `T_DATA`, `T_COMMIT`, `T_DIR`, `T_DEL`) is encrypted to full fixed page size with a fresh 192-bit nonce and AAD binding:
   `b"augmem.dbf v2\0" || store_uuid (16 B) || page_id (u64 LE) || generation (u64 LE) || ptype (u8) || reserved (3 B)`
   This detects and fails closed on ciphertext bitflips, page swaps/reordering, page-type confusion, cross-store page transplants (even under the same master key), KDF parameter tampering, and generation replay.
@@ -53,6 +53,11 @@ augmem encrypt-store --store ~/.augmem/memory.store --key-file ~/.augmem/store.k
 augmem rekey --store ~/.augmem/memory.store \
   --old-key-file ~/.augmem/store.key \
   --generate-new-key ~/.augmem/store.key.next
+
+# Or keep keys in your OS Keychain (zero key files on disk; two-phase crash-safe rotation):
+augmem encrypt-store --store ~/.augmem/memory.store --keychain
+augmem --mcp --store ~/.augmem/memory.store --keychain
+augmem rekey --store ~/.augmem/memory.store --old-keychain --new-keychain
 ```
 - Opening an unencrypted `v1` store without key flags continues to work unchanged.
 - Opening an encrypted `v2` store without a key, or with the wrong key/passphrase, fails closed.
