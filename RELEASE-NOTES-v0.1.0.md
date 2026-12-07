@@ -10,7 +10,7 @@ First public release of **augmem**, a local-first, self-hosted long-term memory 
 ## Production Efficiency (Live Measured)
 
 - **Single stripped native Rust binary (`~13.9 MB`)** + one local store file.
-- **`1 ms` lazy record opens**, **`8–25 MiB` active RAM per typical account**, **`0 MB` idle RAM** when closed, and **`~37 ms` exact cosine scan at `1.03M x 384` vectors**.
+- **`1 ms` lazy record opens**, **`8–25 MiB` active RAM (measured across a five-account sample)**, **`0 MB` idle RAM** when closed, and **`~37 ms` exact cosine scan at `1.03M x 384` vectors**.
 - **Zero per-user Python runtimes, zero external vector-DB daemons, zero telemetry, and zero LLM calls** in the memory or retrieval path.
 - **Cross-platform:** prebuilt Linux `x86_64` archive attached to the release; build natively on Windows and macOS from source (`scripts/build.sh`, `scripts/fetch-models.sh`, `scripts/fetch-models.ps1`) or trigger automated multi-platform archives via `.github/workflows/release.yml` on `main`.
 
@@ -30,7 +30,7 @@ export AUGMEM_BIN="$PWD/augmem"
 # PEP-668 safe (Debian/Ubuntu/Arch/macOS Homebrew):
 python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
 # Or zero-install:
-PYTHONPATH=./python python3 examples/quickstart.py
+PYTHONPATH=./python/src python3 examples/quickstart.py
 ```
 
 Building from source remains supported on Rust `1.100.1+` via `scripts/build.sh` (Windows model fetch: `.\scripts\fetch-models.ps1`).
@@ -70,7 +70,7 @@ Verified on a clean Rust-free Linux machine using only the public `nomic-embed-t
 
 Verify every downloaded archive against the `SHA256SUMS` file attached to the [v0.1.0 GitHub Release](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0) before unpacking (`sha256sum -c --ignore-missing SHA256SUMS` on Linux/macOS, or `Get-FileHash -Algorithm SHA256` on Windows PowerShell).
 
-*Note: Native Windows PC (`x86_64-pc-windows-msvc` `.zip`) and macOS (`aarch64-apple-darwin` & `x86_64-apple-darwin` `.tar.gz`) builds are also compiled and packaged automatically by `.github/workflows/release.yml` on GitHub Actions.*
+*Note: Linux `x86_64` is currently the only prebuilt `v0.1.0` archive attached to this release. Native Windows (`x86_64-pc-windows-msvc`) and macOS (`arm64` / `x64`) users can build from source via Option B (`scripts/build.sh`) until additional platform archives are attached.*
 
 ## Security
 

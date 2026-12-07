@@ -142,49 +142,45 @@ const DEFAULT_STORE: &str = "/var/lib/substrate/memory.store";
 
 fn usage_text() -> String {
     format!(
-        "augmem {} -- the engine
+        "augmem {} -- local-first memory engine
 
 USAGE:
-  augmem start   [--store PATH] [--port N]   serve the wire (loopback only)
-  augmem --mcp   [--store PATH]              Model Context Protocol on stdio
+  augmem start   [--store PATH] [--port N]   start the local HTTP API (loopback only)
+  augmem --mcp   [--store PATH]              run the Model Context Protocol server on stdio
   augmem paths-backfill [--store PATH] [--dry-run] [--mark-only] [--readonly-file F] [--hash-only]
-                                                W3-P1 derived paths/tiers tables (engine stopped)
+                                                rebuild derived path/tier index tables (store offline)
   augmem edges-backfill [--store PATH] [--dry-run] [--readonly-file F] [--no-verify]
-                                                W3-P2 derived edge tables (engine stopped)
+                                                rebuild derived relationship edge tables (store offline)
   augmem organize-backfill [--store PATH] [--dry-run] [--apply] [--tenant T] [--report OUT]
-                                                organization backfill (engine stopped, store COPY)
+                                                run deterministic organization backfill on an offline store copy
   augmem vault-export --store X --out DIR [--dry-run] [--limit N] [--no-edges] [--locked-ns a,b]
-                                                W3-P5 nodes -> Obsidian vault (store read-only)
+                                                export records to a Markdown/Obsidian folder (read-only)
   augmem vault-import --store X --in DIR --proposals OUT.jsonl
-                                                W3-P5 vault edits -> proposals (never applied)
-  augmem health  [--store PATH]              census + verdict, exit 0 or 1
-  augmem backup  --quiescent --to PATH --store PATH [--allow-root D] [--protect D]   OFFLINE locked, verified snapshot (engine stopped)
-  augmem verify-store --store PATH [--against PATH] [--expect-nodes N] [--expect-stamp N] [--expect-digest H]   read-only
-  augmem version [--store PATH]              engine + selected-store era
+                                                parse Markdown vault edits into reviewable proposals (read-only)
+  augmem health  [--store PATH]              inspect store health and print summary (exit 0 or 1)
+  augmem backup  --quiescent --to PATH --store PATH [--allow-root D] [--protect D]   create a locked, verified offline snapshot
+  augmem verify-store --store PATH [--against PATH] [--expect-nodes N] [--expect-stamp N] [--expect-digest H]   verify store integrity (read-only)
+  augmem version [--store PATH]              print engine version and store format details
 
-  augmem selftest                            run the built-in gates
+  augmem selftest                            run built-in self-checks
   augmem eval-score --manifest F --manifest-blake3 H --observations F --sources F
   augmem eval <score|init|fold|status|due> --option value ...
-                                                frozen V3 evaluation; isolated native SRS store
+                                                run offline evaluation commands against an isolated store
   augmem knowledge reason --bundle F --bundle-blake3 H --snapshot F --snapshot-blake3 H
-                                                reviewed premises, read-only native snapshot
-  augmem ingest  --from F.jsonl [--store P]  class at write, chunk at write
-  augmem encode  [--store P] [--only-missing] assign representations
-                                                (--only-missing leaves rows
-                                                 already in this era untouched)
-  augmem query   \"text\" [--k N]              rank rows, return parents
-  augmem slatecensus --queries F [--k N]     WHO occupies the emit slots
-                                                (composition, NOT a score)
-  augmem bench    --store P --suite lme|locomo   external-suite bench
-                     [--k 6] [--mmr] [--b V] [--prior V]       (lab-fenced)
+                                                evaluate reviewed premises against a read-only snapshot
+  augmem ingest  --from F.jsonl [--store P]  ingest JSONL records into a local store
+  augmem encode  [--store P] [--only-missing] compute vector embeddings for stored records
+                                                (--only-missing skips records already encoded)
+  augmem query   \"text\" [--k N]              search the store and return ranked results
+  augmem slatecensus --queries F [--k N]     inspect recall slot composition across queries
+  augmem bench    --store P --suite lme|locomo   run retrieval benchmarks on an isolated test store
+                     [--k 6] [--mmr] [--b V] [--prior V]
 
-Defaults: --store {DEFAULT_STORE}  --port {}
+Defaults: --port {}  (pass --store PATH to select your local store file)
 
-Store selection: native only (default); --native and --backend native are aliases.
-Legacy-only directories require offline migration; --backend lmdb is refused.
-
-The store path and port are deliberately NOT the live system's. This binary
-cannot reach the live store and is not meant to.",
+Store format: native single-file store (default); --native and --backend native are aliases.
+Legacy directories require offline migration; --backend lmdb is refused.
+All network listeners bind strictly to loopback (127.0.0.1).",
         env!("CARGO_PKG_VERSION"),
         wire::DEFAULT_PORT
     )
@@ -1046,11 +1042,14 @@ fn main() {
             if args.iter().any(|a| a == "--probe-compact") && path_len > 0 {
                 let tmpdir = store_path.join(".stats-probe-tmp");
                 let _ = std::fs::remove_dir_all(&tmpdir);
-                if std::fs::create_dir_all(&tmpdir).is_ok() {
+                if crate::augmemdb::create_dir_owner_only(&tmpdir).is_ok() {
                     let copy = tmpdir.join("store.mdbx");
                     let out = tmpdir.join("compact-tmp").join("store.mdbx");
-                    let _ = std::fs::create_dir_all(out.parent().unwrap());
+                    let _ = crate::augmemdb::create_dir_owner_only(out.parent().unwrap());
                     if std::fs::copy(store_path.join("store.mdbx"), &copy).is_ok() {
+                        if let Ok(f) = std::fs::File::open(&copy) {
+                            let _ = crate::augmemdb::enforce_owner_only_fd(&f);
+                        }
                         if let Ok(mut db) = crate::augmemdb::AugmemDb::open(&copy) {
                             if let Ok(rep) = db.compact(&out) {
                                 if rep.old_bytes > 0 {

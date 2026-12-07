@@ -383,6 +383,8 @@ def verify_public_receipt(root: Path, deployed_data: dict[str, Any]) -> tuple[li
     if harness.get("script_path") != RETRIEVAL_SCRIPT_REL:
         errors.append(f"public.harness.script_path: expected {RETRIEVAL_SCRIPT_REL}")
     pinned_script_sha = _check_sha256_field(harness, "script_sha256", "public.harness", errors)
+    if harness.get("current_script_sha256") is not None:
+        pinned_script_sha = _check_sha256_field(harness, "current_script_sha256", "public.harness", errors)
     pinned_dataset_sha = _check_sha256_field(harness, "dataset_sha256", "public.harness", errors)
 
     script_file = root / RETRIEVAL_SCRIPT_REL

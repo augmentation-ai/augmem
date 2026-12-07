@@ -10,33 +10,100 @@ see README "Reproducing the benchmark").
     python bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
 """
 import argparse
+import hashlib
 import json
+import os
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from augmem import Memory
 from augmem.client import EngineError
 
+_META_SCHEMA = "augmem.retrieval-run/1"
 
-def _load_done_qids(out_path: Path) -> tuple[set[str], int, int, int]:
-    """Load already-scored question IDs when --resume is passed."""
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _compute_run_id(data_sha256: str, k: int, limit: int) -> str:
+    payload = json.dumps(
+        {"schema": _META_SCHEMA, "data_sha256": data_sha256, "k": k, "limit": limit},
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:24]
+
+
+def _load_done_qids(
+    out_path: Path, expected_meta: dict[str, Any]
+) -> tuple[set[str], int, int, int]:
+    """Load already-scored question IDs for the exact matching run when --resume is passed."""
     done: set[str] = set()
     hits = scored = refused_total = 0
-    if not out_path.exists():
+    if not out_path.exists() or out_path.stat().st_size == 0:
         return done, hits, scored, refused_total
-    with open(out_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
-            qid = row.get("question_id")
-            if qid and qid not in done:
-                done.add(qid)
-                scored += 1
-                hits += int(bool(row.get("hit")))
-                refused_total += int(row.get("refused_credential_sessions", 0))
+
+    raw = out_path.read_bytes()
+    lines = raw.splitlines(keepends=True)
+    if not lines:
+        return done, hits, scored, refused_total
+
+    # Validate the first non-empty line is a matching run-metadata header.
+    try:
+        first = json.loads(lines[0].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise SystemExit(
+            f"Cannot --resume {out_path}: first line is not valid JSON run metadata ({exc})."
+        ) from None
+    meta = first.get("_meta") if isinstance(first, dict) else None
+    if not isinstance(meta, dict) or meta.get("schema") != _META_SCHEMA:
+        raise SystemExit(
+            f"Cannot --resume {out_path}: missing run metadata header (refusing to mix runs)."
+        )
+    for key in ("run_id", "data_sha256", "k", "limit"):
+        if meta.get(key) != expected_meta.get(key):
+            raise SystemExit(
+                f"Cannot --resume {out_path}: run mismatch on {key} "
+                f"(file={meta.get(key)!r}, current={expected_meta.get(key)!r}). "
+                f"Use a new --out path or pass matching --data/--k/--limit."
+            )
+
+    # Parse scored rows; if the very last line was truncated by a hard kill, truncate cleanly.
+    valid_end = len(lines[0])
+    for idx, raw_line in enumerate(lines[1:], start=1):
+        stripped = raw_line.strip()
+        if not stripped:
+            valid_end += len(raw_line)
+            continue
+        try:
+            row = json.loads(stripped.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            if idx == len(lines) - 1:
+                # Truncate torn final line back to the last complete newline boundary.
+                with open(out_path, "r+b") as f:
+                    f.truncate(valid_end)
+                    f.flush()
+                    os.fsync(f.fileno())
+                break
+            raise SystemExit(
+                f"Cannot --resume {out_path}: corrupt JSON on line {idx + 1}."
+            ) from None
+        valid_end += len(raw_line)
+        qid = row.get("question_id")
+        if qid and qid not in done:
+            done.add(qid)
+            scored += 1
+            hits += int(bool(row.get("hit")))
+            refused_total += int(row.get("refused_credential_sessions", 0))
     return done, hits, scored, refused_total
 
 
@@ -49,18 +116,32 @@ def main() -> None:
     ap.add_argument("--resume", action="store_true", help="Resume from an existing --out JSONL file")
     args = ap.parse_args()
 
-    raw_items = json.load(open(args.data, encoding="utf-8"))
+    data_path = Path(args.data)
+    data_sha256 = _file_sha256(data_path)
+    run_meta = {
+        "schema": _META_SCHEMA,
+        "run_id": _compute_run_id(data_sha256, args.k, args.limit),
+        "data_sha256": data_sha256,
+        "k": args.k,
+        "limit": args.limit,
+    }
+    raw_items = json.load(open(data_path, encoding="utf-8"))
     items = raw_items if args.limit <= 0 else raw_items[: args.limit]
     out_path = Path(args.out)
 
-    if args.resume:
-        done_qids, hits, scored, refused_total = _load_done_qids(out_path)
+    write_header = True
+    if args.resume and out_path.exists() and out_path.stat().st_size > 0:
+        done_qids, hits, scored, refused_total = _load_done_qids(out_path, run_meta)
         mode = "a"
+        write_header = False
     else:
         done_qids, hits, scored, refused_total = set(), 0, 0, 0
         mode = "w"
 
     with open(out_path, mode, encoding="utf-8") as out:
+        if write_header:
+            out.write(json.dumps({"_meta": run_meta}) + "\n")
+            out.flush()
         for n, item in enumerate(items, 1):
             qid = item["question_id"]
             gold = set(item.get("answer_session_ids") or [])

@@ -59,10 +59,89 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const PAGE_LEN: usize = 4096;
 pub const MAGIC: [u8; 4] = *b"MST1";
+
+/// Owner-only database file mode on Unix (`rw-------`).
+#[cfg(unix)]
+const OWNER_ONLY_FILE_MODE: u32 = 0o600;
+/// Owner-only store/temp directory mode on Unix (`rwx------`).
+#[cfg(unix)]
+const OWNER_ONLY_DIR_MODE: u32 = 0o700;
+
+/// Create a directory (and any missing parents) with owner-only `0o700`
+/// permissions on Unix. Existing directories are left untouched.
+pub(crate) fn create_dir_owner_only(path: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(OWNER_ONLY_DIR_MODE);
+    }
+    b.create(path)
+}
+
+/// Open (creating if absent) a database file read-write with owner-only
+/// `0o600` mode at creation time on Unix so there is no window where a newly
+/// created store or compaction temp file is group- or world-readable.
+fn open_db_file_owner_only(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        opts.mode(OWNER_ONLY_FILE_MODE);
+    }
+    opts.open(path)
+}
+
+/// Enforce `mode` directly on an already-open file descriptor (`fchmod`).
+#[cfg(unix)]
+fn set_fd_mode(file: &File, mode: u32) -> std::io::Result<()> {
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_fd_mode(_file: &File, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Tighten an open file descriptor to strictly owner-only `0o600` on Unix.
+pub(crate) fn enforce_owner_only_fd(file: &File) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        set_fd_mode(file, OWNER_ONLY_FILE_MODE)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        Ok(())
+    }
+}
+
+/// Compute the permission mode to preserve on a replacement database file
+/// (compaction). Preserves restrictive owner bits from the source file while
+/// never widening beyond owner-only `0o600` (strips all group, other, execute,
+/// and special mode bits).
+#[cfg(unix)]
+fn preserved_owner_mode_of(file: &File) -> std::io::Result<u32> {
+    let src_mode = file.metadata()?.permissions().mode();
+    let clamped = src_mode & OWNER_ONLY_FILE_MODE;
+    Ok(if clamped == 0 {
+        OWNER_ONLY_FILE_MODE
+    } else {
+        clamped
+    })
+}
+
+#[cfg(not(unix))]
+fn preserved_owner_mode_of(_file: &File) -> std::io::Result<u32> {
+    Ok(0)
+}
 
 pub(crate) const T_DATA: u8 = 1;
 pub(crate) const T_COMMIT: u8 = 2;
@@ -342,17 +421,14 @@ impl AugmemDb {
     ///   directory, so the NEXT open is lazy.
     /// * torn/corrupt tail after the directory is truncated, as v0.
     pub fn open(path: &Path) -> std::io::Result<AugmemDb> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            // Existing files are stores. Truncate stays off (also the std default);
-            // turning it on would erase a live database at open.
-            .truncate(false)
-            .open(path)?;
+        let file = open_db_file_owner_only(path)?;
         // Recovery may truncate an uncommitted tail. Exclude every other
         // cooperating writer before inspecting or changing the file.
         file.try_lock().map_err(std::io::Error::from)?;
+        if file.metadata()?.len() == 0 {
+            // Also tighten an empty placeholder file if it pre-existed with wider perms.
+            enforce_owner_only_fd(&file)?;
+        }
         Self::open_locked(path, file)
     }
 
@@ -1170,14 +1246,13 @@ impl AugmemDb {
             .collect();
         items.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
 
-        let mut nf = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(new_path)?;
+        let target_mode = preserved_owner_mode_of(&self.file)?;
+        let mut nf = open_db_file_owner_only(new_path)?;
         // Lock before truncation: aliases of the live inode must fail safely.
         nf.try_lock().map_err(std::io::Error::from)?;
+        // Tighten immediately on the locked fd before writing any data (covers a
+        // pre-existing temp path created with wider mode).
+        enforce_owner_only_fd(&nf)?;
         nf.set_len(0)?;
         let mut sb = super_page(0, 0, 1, 0);
         nf.write_all(&sb)?;
@@ -1216,6 +1291,9 @@ impl AugmemDb {
         sb = super_page(dir_start, new_end, seq + 1, 1);
         nf.seek(SeekFrom::Start(0))?;
         nf.write_all(&sb)?;
+        // Preserve any tighter owner-only mode from the source store (e.g. 0o400)
+        // before fsync + atomic rename, while never widening beyond 0o600.
+        set_fd_mode(&nf, target_mode)?;
         nf.sync_all()?;
         // Keep the replacement inode locked across rename and adoption.
         // best-effort: make the rename itself durable
@@ -2745,6 +2823,162 @@ mod writer_exclusion_tests {
         }
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_creates_owner_only_and_compact_preserves_restrictive_permissions() {
+        let root = std::env::temp_dir().join(format!("augmem-perm-compact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let p = root.join("private.dbf");
+
+        // Fresh creation must be owner-only (0600) by default.
+        let mut db = AugmemDb::open(&p).unwrap();
+        let mode_before = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_before, 0o600,
+            "newly created store must be 0600, got {:o}",
+            mode_before
+        );
+
+        db.put("nodes", b"k1", b"secret-v1").unwrap();
+        db.commit().unwrap();
+        db.put("nodes", b"k1", b"secret-v2").unwrap();
+        db.commit().unwrap();
+
+        // Even if a pre-existing world-readable staging file sits at new_path,
+        // compact() must tighten it before writing and preserve 0600 after rename.
+        let tmp = root.join("compact.tmp");
+        std::fs::write(&tmp, b"stale").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        db.compact(&tmp).unwrap();
+        let mode_after = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_after, 0o600,
+            "compaction must preserve 0600 owner-only mode, got {:o}",
+            mode_after
+        );
+        assert_eq!(db.get("nodes", b"k1"), Some(b"secret-v2".to_vec()));
+
+        // Legacy wider modes (e.g. 0640/0644) are tightened to owner-only 0600 on compaction.
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let tmp2 = root.join("compact2.tmp");
+        db.compact(&tmp2).unwrap();
+        let mode_tightened = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_tightened, 0o600,
+            "compaction must tighten group-readable mode 0640 to owner-only 0600, got {:o}",
+            mode_tightened
+        );
+
+        // Stricter owner-only permissions (e.g. 0400) are preserved without widening.
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let tmp3 = root.join("compact3.tmp");
+        db.compact(&tmp3).unwrap();
+        let mode_custom = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_custom, 0o400,
+            "compaction must preserve stricter owner-only mode 0400, got {:o}",
+            mode_custom
+        );
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod owner_only_perm_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode_of(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "augmem-perm-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        create_dir_owner_only(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn db_creation_and_compact_stay_owner_only_0600_v1() {
+        let root = tmp_dir("v1");
+        assert_eq!(mode_of(&root), 0o700, "store dir must be owner-only 0700");
+        let p = root.join("store.mdbx");
+
+        let mut db = AugmemDb::open(&p).unwrap();
+        assert_eq!(mode_of(&p), 0o600, "new DB must be created 0600");
+        db.put("nodes", b"k1", b"private-alpha").unwrap();
+        db.put("nodes", b"k2", b"private-beta").unwrap();
+        db.commit().unwrap();
+        assert!(db.del("nodes", b"k1").unwrap());
+        db.commit_delta(16).unwrap();
+        assert_eq!(mode_of(&p), 0o600);
+
+        let tmp1 = root.join("compact1.tmp");
+        db.compact(&tmp1).unwrap();
+        assert_eq!(mode_of(&p), 0o600, "compacted DB must stay 0600");
+        assert_eq!(db.get("nodes", b"k2"), Some(b"private-beta".to_vec()));
+        assert_eq!(db.get("nodes", b"k1"), None);
+
+        let tmp2 = root.join("compact2.tmp");
+        std::fs::write(&tmp2, b"stale").unwrap();
+        std::fs::set_permissions(&tmp2, std::fs::Permissions::from_mode(0o644)).unwrap();
+        db.compact(&tmp2).unwrap();
+        assert_eq!(mode_of(&p), 0o600);
+
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        db.compact(&root.join("compact3.tmp")).unwrap();
+        assert_eq!(mode_of(&p), 0o600);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn db_compact_preserves_custom_restrictive_mode_0400_and_never_widens() {
+        let root = tmp_dir("custom-0400");
+        let p = root.join("store.mdbx");
+
+        let mut db = AugmemDb::open(&p).unwrap();
+        db.put("nodes", b"k1", b"strict-secret").unwrap();
+        db.commit().unwrap();
+
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+        db.compact(&root.join("compact.tmp")).unwrap();
+        assert_eq!(mode_of(&p), 0o400);
+        assert_eq!(db.get("nodes", b"k1"), Some(b"strict-secret".to_vec()));
+
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        drop(db);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_open_native_creates_owner_only_dir_0700_and_db_0600() {
+        let parent = tmp_dir("store-parent");
+        let store_dir = parent.join("private-store");
+        assert!(!store_dir.exists());
+
+        let _st = crate::store::Store::open_native(&store_dir).unwrap();
+        assert_eq!(mode_of(&store_dir), 0o700);
+        assert_eq!(mode_of(&store_dir.join("store.mdbx")), 0o600);
+
+        drop(_st);
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }
 

@@ -94,30 +94,81 @@ def _run(binary: str, args: List[str], env: Dict[str, str]) -> str:
     return out.stdout
 
 
+def _valid_profile(profile: Path, pin_file: Path) -> bool:
+    """Return True only when both nomic-profile.json and its 64-hex BLAKE3 pin are intact."""
+    if not (profile.exists() and pin_file.exists()):
+        return False
+    try:
+        pin = pin_file.read_text(encoding="utf-8").strip()
+        if len(pin) != 64 or any(c not in "0123456789abcdefABCDEF" for c in pin):
+            return False
+        parsed = json.loads(profile.read_text(encoding="utf-8"))
+        return isinstance(parsed, dict) and bool(parsed)
+    except (OSError, ValueError):
+        return False
+
+
 def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, str]:
-    """Write (once) the Nomic compatibility profile for the local weights; return its env."""
+    """Write (once, atomically) the Nomic compatibility profile for the local weights."""
     profile = meta / "nomic-profile.json"
     pin_file = meta / "nomic-profile.blake3"
-    if not (profile.exists() and pin_file.exists()):
-        pin = _run(binary, ["nomic-profile", "--out", str(profile)], env).strip().splitlines()[-1]
-        pin_file.write_text(pin)
+    if not _valid_profile(profile, pin_file):
+        tmp_profile = meta / f".nomic-profile.{os.getpid()}.tmp"
+        tmp_pin = meta / f".nomic-profile.blake3.{os.getpid()}.tmp"
+        try:
+            out = _run(binary, ["nomic-profile", "--out", str(tmp_profile)], env).strip().splitlines()
+            if not out:
+                raise EngineError("nomic-profile produced no BLAKE3 pin")
+            pin = out[-1].strip()
+            tmp_pin.write_text(pin + "\n", encoding="utf-8")
+            os.replace(tmp_profile, profile)
+            os.replace(tmp_pin, pin_file)
+        finally:
+            for leftover in (tmp_profile, tmp_pin):
+                try:
+                    if leftover.exists():
+                        leftover.unlink()
+                except OSError:
+                    pass
     return {
         "AUGMEM_NOMIC_COMPATIBILITY": str(profile),
-        "AUGMEM_NOMIC_COMPATIBILITY_BLAKE3": pin_file.read_text().strip(),
+        "AUGMEM_NOMIC_COMPATIBILITY_BLAKE3": pin_file.read_text(encoding="utf-8").strip(),
     }
 
 
 def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path) -> None:
-    """A brand-new store has no representation era until it holds one vector, so seed one row."""
+    """Atomically seed and encode a brand-new store so an interrupted setup leaves no broken DB."""
+    store.parent.mkdir(parents=True, exist_ok=True)
     conf = meta / "classes.conf"
-    conf.write_text(_CLASSES)
+    conf.write_text(_CLASSES, encoding="utf-8")
     seed = meta / "seed.jsonl"
-    seed.write_text(json.dumps({
-        "id": 1, "namespace": BOOTSTRAP_NAMESPACE, "content": "augmem store initialised",
-        "importance": 0.0, "actor": "system:augmem", "source": "augmem-bootstrap",
-    }) + "\n")
-    _run(binary, ["ingest", "--from", str(seed), "--store", str(store), "--conf", str(conf)], env)
-    _run(binary, ["encode", "--store", str(store)], env)
+    seed.write_text(
+        json.dumps({
+            "id": 1, "namespace": BOOTSTRAP_NAMESPACE, "content": "augmem store initialised",
+            "importance": 0.0, "actor": "system:augmem", "source": "augmem-bootstrap",
+        }) + "\n",
+        encoding="utf-8",
+    )
+    # Clean any stale staging files left by a prior hard-killed first setup.
+    for stale in store.parent.glob(f".{store.name}.bootstrap*.tmp"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+    tmp_store = store.parent / f".{store.name}.bootstrap.{os.getpid()}.tmp"
+    try:
+        _run(binary, ["ingest", "--from", str(seed), "--store", str(tmp_store), "--conf", str(conf)], env)
+        _run(binary, ["encode", "--store", str(tmp_store)], env)
+        if os.name == "posix" and tmp_store.exists():
+            os.chmod(tmp_store, 0o600)
+        os.replace(tmp_store, store)
+    except BaseException:
+        try:
+            if tmp_store.exists():
+                tmp_store.unlink()
+        except OSError:
+            pass
+        raise
 
 
 class Memory:
@@ -156,7 +207,7 @@ class Memory:
             meta = Path(str(store_path) + ".augmem")
             meta.mkdir(parents=True, exist_ok=True)
             env.update(_ensure_profile(binary, env, meta))
-            if not store_path.exists():
+            if not store_path.exists() or store_path.stat().st_size == 0:
                 _bootstrap_store(binary, env, store_path, meta)
             port = _free_port()
             # stderr goes to a temp file, not a pipe, so a chatty engine can never block on a full pipe

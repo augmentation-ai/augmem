@@ -130,5 +130,121 @@ class LocalOnlyPolicy(unittest.TestCase):
             _stop(proxy)
 
 
+class FirstSetupRecovery(unittest.TestCase):
+    def test_interrupted_encode_leaves_no_partial_store_and_recovers(self):
+        from augmem.client import _bootstrap_store
+        import augmem.client as client_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "fresh.store"
+            meta = Path(str(store) + ".augmem")
+            meta.mkdir(parents=True, exist_ok=True)
+            calls = []
+            fail_encode = True
+
+            def fake_run(binary, args, env):
+                calls.append(args[0])
+                if args[0] == "ingest":
+                    Path(args[args.index("--store") + 1]).write_bytes(b"seeded-store")
+                    return ""
+                if args[0] == "encode":
+                    if fail_encode:
+                        raise EngineError("simulated interruption during encode")
+                    return ""
+                raise AssertionError(f"unexpected cmd: {args}")
+
+            orig_run = client_mod._run
+            client_mod._run = fake_run
+            try:
+                with self.assertRaises(EngineError):
+                    _bootstrap_store("augmem", {}, store, meta)
+                # Store must NOT exist half-bootstrapped, and staging temp must be cleaned.
+                self.assertFalse(store.exists())
+                self.assertEqual(list(Path(tmp).glob("*.bootstrap*.tmp")), [])
+
+                # Leave an orphaned temp file as if hard-killed with SIGKILL, then retry cleanly.
+                orphan = Path(tmp) / f".{store.name}.bootstrap.99999.tmp"
+                orphan.write_bytes(b"corrupt")
+                fail_encode = False
+                _bootstrap_store("augmem", {}, store, meta)
+                self.assertTrue(store.exists())
+                self.assertFalse(orphan.exists())
+                if os.name == "posix":
+                    self.assertEqual(store.stat().st_mode & 0o777, 0o600)
+            finally:
+                client_mod._run = orig_run
+
+    def test_corrupted_profile_is_regenerated_atomically(self):
+        from augmem.client import _ensure_profile
+        import augmem.client as client_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = Path(tmp) / "meta"
+            meta.mkdir()
+            # Simulate interrupted profile write (corrupt JSON + empty pin).
+            (meta / "nomic-profile.json").write_text("{broken")
+            (meta / "nomic-profile.blake3").write_text("")
+            expected_pin = "a" * 64
+
+            def fake_run(binary, args, env):
+                out_path = Path(args[args.index("--out") + 1])
+                out_path.write_text('{"model":"nomic","dim":768}\n')
+                return expected_pin + "\n"
+
+            orig_run = client_mod._run
+            client_mod._run = fake_run
+            try:
+                env_out = _ensure_profile("augmem", {}, meta)
+                self.assertEqual(env_out["AUGMEM_NOMIC_COMPATIBILITY_BLAKE3"], expected_pin)
+                self.assertTrue((meta / "nomic-profile.json").exists())
+                self.assertEqual(list(meta.glob("*.tmp")), [])
+            finally:
+                client_mod._run = orig_run
+
+
+class BenchmarkResumeValidation(unittest.TestCase):
+    def test_resume_requires_matching_run_and_truncates_torn_tail(self):
+        import importlib.util
+        import json as _json
+
+        bench_path = Path(__file__).resolve().parents[2] / "bench" / "longmemeval_retrieval.py"
+        spec = importlib.util.spec_from_file_location("lme_bench", bench_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "run.jsonl"
+            sha = "1" * 64
+            meta = {
+                "schema": mod._META_SCHEMA,
+                "run_id": mod._compute_run_id(sha, 10, 50),
+                "data_sha256": sha,
+                "k": 10,
+                "limit": 50,
+            }
+            out_path.write_text(
+                _json.dumps({"_meta": meta}) + "\n"
+                + _json.dumps({"question_id": "q1", "hit": True, "refused_credential_sessions": 1}) + "\n"
+                + '{"question_id": "q2", "hit": ',  # simulated hard-kill torn final line
+                encoding="utf-8",
+            )
+            # Exact matching run succeeds and cleanly truncates torn final line.
+            done, hits, scored, refused = mod._load_done_qids(out_path, meta)
+            self.assertEqual(done, {"q1"})
+            self.assertEqual((hits, scored, refused), (1, 1, 1))
+            self.assertEqual(len(out_path.read_text(encoding="utf-8").splitlines()), 2)
+
+            # Different k or dataset refuses to mix runs.
+            bad_k = dict(meta, k=5, run_id=mod._compute_run_id(sha, 5, 50))
+            with self.assertRaises(SystemExit):
+                mod._load_done_qids(out_path, bad_k)
+
+            # Untagged legacy file refuses to mix runs.
+            untagged = Path(tmp) / "legacy.jsonl"
+            untagged.write_text('{"question_id": "q1", "hit": true}\n', encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                mod._load_done_qids(untagged, meta)
+
+
 if __name__ == "__main__":
     unittest.main()
