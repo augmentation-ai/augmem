@@ -10,13 +10,13 @@ First public release of **augmem**, a local-first, self-hosted long-term memory 
 ## Production Efficiency (Live Measured)
 
 - **Single stripped native Rust binary (`~13.9 MB`)** + one local store file.
-- **`1 ms` lazy record opens** and **`8–25 MiB` active RAM per typical account** (`0 MB` idle RAM when closed).
+- **`1 ms` lazy record opens**, **`8–25 MiB` active RAM per typical account**, **`0 MB` idle RAM** when closed, and **`~37 ms` exact cosine scan at `1.03M x 384` vectors**.
 - **Zero per-user Python runtimes, zero external vector-DB daemons, zero telemetry, and zero LLM calls** in the memory or retrieval path.
-- **Cross-platform:** runs on Linux (`x86_64`), Windows PC (`x86_64`), and macOS (`arm64` / `x64`), with automated multi-platform release builds via `.github/workflows/release.yml`.
+- **Cross-platform:** prebuilt Linux `x86_64` archive attached to the release; build natively on Windows and macOS from source (`scripts/build.sh`, `scripts/fetch-models.sh`, `scripts/fetch-models.ps1`) or trigger automated multi-platform archives via `.github/workflows/release.yml` on `main`.
 
-## Prebuilt Archives & SHA-256 Verification
+## Prebuilt Archive & SHA-256 Verification
 
-Prebuilt archives are self-contained (`augmem` / `augmem.exe`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`) — no Rust toolchain or `git clone` required (Python 3.9+ for the quickstart client). Verify against `SHA256SUMS` before unpacking:
+The Linux `x86_64` archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`) — no Rust toolchain or `git clone` required (Python 3.9+ for the quickstart client). Verify against `SHA256SUMS` before unpacking:
 
 ```bash
 mkdir -p augmem-v0.1.0 && cd augmem-v0.1.0
@@ -27,18 +27,20 @@ tar -xzf augmem-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
 export AUGMEM_BIN="$PWD/augmem"
 ./augmem --help
 ./scripts/fetch-models.sh
-pip install ./python
-python examples/quickstart.py
+# PEP-668 safe (Debian/Ubuntu/Arch/macOS Homebrew):
+python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
+# Or zero-install:
+PYTHONPATH=./python python3 examples/quickstart.py
 ```
 
-Building from source remains supported on Rust `1.100.1+` via `scripts/build.sh`.
+Building from source remains supported on Rust `1.100.1+` via `scripts/build.sh` (Windows model fetch: `.\scripts\fetch-models.ps1`).
 
 ## What Ships
 
 - **Hybrid retrieval:** BM25 + dense vectors (`nomic-embed-text-v1.5`, run in-process in Rust via `candle`), fused deterministically, with an optional cross-encoder rerank.
 - **Write-time organisation:** namespaces, classes, additive supersession/corrections, immutable provenance on every record, and a built-in secret guard that refuses credential-shaped saves.
 - **Zero-dependency Python client:** `pip install ./python` (`Memory(store=PATH)` or `Memory(url="http://127.0.0.1:7500")`; refuses non-loopback URLs).
-- **Native MCP over `stdio` (revision `2025-06-18`):** `augmem --mcp --store /absolute/path/to/my.store` exposing `memory_context`, `memory_save`, and `memory_query` (lexical BM25 only), plus copy-paste templates for 7 MCP clients in `INTEGRATIONS.md` / `templates/` and an MCP Registry manifest in `server.json`.
+- **Native MCP over `stdio` (revision `2025-06-18`):** `augmem --mcp --store /absolute/path/to/my.store` auto-discovers local `nomic-embed-text-v1.5` weights (`[$AUGMEM_MODELS, <exe_dir>/models, ./models, ~/.augmem/models]`) for zero-config hybrid search, exposing `memory_context`, `memory_save`, and `memory_query`, plus copy-paste templates for 8 MCP clients (including Gemini CLI) in `INTEGRATIONS.md` / `templates/` and an MCP Registry manifest in `server.json`.
 - **Resilient local benchmark harness (`bench/longmemeval_retrieval.py`):** supports `--resume` with per-row flushing and gracefully skips + counts credential-shaped distractor snippets caught by the built-in secret guard (`refused_credential_sessions`).
 
 Model weights are third-party and are not bundled in the repository or release archives. `scripts/fetch-models.sh` downloads `nomic-embed-text-v1.5` from Hugging Face and verifies SHA-256 checksums. Read `MODELS.md` before enabling the optional KaLM reranker.

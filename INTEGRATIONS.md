@@ -1,19 +1,33 @@
 # Integrating `augmem` with MCP Clients (v0.1.0)
 
-`augmem` speaks native Model Context Protocol (MCP) over `stdio` with a single local binary (`augmem --mcp --store /path/to/memory.store`) and exposes 3 tools: `memory_save`, `memory_query`, and `memory_context`. There is no background daemon (**0 MB idle RAM between sessions**), zero telemetry, and zero LLM calls mutating your stored records.
+`augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 3 tools: `memory_save`, `memory_query`, and `memory_context`. There is no background daemon (**0 MB idle RAM between sessions**), zero telemetry, and zero LLM calls mutating your stored records.
 
-> **Before you start:** unpack the self-contained `v0.1.0` archive (or build from source) and run `./scripts/fetch-models.sh` once to download local `nomic-embed-text-v1.5` weights. Replace `/path/to/augmem` and `/path/to/memory.store` below with your own paths.
+> **Zero-config hybrid dense+BM25:** Run `./scripts/fetch-models.sh` (Linux/macOS) or `.\scripts\fetch-models.ps1` (Windows PowerShell) once to download `nomic-embed-text-v1.5`. When `augmem --mcp --store ~/.augmem/memory.store` starts with no environment variables set, it automatically discovers `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <binary_dir>/models, ./models, ~/.augmem/models]` and enables full hybrid semantic + BM25 search out of the box.
+
+---
+
+## 1-Line MCP Setup
+
+- **Claude Code:**
+  ```bash
+  claude mcp add augmem -- /path/to/augmem --mcp --store ~/.augmem/memory.store
+  ```
+- **OpenAI Codex CLI:**
+  ```bash
+  codex mcp add augmem -- /path/to/augmem --mcp --store ~/.augmem/memory.store
+  ```
+- **Gemini CLI:**
+  ```bash
+  gemini mcp add augmem /path/to/augmem --mcp --store ~/.augmem/memory.store
+  ```
+- **Cursor:** drop [`templates/cursor.mcp.json`](templates/cursor.mcp.json) into `.cursor/mcp.json`.
+- **Windsurf:** drop [`templates/windsurf.mcp.json`](templates/windsurf.mcp.json) into `~/.codeium/windsurf/mcp_config.json`.
 
 ---
 
 ## 1. Claude Code
 
-CLI one-liner:
-```bash
-claude mcp add augmem -- /path/to/augmem --mcp --store ~/.augmem/memory.store
-```
-
-Or project `.mcp.json` (`templates/claude-code.mcp.json`):
+Project `.mcp.json` (`templates/claude-code.mcp.json`):
 ```json
 {
   "mcpServers": {
@@ -67,7 +81,21 @@ Add to `~/.codeium/windsurf/mcp_config.json` (`templates/windsurf.mcp.json`):
 }
 ```
 
-## 5. Cline / Roo Code
+## 5. Gemini CLI
+
+Add to `~/.gemini/settings.json` (`templates/gemini-cli.settings.json`):
+```json
+{
+  "mcpServers": {
+    "augmem": {
+      "command": "/path/to/augmem",
+      "args": ["--mcp", "--store", "/path/to/memory.store"]
+    }
+  }
+}
+```
+
+## 6. Cline / Roo Code
 
 Add to `cline_mcp_settings.json` (`templates/cline.mcp.json`):
 ```json
@@ -83,7 +111,7 @@ Add to `cline_mcp_settings.json` (`templates/cline.mcp.json`):
 }
 ```
 
-## 6. OpenAI Codex CLI
+## 7. OpenAI Codex CLI
 
 Add to `~/.codex/config.toml` (`templates/codex.config.toml`):
 ```toml
@@ -92,7 +120,7 @@ command = "/path/to/augmem"
 args = ["--mcp", "--store", "/path/to/memory.store"]
 ```
 
-## 7. Zed
+## 8. Zed
 
 Add to Zed `settings.json` (`templates/zed.settings.json`):
 ```json
@@ -109,9 +137,13 @@ Add to Zed `settings.json` (`templates/zed.settings.json`):
 }
 ```
 
+## Optional `AUGMEM_*` Environment Overrides
+
+No environment variables are needed if models live in `<binary_dir>/models`, `./models`, or `~/.augmem/models`. To place models elsewhere, set `AUGMEM_MODELS=/path/to/models` (or override `AUGMEM_MODEL_PATH`, `AUGMEM_TOKENIZER_PATH`, `AUGMEM_ENCODER`, `AUGMEM_DIM`).
+
 ## Sharing One Memory Store Across Multiple Models
 
-Point two or more clients (for example Claude Code, Cursor, and Codex) at the same `--store /path/to/memory.store` file. Every saved decision stays local on your disk with immutable provenance, and a fresh thread in another model can recall or supersede it immediately.
+Point two or more clients (for example Claude Code, Cursor, Gemini CLI, and Codex CLI) at the same `--store /path/to/memory.store` file. Every saved decision stays local on your disk with immutable provenance, and a fresh thread in another model can recall or supersede it immediately.
 
 ## Open-Core Note
 
