@@ -8943,6 +8943,7 @@ mod recall_mint_equiv_tests {
     // reported current once every tail id is examined, and an overwrite of a live row makes it stale.
     #[test]
     fn block_rotation_does_not_hide_captures_and_equivalence_is_honest() {
+        let _env_lock = WIRE_ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("SUBSTRATE_INDEX_EQUIV", "1");
         let dir = std::env::temp_dir().join(format!("recall-mint-equiv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -9285,10 +9286,14 @@ mod w3p1_paths_flag_tests {
 }
 
 #[cfg(test)]
+static WIRE_ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod ship_status_nonblocking_tests {
     use super::*;
     #[test]
     fn typed_tag_change_is_stale_while_feedback_only_is_equivalent() {
+        let _env_lock = WIRE_ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("SUBSTRATE_INDEX_EQUIV", "1");
         let d = std::env::temp_dir().join(format!("tag-feedback-equiv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -9345,6 +9350,7 @@ mod ship_status_nonblocking_tests {
 
     #[test]
     fn raw_index_inputs_invalidate_equivalence_but_metadata_does_not() {
+        let _env_lock = WIRE_ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("SUBSTRATE_INDEX_EQUIV", "1");
         let d = std::env::temp_dir().join(format!("raw-index-input-equiv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -9428,6 +9434,7 @@ mod ship_status_nonblocking_tests {
 
     #[test]
     fn typed_delete_invalidates_equivalence_and_absent_delete_is_noop() {
+        let _env_lock = WIRE_ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("SUBSTRATE_INDEX_EQUIV", "1");
         let d = std::env::temp_dir().join(format!("typed-delete-equiv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -9468,6 +9475,7 @@ mod ship_status_nonblocking_tests {
 
     #[test]
     fn replicated_raw_edit_delete_cannot_claim_index_equivalence() {
+        let _env_lock = WIRE_ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("SUBSTRATE_INDEX_EQUIV", "1");
         let d = std::env::temp_dir().join(format!("ship-index-equivalence-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -9617,6 +9625,7 @@ mod lowmemory_refresh_tests {
     }
     #[test]
     fn stale_some_reader_defers_then_route_refreshes_changed_existing_node() {
+        let _env_lock = WIRE_ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         struct Env(Option<String>);
         impl Drop for Env {
             fn drop(&mut self) {
@@ -9629,6 +9638,7 @@ mod lowmemory_refresh_tests {
         let _env = Env(std::env::var("SUBSTRATE_LOWMEMORY_REFRESH").ok());
         std::env::set_var("SUBSTRATE_LOWMEMORY_REFRESH", "1");
         let dir = std::env::temp_dir().join(format!("lowmemory-stale-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let mut st = Store::open_native(&dir).unwrap();
         let mut n = crate::node::Node::new(
             1,
@@ -9701,6 +9711,7 @@ mod lowmemory_refresh_tests {
 
     #[test]
     fn actual_context_failure_then_query_retries_native_snapshot() {
+        let _env_lock = WIRE_ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         struct Env(Option<String>);
         impl Drop for Env {
             fn drop(&mut self) {
