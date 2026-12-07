@@ -2,10 +2,10 @@
 
 First public release of **augmem**, a local-first, self-hosted long-term memory engine for AI agents written in Rust.
 
-## Live Demo Video (69s, 1080p)
+## Live Demo Video (103s, 1080p)
 
 - **Watch / download:** [`augmem-v0.1.0-live-hub-demo.mp4`](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4) (1080p, 30 fps, `faststart` MP4)
-- Live multi-model walkthrough across three empty threads (**DeepSeek**, **Qwen**, and **Gemini**) sharing one local `./northstar.store` backed by `augmem v0.1.0` — live saves, append-only supersession (`Stripe -> Square`, `2.6% vs 2.9%`), pure zero-keyword semantic recall (`$250/month`, `1 ms`), honest abstention (`0 ms`), and a live memory health & performance check (`68.0 KB` on disk, **`0 MB` idle RAM**, `0–5 ms` recall, `13.9 MB` native Rust binary).
+- Live multi-model walkthrough across three fresh threads (**DeepSeek**, **Qwen**, and **Gemini**) sharing one local `./business.store` via `augmem v0.1.0` (*Ridgeline Electrical & HVAC*): saving immutable decisions in `18–27 ms`, additive supersession preserving full history, zero-keyword semantic recall in `0–25 ms`, honest abstention, and a live memory health & footprint check (`116.0 KB` on disk for 7 records, **`0 MB` idle RAM**, `13.9 MB` native Rust binary).
 
 ## Production Efficiency (Live Measured)
 

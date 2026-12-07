@@ -29,10 +29,10 @@ zero LLM calls in the memory or retrieval path, loopback-only, zero telemetry. N
 > [INTEGRATIONS.md](INTEGRATIONS.md) for copy-paste configs across 7 MCP clients (Claude Code,
 > Claude Desktop, Cursor, Windsurf, Cline/Roo Code, Codex CLI, and Zed).
 
-## Live Demo Video (69s, 1080p)
+## Live Demo Video (103s, 1080p)
 
 - **Watch / download:** [`augmem-v0.1.0-live-hub-demo.mp4`](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4) (1080p, 30 fps, `faststart` MP4)
-- Real multi-model workflow across three fresh threads (**DeepSeek**, **Qwen**, and **Gemini**) sharing one local `./northstar.store` via `augmem v0.1.0`: saving immutable decisions (`Postgres 16`, `$250/month` cap, `Stripe`), superseding `Stripe -> Square` (`2.6% vs 2.9%`) while preserving history, zero-keyword semantic recall (`1 ms`), honest abstention (`0 ms`), and a live memory health & performance readout (`68.0 KB` on disk, **`0 MB` idle RAM**, `0–5 ms` recall, `13.9 MB` native Rust binary).
+- Real multi-model workflow across three fresh threads (**DeepSeek**, **Qwen**, and **Gemini**) sharing one local `./business.store` via `augmem v0.1.0` (*Ridgeline Electrical & HVAC*): saving immutable decisions in `18–27 ms`, additive supersession preserving full history, zero-keyword semantic recall in `0–25 ms`, honest abstention, and a live memory health & footprint readout (`116.0 KB` on disk for 7 records, **`0 MB` idle RAM**, `13.9 MB` native Rust binary).
 
 ## What's included, and what's not
 
