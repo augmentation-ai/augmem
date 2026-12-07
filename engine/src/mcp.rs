@@ -37,19 +37,24 @@
 //! garbage, and must still answer the ping after it.
 
 use crate::chunk::ChunkGeometry;
+use crate::crypto::KeySource;
 use crate::index::{Index, Weights};
 use crate::judge::{Judge, JudgeContext};
 use crate::node::{self, Node};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufWriter, Write};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 /// Default emit width, matching the `query` verb's default `--k`.
 pub const DEFAULT_QUERY_LIMIT: usize = 6;
 /// Ceiling on a caller-supplied limit. An unbounded k is an unbounded
 /// response buffer on a loopback pipe; 100 is far past any sane consumer.
 pub const MAX_QUERY_LIMIT: usize = 100;
+/// Default lock wait ceiling for concurrent local `--mcp` clients (ms).
+pub const DEFAULT_MCP_LOCK_WAIT_MS: u64 = 5_000;
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -57,9 +62,212 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 
-/// The stdio loop the `--mcp` flag enters. Single-threaded by design: the
-/// store's model is single-writer/multi-reader and an MCP client serialises
-/// its requests anyway. EOF on stdin ends it cleanly.
+/// Read `AUGMEM_MCP_LOCK_WAIT_MS` (default 5000 ms, capped at 60 s).
+/// Falls back to `SUBSTRATE_STORE_LOCK_WAIT_MS` when `AUGMEM_MCP_LOCK_WAIT_MS` is unset.
+pub fn mcp_lock_wait_from_env() -> Duration {
+    let raw = std::env::var("AUGMEM_MCP_LOCK_WAIT_MS")
+        .ok()
+        .or_else(|| std::env::var("SUBSTRATE_STORE_LOCK_WAIT_MS").ok());
+    let ms = raw
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MCP_LOCK_WAIT_MS)
+        .min(60_000);
+    Duration::from_millis(ms)
+}
+
+/// Open the native store for a single MCP RPC with bounded jittered retry/backoff
+/// on transient `StoreError::Busy` contention. Returns `(store, waited_ms, retries)`.
+pub fn open_mcp_store_with_retry(
+    store_path: &Path,
+    key: Option<&KeySource>,
+    wait: Duration,
+) -> Result<(Store, u64, u32), StoreError> {
+    let started = Instant::now();
+    let deadline = started + wait;
+    let pid = std::process::id() as u64;
+    let mut backoff_ms: u64 = 4;
+    let mut retries: u32 = 0;
+
+    loop {
+        match Store::open_native_wait_with_key(store_path, Duration::ZERO, key) {
+            Ok(store) => {
+                let waited_ms = started.elapsed().as_millis() as u64;
+                if retries > 0 && std::env::var("AUGMEM_MCP_LOCK_METRICS").as_deref() == Ok("1") {
+                    eprintln!(
+                        "augmem mcp: acquired store lock after {waited_ms}ms ({retries} retries)"
+                    );
+                }
+                return Ok((store, waited_ms, retries));
+            }
+            Err(StoreError::Busy(msg)) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(StoreError::Busy(format!(
+                        "{msg} (waited {}ms across {retries} retries)",
+                        started.elapsed().as_millis()
+                    )));
+                }
+                retries = retries.saturating_add(1);
+                // Deterministic per-PID/attempt jitter (0..=6 ms) prevents lockstep retries.
+                let jitter_ms = (pid ^ (retries as u64).wrapping_mul(2_654_435_761)) % 7;
+                let sleep_for = Duration::from_millis(backoff_ms + jitter_ms)
+                    .min(deadline.saturating_duration_since(now));
+                std::thread::sleep(sleep_for);
+                backoff_ms = (backoff_ms * 2).min(80);
+            }
+            Err(other) => return Err(other),
+        }
+    }
+}
+
+/// Result of attempting to answer a JSON-RPC line without opening the store.
+enum LockFreeOutcome {
+    /// Already resolved (`Some(json)` reply or `None` for notifications).
+    Done(Option<String>),
+    /// Requires store access; carries the echoed request `id` for error formatting.
+    NeedsStore { id: Option<Value> },
+}
+
+fn try_handle_lock_free(line: &str) -> LockFreeOutcome {
+    let req: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return LockFreeOutcome::Done(Some(error_response(
+                Value::Null,
+                PARSE_ERROR,
+                "Parse error",
+                Some(json!({ "detail": e.to_string() })),
+            )))
+        }
+    };
+    if !req.is_object() {
+        return LockFreeOutcome::Done(Some(error_response(
+            Value::Null,
+            INVALID_REQUEST,
+            "Invalid Request",
+            None,
+        )));
+    }
+    let id = req.get("id").cloned();
+    if req.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
+        return LockFreeOutcome::Done(finish(
+            id,
+            Err(rpc_error(INVALID_REQUEST, r#""jsonrpc" must be "2.0""#)),
+        ));
+    }
+    let Some(method) = req.get("method").and_then(|m| m.as_str()) else {
+        return LockFreeOutcome::Done(finish(
+            id,
+            Err(rpc_error(INVALID_REQUEST, "missing method")),
+        ));
+    };
+    match method {
+        "initialize" => LockFreeOutcome::Done(finish(
+            id,
+            Ok(json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {
+                    "tools": { "listChanged": false }
+                },
+                "serverInfo": { "name": "augmem", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Recall relevant project memory before saving. Follow the tool schema; cite authoritative sources, preserve history and owner locks, and never save credentials or unsupported claims. The server assigns registered agent and record IDs and timestamps. Confidence is null when unknown. Require a positive native save receipt."
+            })),
+        )),
+        "ping" => LockFreeOutcome::Done(finish(id, Ok(json!({})))),
+        "tools/list" => LockFreeOutcome::Done(finish(id, tools_list())),
+        m if m.starts_with("notifications/") => LockFreeOutcome::Done(None),
+        "tools/call"
+        | "memory_save"
+        | "memory_query"
+        | "memory_export_envelope"
+        | "memory_import_envelope"
+        | "lineage_commit"
+        | "tag_add"
+        | "tag_members"
+        | "tag_of"
+        | "file_ingest"
+        | "lineage_log"
+        | "lineage_survey"
+        | "eureka_pass"
+        | "sleep_cycle"
+        | "verify_battery" => LockFreeOutcome::NeedsStore { id },
+        other => LockFreeOutcome::Done(finish(
+            id,
+            Err(rpc_error(
+                METHOD_NOT_FOUND,
+                format!("Method not found: {other}"),
+            )),
+        )),
+    }
+}
+
+/// Multi-client concurrent stdio MCP loop (`v0.2.0`):
+/// 1. Validates/initializes the store path and key once at startup, then drops
+///    the `flock` immediately so other MCP clients can attach concurrently.
+/// 2. Keeps process-global ONNX encoders (`RESIDENT_ENCODER`, `INGEST_ENCODER`,
+///    `KALM`) and the stamped retrieval index warm across RPCs.
+/// 3. Serves `initialize`, `ping`, `tools/list`, and `notifications/*` lock-free.
+/// 4. On each store-backed RPC, acquires `flock` with bounded jittered retry/backoff,
+///    runs against fresh on-disk state, commits + fsyncs writes, and drops `flock`
+///    synchronously before flushing stdout.
+pub fn serve_stdio_path(store_path: &Path, key: Option<&KeySource>) -> Result<(), StoreError> {
+    crate::wire::RetrievalRuntime::disable_background_supervisors();
+    let wait = mcp_lock_wait_from_env();
+    // Validate path + encryption key once at startup (creating store if absent),
+    // then immediately release flock so sibling MCP sessions never block on open.
+    {
+        let (startup_store, _, _) = open_mcp_store_with_retry(store_path, key, wait)?;
+        drop(startup_store);
+    }
+
+    let shared_idx: Arc<RwLock<Option<crate::wire::Served>>> = Arc::new(RwLock::new(None));
+    bind_trusted_principal();
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match try_handle_lock_free(&line) {
+            LockFreeOutcome::Done(resp) => resp,
+            LockFreeOutcome::NeedsStore { id } => {
+                match open_mcp_store_with_retry(store_path, key, wait) {
+                    Ok((st, _, _)) => {
+                        let store = Arc::new(Mutex::new(st));
+                        let runtime = crate::wire::RetrievalRuntime::with_shared_index(
+                            Arc::clone(&store),
+                            Arc::clone(&shared_idx),
+                        );
+                        let resp = handle_line_with_runtime(&store, &runtime, &line);
+                        // Explicitly drop runtime + store BEFORE flushing stdout so
+                        // flock is guaranteed released by the time the client sees the reply.
+                        drop(runtime);
+                        debug_assert_eq!(
+                            Arc::strong_count(&store),
+                            1,
+                            "MCP RPC must not retain Arc<Mutex<Store>> clones after returning"
+                        );
+                        drop(store);
+                        resp
+                    }
+                    Err(e) => finish(id, Err(rpc_error(INTERNAL_ERROR, e.to_string()))),
+                }
+            }
+        };
+        if let Some(response) = response {
+            let _ = writeln!(out, "{response}");
+            let _ = out.flush();
+        }
+    }
+    Ok(())
+}
+
+/// Legacy in-process stdio loop holding an already-open `Arc<Mutex<Store>>`.
+/// Kept for backwards compatibility with in-process callers and tests;
+/// CLI `--mcp` uses [`serve_stdio_path`] for multi-client concurrency.
+#[allow(dead_code)]
 pub fn serve_stdio(store: Arc<Mutex<Store>>) {
     let runtime = crate::wire::RetrievalRuntime::new(Arc::clone(&store));
     bind_trusted_principal();

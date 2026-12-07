@@ -246,7 +246,7 @@ fn served_weights() -> crate::index::Weights {
 /// What /query serves: the index snapshot plus the store fingerprint it was
 /// built over. The pair moves atomically under one lock, so a reader can never
 /// see a new index against an old stamp or vice versa.
-type Served = (u64, crate::index::Index);
+pub(crate) type Served = (u64, crate::index::Index);
 
 /// Shared, in-process retrieval runtime used by both HTTP serving and the
 /// native stdio MCP transport. The context call intentionally enters the
@@ -256,6 +256,7 @@ pub(crate) struct RetrievalRuntime {
     store: Arc<Mutex<Store>>,
     idx: Arc<std::sync::RwLock<Option<Served>>>,
     rebuilding: Arc<std::sync::atomic::AtomicBool>,
+    sync_refresh: bool,
 }
 
 impl RetrievalRuntime {
@@ -287,10 +288,52 @@ impl RetrievalRuntime {
             store,
             idx,
             rebuilding,
+            sync_refresh: false,
+        }
+    }
+
+    /// Disable process-wide background store supervisors when running per-RPC
+    /// stdio MCP mode so `Store` (and its `flock`) always drop synchronously
+    /// before stdout is flushed.
+    pub(crate) fn disable_background_supervisors() {
+        disable_fresh_supervisor();
+    }
+
+    /// Short-lived retrieval runtime for per-RPC MCP handles. Reuses the
+    /// caller's shared index cache across RPCs without spawning background
+    /// threads that could retain `Arc<Mutex<Store>>` (and its flock) past the
+    /// end of the RPC.
+    pub(crate) fn with_shared_index(
+        store: Arc<Mutex<Store>>,
+        idx: Arc<std::sync::RwLock<Option<Served>>>,
+    ) -> Self {
+        Self {
+            store,
+            idx,
+            rebuilding: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            sync_refresh: true,
+        }
+    }
+
+    fn ensure_sync_index(&self) {
+        if !self.sync_refresh {
+            return;
+        }
+        let guard = self.store.lock().unwrap();
+        let cur_stamp = guard.change_stamp().unwrap_or(0);
+        let up_to_date = matches!(
+            self.idx.read().unwrap().as_ref(),
+            Some((st, _)) if *st == cur_stamp
+        );
+        if !up_to_date {
+            if let Ok(ix) = crate::index::Index::build(&guard) {
+                *self.idx.write().unwrap() = Some((cur_stamp, ix));
+            }
         }
     }
 
     pub(crate) fn context(&self, args: &serde_json::Value) -> (u16, serde_json::Value) {
+        self.ensure_sync_index();
         if !args.is_object() {
             return (
                 400,
@@ -378,6 +421,20 @@ impl RetrievalRuntime {
                 .collect::<Vec<_>>()
                 .join("&")
         );
+        if self.sync_refresh {
+            if let Some(reply) = crate::acl::route_gate("/context") {
+                return reply;
+            }
+            return route_inner(
+                &self.store,
+                &self.idx,
+                &path,
+                &self.rebuilding,
+                &None,
+                &mut std::io::Cursor::new(Vec::<u8>::new()),
+                None,
+            );
+        }
         route(
             &self.store,
             &self.idx,

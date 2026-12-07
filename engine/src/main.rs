@@ -4843,9 +4843,16 @@ fn main() {
         }
 
         // Build row I-9: speak MCP natively, over stdio. See src/mcp.rs.
+        // v0.2.0: per-RPC short-lived store flock so multiple local MCP clients
+        // (e.g. Claude Code + Cursor + Codex) can stay connected simultaneously.
         "--mcp" => {
-            let st = open_or_die(&store_path);
-            mcp::serve_stdio(Arc::new(Mutex::new(st)));
+            if let Err(e) = mcp::serve_stdio_path(&store_path, process_key()) {
+                eprintln!(
+                    "augmem: cannot open native store at {}: {e}",
+                    store_path.display()
+                );
+                std::process::exit(1);
+            }
         }
 
         // : native µs calibrated verdict from the sealed A4 fusion + iso17 map. Storeless — pure

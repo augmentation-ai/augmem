@@ -449,7 +449,21 @@ impl AugmemDb {
     pub fn check_operational_header(path: &Path) -> std::io::Result<()> {
         let mut file = File::open(path)?;
         let mut page = vec![0; PAGE_LEN];
-        file.read_exact(&mut page)?;
+        if let Err(e) = file.read_exact(&mut page) {
+            if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                // A sibling writer creating a brand-new store holds an exclusive
+                // flock while writing the initial superblock page. Surface
+                // WouldBlock so concurrent openers retry instead of mistaking
+                // an in-progress creation for a corrupt file.
+                if let Err(std::fs::TryLockError::WouldBlock) = file.try_lock_shared() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "operation would block",
+                    ));
+                }
+            }
+            return Err(e);
+        }
         if page[0..4] == MAGIC_AEAD {
             return PageCipher::check_superblock_header(&page);
         }

@@ -950,7 +950,13 @@ impl Store {
         }
         if present(&path.join("store.mdbx"))? {
             crate::augmemdb::AugmemDb::check_operational_header(&path.join("store.mdbx")).map_err(
-                |e| StoreError::Backend(format!("native preflight at {}: {e}", path.display())),
+                |e| {
+                    if e.kind() == std::io::ErrorKind::WouldBlock {
+                        StoreError::Busy(format!("native preflight at {}: {e}", path.display()))
+                    } else {
+                        StoreError::Backend(format!("native preflight at {}: {e}", path.display()))
+                    }
+                },
             )?;
         } else if present(&path.join("data.mdb"))? || present(&path.join("lock.mdb"))? {
             return Err(StoreError::Backend(format!(
