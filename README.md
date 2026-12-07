@@ -6,6 +6,7 @@
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0)
+[![Companion: VPQN v0.1.0](https://img.shields.io/badge/companion-VPQN%20v0.1.0-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN)
 
 **A local, self-hosted long-term memory engine for AI agents.** Single native Rust binary,
 zero LLM calls in the memory or retrieval path, loopback-only, zero telemetry. Native MCP
@@ -50,7 +51,8 @@ It does **not** include the hosted platform suite we run at [augmentationai.com]
 cross-assistant hosted memory, deterministic scripted tools, zero-knowledge Vault, wiki and
 knowledge-base generation, multi-agent orchestration, and **VPQN (Virtual Post-Quantum Network)**
 — our post-quantum private network linking your PC, phone, and workspaces (standalone
-open-source VPQN release coming soon at <https://augmentationai.com>). The `augmem` engine is
+open-source release now live at [augmentation-ai/VPQN](https://github.com/augmentation-ai/VPQN) —
+[v0.1.0 Release](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.0)). The `augmem` engine is
 open under `AGPL-3.0-or-later` and runs fully standalone; the hosted suite is offered separately
 under a commercial licence. (The engine itself can also be licensed commercially; see Licence
 below.)
