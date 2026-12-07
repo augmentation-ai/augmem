@@ -156,9 +156,12 @@ pub(crate) const T_DIR: u8 = 3;
 /// deleted keys cannot resurrect; last-op-wins, same as overwrites.
 pub(crate) const T_DEL: u8 = 4;
 
-/// Fixed bytes per directory entry beyond table+key:
+/// Fixed bytes per v1 directory entry beyond table+key:
 /// [table_len u16][key_len u16] + [page u32][nfrags u16][seq u32] = 14.
 const DIR_ENTRY_OVERHEAD: usize = 14;
+/// Fixed bytes per v2 encrypted directory entry beyond table+key:
+/// v1 header/trailer (14) + [page_gen u64] = 22.
+const DIR_ENTRY_OVERHEAD_V2: usize = 22;
 
 fn crc32_table() -> [u32; 256] {
     let mut t = [0u32; 256];
@@ -275,11 +278,24 @@ struct DirEnt {
     /// staging seq of the write that produced this version; entries are
     /// appended in seq order so replaying the chain is last-write-wins
     seq: u32,
+    /// v0.2.0: exact commit generation bound into the data page's AEAD AAD
+    /// (0 for unencrypted v0/v1 stores).
+    page_gen: u64,
 }
 
 impl DirEnt {
+    #[allow(dead_code)]
     fn entry_bytes(table: &[u8], key: &[u8], e: &DirEnt) -> Vec<u8> {
-        let mut b = Vec::with_capacity(DIR_ENTRY_OVERHEAD + table.len() + key.len());
+        Self::entry_bytes_with_mode(table, key, e, false)
+    }
+
+    fn entry_bytes_with_mode(table: &[u8], key: &[u8], e: &DirEnt, encrypted: bool) -> Vec<u8> {
+        let overhead = if encrypted {
+            DIR_ENTRY_OVERHEAD_V2
+        } else {
+            DIR_ENTRY_OVERHEAD
+        };
+        let mut b = Vec::with_capacity(overhead + table.len() + key.len());
         b.extend_from_slice(&(table.len() as u16).to_le_bytes());
         b.extend_from_slice(&(key.len() as u16).to_le_bytes());
         b.extend_from_slice(table);
@@ -287,27 +303,51 @@ impl DirEnt {
         b.extend_from_slice(&e.page.to_le_bytes());
         b.extend_from_slice(&e.nfrags.to_le_bytes());
         b.extend_from_slice(&e.seq.to_le_bytes());
+        if encrypted {
+            b.extend_from_slice(&e.page_gen.to_le_bytes());
+        }
         b
     }
 }
 
-/// Decode one entry at `cur` inside a DIR payload; returns (entry, new cur).
-fn entry_at(payload: &[u8], cur: usize) -> Option<(String, Vec<u8>, DirEnt)> {
+/// Decode one entry at `cur` inside a DIR payload; returns (table, key, entry, bytes_consumed).
+fn entry_at_with_mode(
+    payload: &[u8],
+    cur: usize,
+    encrypted: bool,
+) -> Option<(String, Vec<u8>, DirEnt, usize)> {
     if cur + 4 > payload.len() {
         return None;
     }
     let tl = u16::from_le_bytes(payload[cur..cur + 2].try_into().ok()?) as usize;
     let kl = u16::from_le_bytes(payload[cur + 2..cur + 4].try_into().ok()?) as usize;
     let body = cur + 4 + tl + kl;
-    if body + 10 > payload.len() {
-        return None; // torn entry (cannot happen in a CRC-valid page we wrote)
+    let trailer = if encrypted { 18 } else { 10 };
+    if body + trailer > payload.len() {
+        return None; // torn entry (cannot happen in a CRC/AEAD-valid page we wrote)
     }
     let table = String::from_utf8(payload[cur + 4..cur + 4 + tl].to_vec()).ok()?;
     let key = payload[cur + 4 + tl..cur + 4 + tl + kl].to_vec();
     let page = u32::from_le_bytes(payload[body..body + 4].try_into().ok()?);
     let nfrags = u16::from_le_bytes(payload[body + 4..body + 6].try_into().ok()?);
     let seq = u32::from_le_bytes(payload[body + 6..body + 10].try_into().ok()?);
-    Some((table, key, DirEnt { page, nfrags, seq }))
+    let page_gen = if encrypted {
+        u64::from_le_bytes(payload[body + 10..body + 18].try_into().ok()?)
+    } else {
+        0
+    };
+    let consumed = 4 + tl + kl + trailer;
+    Some((
+        table,
+        key,
+        DirEnt {
+            page,
+            nfrags,
+            seq,
+            page_gen,
+        },
+        consumed,
+    ))
 }
 
 /// The v1 database: one append-only page file + a lazy page directory.
@@ -928,6 +968,7 @@ impl AugmemDb {
                                         page: staged[&s],
                                         nfrags,
                                         seq: u32::try_from(s).unwrap_or(u32::MAX),
+                                        page_gen: 0,
                                     },
                                 );
                             }
@@ -1050,10 +1091,10 @@ impl AugmemDb {
             f.read_exact(&mut buf)
                 .map_err(|_| corrupt("record page is short"))?;
             let (ptype, seq, payload) = if let Some(ref c) = self.cipher {
-                let (pt, s, _frag, page_gen, pl) = c.open_page(page_id, None, &buf)?;
-                if page_gen == 0 || page_gen > self.generation.saturating_add(1) {
+                if e.page_gen == 0 || e.page_gen > self.generation.saturating_add(1) {
                     return Err(corrupt("record page generation out of bounds"));
                 }
+                let (pt, s, _frag, _page_gen, pl) = c.open_page(page_id, Some(e.page_gen), &buf)?;
                 (pt, s, pl)
             } else {
                 let (pt, s, _, _, pl) =
@@ -1105,7 +1146,7 @@ impl AugmemDb {
         file.seek(SeekFrom::Start(at))?;
         let mut payload: Vec<u8> = Vec::with_capacity(usable);
         for ((t, k), e) in ents {
-            let eb = DirEnt::entry_bytes(t.as_bytes(), k, e);
+            let eb = DirEnt::entry_bytes_with_mode(t.as_bytes(), k, e, cipher.is_some());
             if payload.len() + eb.len() > usable {
                 let p =
                     Self::encode_page_at(cipher, cur_page_id, page_gen, T_DIR, 0, 0, 0, &payload)?;
@@ -1163,7 +1204,12 @@ impl AugmemDb {
     pub fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> std::io::Result<()> {
         self.ensure_healthy()?;
         let usable = self.usable_payload();
-        if table.len() + key.len() + DIR_ENTRY_OVERHEAD > usable {
+        let dir_overhead = if self.cipher.is_some() {
+            DIR_ENTRY_OVERHEAD_V2
+        } else {
+            DIR_ENTRY_OVERHEAD
+        };
+        if table.len() + key.len() + dir_overhead > usable {
             return Err(corrupt("v1: table+key too large for a directory entry"));
         }
         if self.next_seq > u32::MAX as u64 {
@@ -1216,6 +1262,7 @@ impl AugmemDb {
                 page: page_idx,
                 nfrags,
                 seq: seq as u32,
+                page_gen: write_gen,
             },
         );
         // delta-write: remember the change for the next delta commit.
@@ -1225,6 +1272,7 @@ impl AugmemDb {
                 page: page_idx,
                 nfrags,
                 seq: seq as u32,
+                page_gen: write_gen,
             }),
         );
         Ok(())
@@ -1247,7 +1295,12 @@ impl AugmemDb {
     pub fn del(&mut self, table: &str, key: &[u8]) -> std::io::Result<bool> {
         self.ensure_healthy()?;
         let usable = self.usable_payload();
-        if table.len() + key.len() + DIR_ENTRY_OVERHEAD > usable {
+        let dir_overhead = if self.cipher.is_some() {
+            DIR_ENTRY_OVERHEAD_V2
+        } else {
+            DIR_ENTRY_OVERHEAD
+        };
+        if table.len() + key.len() + dir_overhead > usable {
             return Err(corrupt("v1: table+key too large for a directory entry"));
         }
         if self.next_seq > u32::MAX as u64 {
@@ -1533,8 +1586,9 @@ impl AugmemDb {
                 page: 0,
                 nfrags: 0,
                 seq: 0,
+                page_gen: 0,
             });
-            let eb = DirEnt::entry_bytes(t.as_bytes(), k, &ent);
+            let eb = DirEnt::entry_bytes_with_mode(t.as_bytes(), k, &ent, cipher.is_some());
             if payload.len() + eb.len() > usable {
                 let p =
                     Self::encode_page_at(cipher, cur_page_id, page_gen, T_DIR, 0, 0, 0, &payload)?;
@@ -1811,6 +1865,7 @@ impl AugmemDb {
                     page: page_idx,
                     nfrags,
                     seq: seq as u32,
+                    page_gen: compact_gen,
                 },
             );
             seq += 1;
@@ -1872,6 +1927,15 @@ impl AugmemDb {
         let old_bytes = self.tail.max(self.file.metadata()?.len());
         let new_bytes = std::fs::metadata(new_path)?.len();
         let live_count = new_dir.len();
+        // Pre-rename read-back verification: ensure the replacement store file is
+        // structurally valid and matches exact record count before replacing `self.path`.
+        let verify = Self::open_readonly_with_cipher(new_path, new_cipher.clone())?;
+        if verify.len() != live_count {
+            return Err(corrupt(
+                "compact pre-rename verification record count mismatch",
+            ));
+        }
+        drop(verify);
         std::fs::rename(new_path, &self.path)?;
 
         // Adopt the already locked replacement without an unlocked reopen gap.
@@ -2985,8 +3049,9 @@ pub(crate) fn read_dir_chain_with_cipher(
             return Err(corrupt("directory extent holds a non-directory page"));
         }
         let mut cur = 0usize;
-        while let Some((table, key, e)) = entry_at(&payload, cur) {
-            cur += DIR_ENTRY_OVERHEAD + table.len() + key.len();
+        let encrypted = cipher.is_some();
+        while let Some((table, key, e, consumed)) = entry_at_with_mode(&payload, cur, encrypted) {
+            cur += consumed;
             f(table, key, e);
         }
         off += PAGE_LEN as u64;
@@ -3069,6 +3134,7 @@ impl AugmemDb {
                         page: page_idx,
                         nfrags,
                         seq: seq as u32,
+                        page_gen: gen,
                     },
                 );
                 seq += 1;
@@ -3101,18 +3167,21 @@ impl AugmemDb {
 
             let new_bytes = nf.metadata()?.len();
             let live_records = new_dir.len();
+            // Pre-rename read-back verification so a corrupt temp file can never
+            // overwrite the original plaintext store.
+            let verify = Self::open_readonly_with_key(&tmp_path, Some(key))?;
+            if verify.len() != live_records {
+                return Err(corrupt(
+                    "encrypt-store pre-rename verification record count mismatch",
+                ));
+            }
+            drop(verify);
+
             std::fs::rename(&tmp_path, path)?;
             Self::sync_parent_dir(path)?;
             drop(nf);
             drop(src);
 
-            // Post-rename read-only verification with the supplied key.
-            let verify = Self::open_readonly_with_key(path, Some(key))?;
-            if verify.len() != live_records {
-                return Err(corrupt(
-                    "encrypt-store post-rename verification record count mismatch",
-                ));
-            }
             Ok(EncryptReport {
                 live_records,
                 old_bytes,
@@ -3238,6 +3307,7 @@ impl AugmemDb {
                         page: page_idx,
                         nfrags,
                         seq: seq as u32,
+                        page_gen: gen,
                     },
                 );
                 seq += 1;
@@ -3271,21 +3341,24 @@ impl AugmemDb {
             let new_bytes = nf.metadata()?.len();
             let live_records = new_dir.len();
             let new_store_uuid_hex = cipher.store_uuid_hex();
+            if new_store_uuid_hex == old_store_uuid_hex {
+                return Err(corrupt("rekey failed to rotate store_uuid"));
+            }
+            // Pre-rename read-back verification so a corrupt temp file can never
+            // overwrite the original encrypted store.
+            let verify = Self::open_readonly_with_key(&tmp_path, Some(new_key))?;
+            if verify.len() != live_records {
+                return Err(corrupt(
+                    "rekey pre-rename verification record count mismatch",
+                ));
+            }
+            drop(verify);
+
             std::fs::rename(&tmp_path, path)?;
             Self::sync_parent_dir(path)?;
             drop(nf);
             drop(src);
 
-            // Post-rename read-only verification with the new key.
-            let verify = Self::open_readonly_with_key(path, Some(new_key))?;
-            if verify.len() != live_records {
-                return Err(corrupt(
-                    "rekey post-rename verification record count mismatch",
-                ));
-            }
-            if new_store_uuid_hex == old_store_uuid_hex {
-                return Err(corrupt("rekey failed to rotate store_uuid"));
-            }
             Ok(RekeyReport {
                 live_records,
                 old_bytes,

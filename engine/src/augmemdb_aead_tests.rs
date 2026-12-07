@@ -743,4 +743,127 @@ mod aead_v2_tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn crafted_superblock_argon2_dos_bounds_rejected_fast() {
+        let (root, p) = tmp("argon2-dos");
+        let pass = KeySource::passphrase_with_params(b"test-passphrase-dos", 1024, 1, 1).unwrap();
+        {
+            let mut db = AugmemDb::open_with_key(&p, Some(&pass)).unwrap();
+            db.put("nodes", b"a", b"payload").unwrap();
+            db.commit().unwrap();
+        }
+        let orig = std::fs::read(&p).unwrap();
+
+        // Crafted unauthenticated superblock requesting 1 GiB (m_cost=1_048_576 KiB),
+        // 32 passes (t_cost=32), or 16 lanes (p_cost=16) must be rejected immediately
+        // before Argon2 runs (DeepSeek P2 #7).
+        for (label, off, val) in [
+            ("m_cost_1gib", 24usize, 1_048_576u32),
+            ("t_cost_32", 28usize, 32u32),
+            ("p_cost_16", 32usize, 16u32),
+        ] {
+            let mut bad = orig.clone();
+            bad[off..off + 4].copy_from_slice(&val.to_le_bytes());
+            let bp = root.join(format!("{label}.mdbx"));
+            std::fs::write(&bp, &bad).unwrap();
+            let t0 = std::time::Instant::now();
+            let err = AugmemDb::open_readonly_with_key(&bp, Some(&pass))
+                .err()
+                .expect("crafted superblock must be rejected");
+            assert!(
+                matches!(
+                    err.kind(),
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData
+                ),
+                "{label} must fail closed as InvalidInput/InvalidData (got {:?})",
+                err.kind()
+            );
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(2),
+                "{label} must fail fast before running Argon2"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exact_data_page_generation_binding_rejects_older_gen_replay() {
+        let (root, p) = tmp("exact-data-gen");
+        let key = test_key(0x7A);
+        // Commit 1 (gen=2): write k1
+        {
+            let mut db = AugmemDb::open_with_key(&p, Some(&key)).unwrap();
+            db.put("nodes", b"k1", b"GEN2_VALUE").unwrap();
+            db.commit().unwrap();
+            // Commit 2 (gen=3, delta): write k2
+            db.put("nodes", b"k2", b"GEN3_VALUE").unwrap();
+            db.commit_delta(64).unwrap();
+            // Commit 3 (gen=4, delta): write k3 so multi-commit delta carries gen=3 + gen=4 entries
+            db.put("nodes", b"k3", b"GEN4_VALUE").unwrap();
+            db.commit_delta(64).unwrap();
+            // Commit 4 (gen=5, full): rebase full dir carrying gen=2, gen=3, gen=4, gen=5 entries
+            db.put("nodes", b"k4", b"GEN5_VALUE").unwrap();
+            db.commit().unwrap();
+        }
+        // Reopen cleanly and verify all 4 multi-generation records read back intact.
+        {
+            let ro = AugmemDb::open_readonly_with_key(&p, Some(&key)).unwrap();
+            assert_eq!(ro.get("nodes", b"k1").as_deref(), Some(&b"GEN2_VALUE"[..]));
+            assert_eq!(ro.get("nodes", b"k2").as_deref(), Some(&b"GEN3_VALUE"[..]));
+            assert_eq!(ro.get("nodes", b"k3").as_deref(), Some(&b"GEN4_VALUE"[..]));
+            assert_eq!(ro.get("nodes", b"k4").as_deref(), Some(&b"GEN5_VALUE"[..]));
+        }
+
+        // Now forge a valid encrypted T_DATA page for k4's page_id using the SAME
+        // store cipher, SAME page_id, SAME seq, SAME T_DATA — but an OLDER generation
+        // (gen=2 instead of gen=5). Under exact data-page generation binding (#8),
+        // decode_ent passes Some(5) and MUST reject the gen=2 replay page!
+        {
+            let db = AugmemDb::open_readonly_with_key(&p, Some(&key)).unwrap();
+            let ent_k4 = *db
+                .dir
+                .get(&("nodes".to_string(), b"k4".to_vec()))
+                .expect("k4 entry");
+            assert_eq!(ent_k4.page_gen, 5);
+            let cipher = db.cipher_handle().expect("cipher");
+            let forged_rec = Record {
+                table: "nodes".to_string(),
+                key: b"k4".to_vec(),
+                value: b"REPLAYED_OLD_GEN".to_vec(),
+            };
+            let forged_page = cipher
+                .seal_page(
+                    ent_k4.page as u64,
+                    2, // stale generation != 5
+                    T_DATA,
+                    ent_k4.seq as u64,
+                    0,
+                    &forged_rec.encode(),
+                )
+                .unwrap();
+            drop(db);
+
+            let mut bytes = std::fs::read(&p).unwrap();
+            let off = ent_k4.page as usize * PAGE_LEN;
+            bytes[off..off + PAGE_LEN].copy_from_slice(&forged_page);
+            let rp = root.join("replayed-data-gen.mdbx");
+            std::fs::write(&rp, &bytes).unwrap();
+
+            let ro = AugmemDb::open_readonly_with_key(&rp, Some(&key)).unwrap();
+            let err = ro
+                .try_get("nodes", b"k4")
+                .expect_err("older-generation data page replay MUST be rejected");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
+
+        // Also confirm compact() preserves exact data-page generation binding across compaction.
+        {
+            let mut db = AugmemDb::open_with_key(&p, Some(&key)).unwrap();
+            let rep = db.compact(&root.join("compact.tmp")).unwrap();
+            assert_eq!(rep.live_records, 4);
+            assert_eq!(db.get("nodes", b"k4").as_deref(), Some(&b"GEN5_VALUE"[..]));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

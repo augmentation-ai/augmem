@@ -64,11 +64,13 @@ pub const DEFAULT_ARGON2_T_COST: u32 = 3;
 pub const DEFAULT_ARGON2_P_COST: u32 = 1;
 
 const MIN_ARGON2_M_COST: u32 = 1_024;
-const MAX_ARGON2_M_COST: u32 = 1_048_576;
+/// Upper bound on Argon2id memory cost (256 MiB = 4x OWASP default) so a crafted
+/// unauthenticated superblock cannot trigger OOM-kill DoS before Poly1305 unwrap.
+const MAX_ARGON2_M_COST: u32 = 262_144;
 const MIN_ARGON2_T_COST: u32 = 1;
-const MAX_ARGON2_T_COST: u32 = 32;
+const MAX_ARGON2_T_COST: u32 = 10;
 const MIN_ARGON2_P_COST: u32 = 1;
-const MAX_ARGON2_P_COST: u32 = 16;
+const MAX_ARGON2_P_COST: u32 = 8;
 
 const DOMAIN_DEK_WRAP: &str = "augmem.dbf v2 dek-wrap";
 const DOMAIN_PAGE_KEY: &str = "augmem.dbf v2 page-key";

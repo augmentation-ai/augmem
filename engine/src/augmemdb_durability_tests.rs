@@ -86,7 +86,7 @@ pub(crate) mod db2_legacy {
                 self.bytes
                     .extend_from_slice(&page_encode(T_DATA, seq, 0, nfrags, chunk));
             }
-            let e = DirEnt { page: page_idx, nfrags, seq: seq as u32 };
+            let e = DirEnt { page: page_idx, nfrags, seq: seq as u32, page_gen: 0 };
             self.dir.insert((table.to_string(), key.to_vec()), e);
             self.delta.insert((table.to_string(), key.to_vec()), Some(e));
         }
@@ -161,7 +161,7 @@ pub(crate) mod db2_legacy {
             let mut payload: Vec<u8> = Vec::new();
             let mut out: Vec<u8> = Vec::new();
             for ((t, k), e) in ents {
-                let ent = e.unwrap_or(DirEnt { page: 0, nfrags: 0, seq: 0 });
+                let ent = e.unwrap_or(DirEnt { page: 0, nfrags: 0, seq: 0, page_gen: 0 });
                 let eb = DirEnt::entry_bytes(t.as_bytes(), k, &ent);
                 if payload.len() + eb.len() > usable {
                     out.extend_from_slice(&page_encode(T_DIR, 0, 0, 0, &payload));
