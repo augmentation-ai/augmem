@@ -182,6 +182,19 @@ impl KeyBytes {
             false
         }
     }
+
+    /// Returns `true` if this key buffer's dedicated RAM page is excluded from
+    /// OS core dumps (Linux `MADV_DONTDUMP`).
+    pub fn is_dontdump_protected(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.dontdump
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
 }
 
 impl Clone for KeyBytes {
@@ -288,6 +301,8 @@ pub enum KeySource {
         p_cost: u32,
     },
 }
+
+impl ZeroizeOnDrop for KeySource {}
 
 impl fmt::Debug for KeySource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -511,6 +526,8 @@ impl Drop for PageCipher {
     }
 }
 
+impl ZeroizeOnDrop for PageCipher {}
+
 impl fmt::Debug for PageCipher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PageCipher")
@@ -590,15 +607,17 @@ impl PageCipher {
         fill_random(&mut wrap_nonce)?;
         let wrap_aad = build_wrap_aad(&preamble);
         let wrap_cipher = XChaCha20Poly1305::new(wrap_key.as_bytes().into());
-        let wrapped = wrap_cipher
-            .encrypt(
-                XNonce::from_slice(&wrap_nonce),
-                Payload {
-                    msg: dek.as_bytes().as_slice(),
-                    aad: &wrap_aad,
-                },
-            )
-            .map_err(|_| io::Error::other("augmem crypto: DEK wrap failed"))?;
+        let wrapped = Zeroizing::new(
+            wrap_cipher
+                .encrypt(
+                    XNonce::from_slice(&wrap_nonce),
+                    Payload {
+                        msg: dek.as_bytes().as_slice(),
+                        aad: &wrap_aad,
+                    },
+                )
+                .map_err(|_| io::Error::other("augmem crypto: DEK wrap failed"))?,
+        );
         let mut wrapped_dek = [0u8; 48];
         if wrapped.len() != 48 {
             return Err(io::Error::other(
@@ -1289,5 +1308,33 @@ mod tests {
             drop(cipher);
         }
         raw.zeroize();
+    }
+
+    #[test]
+    fn key_types_satisfy_zeroize_on_drop_and_mlock_drop_safety() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<KeyBytes>();
+        assert_zeroize_on_drop::<KeySource>();
+        assert_zeroize_on_drop::<PageCipher>();
+
+        // Verify raw key and passphrase KeySource drop cleanly without leaking into Debug.
+        let ks_raw = KeySource::raw_key([0x5Au8; 32]);
+        let ks_pass = KeySource::passphrase_with_params(b"s3cr3t-pass", 1024, 1, 1).unwrap();
+        assert!(format!("{ks_raw:?}").contains("REDACTED"));
+        assert!(!format!("{ks_pass:?}").contains("s3cr3t-pass"));
+
+        let c_raw = PageCipher::create_new(&ks_raw).unwrap();
+        let c_pass = PageCipher::create_new(&ks_pass).unwrap();
+        // Calling key_memory_locked() and is_dontdump_protected() never panics across platforms.
+        let _ = c_raw.key_memory_locked();
+        let _ = c_pass.key_memory_locked();
+        let kb = KeyBytes::from_array([0x3Cu8; 32]);
+        let _ = kb.is_mlocked();
+        let _ = kb.is_dontdump_protected();
+        drop(kb);
+        drop(c_raw);
+        drop(c_pass);
+        drop(ks_raw);
+        drop(ks_pass);
     }
 }

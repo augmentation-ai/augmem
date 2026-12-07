@@ -866,4 +866,59 @@ mod aead_v2_tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn decrypt_store_atomic_roundtrip_and_symlink_tmp_refusal() {
+        let (root, p) = tmp("decrypt-atomic");
+        let k1 = test_key(0x61);
+        let k2 = test_key(0x62);
+        {
+            let mut db = AugmemDb::open_with_key(&p, Some(&k1)).unwrap();
+            db.put("nodes", b"d1", b"DECRYPT_ME_ALPHA").unwrap();
+            db.put("meta", b"d2", &vec![b'Q'; 6_000]).unwrap();
+            db.commit().unwrap();
+        }
+
+        // Symlink at sibling temp path MUST be refused fail-closed without modifying store.
+        #[cfg(unix)]
+        {
+            let decoy = root.join("decoy.txt");
+            std::fs::write(&decoy, b"DO_NOT_OVERWRITE").unwrap();
+            let sym_rekey = root.join(format!("store.mdbx.rekey-{}.tmp", std::process::id()));
+            std::os::unix::fs::symlink(&decoy, &sym_rekey).unwrap();
+            let before = std::fs::read(&p).unwrap();
+            let err = AugmemDb::rekey_store(&p, &k1, &k2).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(std::fs::read(&decoy).unwrap(), b"DO_NOT_OVERWRITE");
+            assert_eq!(std::fs::read(&p).unwrap(), before);
+            let _ = std::fs::remove_file(&sym_rekey);
+        }
+
+        // Wrong key refused on decrypt_store.
+        let err = AugmemDb::decrypt_store(&p, &k2).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // Valid decrypt_store atomically produces v1 plaintext with 0600 perms and exact data.
+        let rep = AugmemDb::decrypt_store(&p, &k1).unwrap();
+        assert_eq!(rep.live_records, 2);
+        assert_eq!(rep.old_kdf, "raw-key-256");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(AugmemDb::open_readonly_with_key(&p, Some(&k1)).is_err());
+        let ro = AugmemDb::open_readonly_with_key(&p, None).unwrap();
+        assert_eq!(ro.get("nodes", b"d1").as_deref(), Some(&b"DECRYPT_ME_ALPHA"[..]));
+        assert_eq!(ro.get("meta", b"d2").as_deref(), Some(vec![b'Q'; 6_000].as_slice()));
+
+        // Refuses decrypt_store on already-plaintext store.
+        let err2 = AugmemDb::decrypt_store(&p, &k1).unwrap_err();
+        assert_eq!(err2.kind(), std::io::ErrorKind::InvalidData);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

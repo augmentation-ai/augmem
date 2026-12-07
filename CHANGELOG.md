@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 (Unreleased)
+
+### Encryption at Rest, Atomic Rekey & Key Memory Hygiene
+
+- **Per-page AEAD encryption at rest (`augmem.dbf v2`):** Opt-in native `XChaCha20-Poly1305` encryption with 192-bit OS-CSPRNG nonces, Argon2id (`v0x13`, OWASP defaults `m=65536 KiB`, `t=3`, `p=1`) passphrase KDF or 256-bit raw key files, per-page AAD binding `(store_uuid, page_id, generation, ptype)`, and 100% backwards compatibility with unencrypted `v0`/`v1` stores.
+- **Atomic `augmem rekey` across all transitions:** Supports offline plaintext `v1 -> v2` (`--from-plaintext`), encrypted `v2 -> v2` rotation (key file, Argon2id passphrase, or OS Keychain, rotating KEK/KDF, `store_uuid`, DEK, and all per-page nonces), and encrypted `v2 -> v1` (`--to-plaintext`). Enforces exclusive file locking, non-symlink `O_NOFOLLOW` `0600` sibling temp files, full pre-rename byte-for-byte record verification, `fsync`, atomic rename, and parent directory `fsync`.
+- **Key zeroization & best-effort memory locking:** `KeyBytes`, `KeySource`, and `PageCipher` implement `ZeroizeOnDrop` with volatile zeroing across all key structs and intermediate buffers, plus page-isolated best-effort `mlock`/`munlock` (and Linux `MADV_DONTDUMP`) on Unix without requiring elevated privileges or breaking cross-platform Linux/macOS/Windows builds.
+- **OS Keychain & Android Keystore custody:** Opt-in `--keychain` / `--old-keychain` / `--new-keychain` local custody (Linux Secret Service / `keyctl`, macOS Keychain via stdin-only `/usr/bin/security -i`, Windows current-user DPAPI, Android Keystore zeroizing bridge) with two-phase `:pending` crash recovery.
+- **Concurrent multi-client stdio MCP:** Multiple local IDE/agent MCP clients can share the same store path cleanly via per-call lock acquisition with bounded jittered backoff (`AUGMEM_MCP_LOCK_WAIT_MS`, default `5000ms`), warm in-process embedding encoders, and lock-free `initialize`/`tools/list`/`ping`.
+
 ## 0.1.0
 
 First public release of augmem, a local-first memory engine for AI agents.
