@@ -54,13 +54,13 @@ def _find_binary() -> str:
     env = os.environ.get("AUGMEM_BIN")
     if env:
         return env
-    for name in ("augmem", "augmem-engine", "substrate"):
+    for name in ("augmem", "augmem-engine"):
         found = shutil.which(name)
         if found:
             return found
     here = Path(__file__).resolve()
     for parent in here.parents:
-        for name in ("augmem", "substrate"):
+        for name in ("augmem",):
             cand = parent / "target" / "release" / name
             if cand.exists():
                 return str(cand)
@@ -74,11 +74,12 @@ def default_engine_env(models_dir: Optional[str] = None) -> Dict[str, str]:
     root = Path(models_dir or os.environ.get("AUGMEM_MODELS", "models")).resolve()
     nomic = root / "nomic-embed-text-v1.5"
     return {
-        "SUBSTRATE_ENCODER": "nomic",
-        "SUBSTRATE_TEXT_RECIPE": "nomic",
-        "SUBSTRATE_NOMIC_TRANSPORT": "inprocess",
-        "SUBSTRATE_NATIVE_WEIGHTS": str(nomic / "model.safetensors"),
-        "SUBSTRATE_NATIVE_TOKENIZER": str(nomic / "tokenizer.json"),
+        "AUGMEM_MODELS": str(root),
+        "AUGMEM_ENCODER": "nomic",
+        "AUGMEM_TEXT_RECIPE": "nomic",
+        "AUGMEM_NOMIC_TRANSPORT": "inprocess",
+        "AUGMEM_MODEL_PATH": str(nomic / "model.safetensors"),
+        "AUGMEM_TOKENIZER_PATH": str(nomic / "tokenizer.json"),
     }
 
 
@@ -101,8 +102,8 @@ def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, s
         pin = _run(binary, ["nomic-profile", "--out", str(profile)], env).strip().splitlines()[-1]
         pin_file.write_text(pin)
     return {
-        "SUBSTRATE_NOMIC_COMPATIBILITY": str(profile),
-        "SUBSTRATE_NOMIC_COMPATIBILITY_BLAKE3": pin_file.read_text().strip(),
+        "AUGMEM_NOMIC_COMPATIBILITY": str(profile),
+        "AUGMEM_NOMIC_COMPATIBILITY_BLAKE3": pin_file.read_text().strip(),
     }
 
 

@@ -371,12 +371,20 @@ impl EncoderEra {
     }
 
     /// A1: the recipe an encoder run minted its era with. Env-selected
-    /// (`SUBSTRATE_TEXT_RECIPE=prefixed|tags`), config-not-rebuild, and because
-    /// `text_recipe` is inside `canonical_identity()` the selected run mints
-    /// a NEW era id automatically — no store can silently mix the two, the
-    /// Index MixedEra refusal and the grade-time era check both still hold.
+    /// (`AUGMEM_TEXT_RECIPE=prefixed|tags|nomic`, legacy `SUBSTRATE_TEXT_RECIPE`),
+    /// config-not-rebuild, and because `text_recipe` is inside `canonical_identity()`
+    /// the selected run mints a NEW era id automatically — no store can silently mix
+    /// the two, the Index MixedEra refusal and the grade-time era check both still hold.
+    /// When unset and `EncoderChoice::from_env()` resolves to `Nomic` (explicit or
+    /// auto-discovered), returns `NOMIC_TEXT_RECIPE` automatically.
     pub fn recipe_from_env() -> &'static str {
-        Self::recipe_from_str(&std::env::var("SUBSTRATE_TEXT_RECIPE").unwrap_or_default())
+        if let Some(val) = env_any(&["AUGMEM_TEXT_RECIPE", "SUBSTRATE_TEXT_RECIPE"]) {
+            Self::recipe_from_str(&val)
+        } else if EncoderChoice::from_env() == EncoderChoice::Nomic {
+            NOMIC_TEXT_RECIPE
+        } else {
+            Self::TEXT_RECIPE
+        }
     }
 
     /// Dispatchers: the ONLY sanctioned ways to shape doc/query text for
@@ -390,7 +398,7 @@ impl EncoderEra {
     /// tags-empty doc shape (`build_text`, two empty field lines) is the
     /// correct query shape under that recipe.
     pub fn doc_text(title: &str, namespace: &str, content: &str) -> String {
-        match Self::recipe_from_str(&std::env::var("SUBSTRATE_TEXT_RECIPE").unwrap_or_default()) {
+        match Self::recipe_from_env() {
             Self::PREFIXED_TEXT_RECIPE => {
                 EncoderEra::build_doc_text_prefixed(title, namespace, content)
             }
@@ -404,7 +412,7 @@ impl EncoderEra {
     }
 
     pub fn query_text(query: &str) -> String {
-        match Self::recipe_from_str(&std::env::var("SUBSTRATE_TEXT_RECIPE").unwrap_or_default()) {
+        match Self::recipe_from_env() {
             Self::PREFIXED_TEXT_RECIPE => EncoderEra::build_query_text_prefixed(query),
             // N4: the SENTINEL. The transport recognises exactly this prefix
             // and routes the line as role=query; the child re-applies
@@ -1325,35 +1333,144 @@ pub enum EncoderChoice {
     None,
 }
 
+/// Return the first non-empty environment variable from `names`.
+/// Allows `AUGMEM_*` primary names while keeping legacy names silently compatible.
+pub fn env_any(names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Ok(v) = std::env::var(name) {
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredNomic {
+    pub dir: PathBuf,
+    pub weights: PathBuf,
+    pub tokenizer: PathBuf,
+}
+
+fn discover_nomic_in_roots(roots: &[PathBuf]) -> Option<DiscoveredNomic> {
+    for root in roots {
+        let dir = root.join("nomic-embed-text-v1.5");
+        let weights = dir.join("model.safetensors");
+        let tokenizer = dir.join("tokenizer.json");
+        if weights.is_file() && tokenizer.is_file() {
+            return Some(DiscoveredNomic {
+                dir,
+                weights,
+                tokenizer,
+            });
+        }
+    }
+    None
+}
+
+/// Auto-discover local `nomic-embed-text-v1.5` weights under:
+/// `[$AUGMEM_MODELS, <exe_dir>/models, ./models, ~/.augmem/models]`.
+pub fn discover_nomic_models() -> Option<DiscoveredNomic> {
+    let mut roots: Vec<PathBuf> = Vec::with_capacity(4);
+    if let Some(dir) = env_any(&["AUGMEM_MODELS"]) {
+        roots.push(PathBuf::from(dir));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            roots.push(parent.join("models"));
+        }
+    }
+    roots.push(PathBuf::from("models"));
+    if let Some(home) = env_any(&["HOME", "USERPROFILE"]) {
+        roots.push(PathBuf::from(home).join(".augmem").join("models"));
+    }
+    discover_nomic_in_roots(&roots)
+}
+
+pub fn resolve_nomic_weights() -> String {
+    if let Some(p) = env_any(&[
+        "AUGMEM_MODEL_PATH",
+        "AUGMEM_NATIVE_WEIGHTS",
+        "SUBSTRATE_NATIVE_WEIGHTS",
+    ]) {
+        return p;
+    }
+    if let Some(found) = discover_nomic_models() {
+        return found.weights.to_string_lossy().into_owned();
+    }
+    NOMIC_WEIGHTS.into()
+}
+
+pub fn resolve_nomic_tokenizer() -> String {
+    if let Some(p) = env_any(&[
+        "AUGMEM_TOKENIZER_PATH",
+        "AUGMEM_NATIVE_TOKENIZER",
+        "SUBSTRATE_NATIVE_TOKENIZER",
+    ]) {
+        return p;
+    }
+    if let Some(found) = discover_nomic_models() {
+        return found.tokenizer.to_string_lossy().into_owned();
+    }
+    NOMIC_TOKENIZER.into()
+}
+
+pub fn resolve_nomic_transport() -> String {
+    if let Some(t) = env_any(&["AUGMEM_NOMIC_TRANSPORT", "SUBSTRATE_NOMIC_TRANSPORT"]) {
+        return t;
+    }
+    if cfg!(feature = "native-nomic")
+        && (discover_nomic_models().is_some()
+            || env_any(&[
+                "AUGMEM_MODEL_PATH",
+                "AUGMEM_NATIVE_WEIGHTS",
+                "AUGMEM_ENCODER",
+            ])
+            .is_some())
+    {
+        return "inprocess".into();
+    }
+    "child".into()
+}
+
 impl EncoderChoice {
     pub fn from_env() -> Self {
-        match std::env::var("SUBSTRATE_ENCODER")
-            .unwrap_or_default()
-            .as_str()
-        {
-            "" | "granite" | "default" => EncoderChoice::Granite,
-            "minilm" => EncoderChoice::MiniLm,
-            "native" => EncoderChoice::Native,
-            "nomic" => EncoderChoice::Nomic,
-            "none" | "off" => EncoderChoice::None,
-            other => {
-                eprintln!("SUBSTRATE_ENCODER={other:?} is not a known choice; using granite");
-                EncoderChoice::Granite
+        match env_any(&["AUGMEM_ENCODER", "SUBSTRATE_ENCODER"]) {
+            None => {
+                if cfg!(feature = "native-nomic") && discover_nomic_models().is_some() {
+                    EncoderChoice::Nomic
+                } else {
+                    EncoderChoice::Granite
+                }
             }
+            Some(val) => match val.as_str() {
+                "granite" | "default" => EncoderChoice::Granite,
+                "minilm" => EncoderChoice::MiniLm,
+                "native" => EncoderChoice::Native,
+                "nomic" => EncoderChoice::Nomic,
+                "none" | "off" => EncoderChoice::None,
+                other => {
+                    eprintln!("AUGMEM_ENCODER={other:?} is not a known choice; using granite");
+                    EncoderChoice::Granite
+                }
+            },
         }
     }
 
     pub fn spec(&self) -> Option<ModelSpec> {
-        let threads: u16 = std::env::var("SUBSTRATE_ENCODER_THREADS")
-            .ok()
+        let threads: u16 = env_any(&["AUGMEM_ENCODER_THREADS", "SUBSTRATE_ENCODER_THREADS"])
             .and_then(|s| s.parse().ok())
             .unwrap_or(6);
         let python = PathBuf::from(
-            std::env::var("SUBSTRATE_ENCODER_PYTHON").unwrap_or_else(|_| DEFAULT_PYTHON.into()),
+            env_any(&["AUGMEM_ENCODER_PYTHON", "SUBSTRATE_ENCODER_PYTHON"])
+                .unwrap_or_else(|| DEFAULT_PYTHON.into()),
         );
         let sidecar = PathBuf::from(
-            std::env::var("SUBSTRATE_ENCODER_SIDECAR").unwrap_or_else(|_| DEFAULT_SIDECAR.into()),
+            env_any(&["AUGMEM_ENCODER_SIDECAR", "SUBSTRATE_ENCODER_SIDECAR"])
+                .unwrap_or_else(|| DEFAULT_SIDECAR.into()),
         );
+        let dim_override: Option<u16> = env_any(&["AUGMEM_DIM"]).and_then(|s| s.parse().ok());
         match self {
             // THE CAP IS SET FROM A MEASUREMENT OF THIS CORPUS, NOT FROM THE
             // MODEL'S ADVERTISED CONTEXT, and the first attempt to do otherwise
@@ -1386,7 +1503,7 @@ impl EncoderChoice {
                 dir: PathBuf::from(MODELS_ROOT).join("gran97"),
                 onnx_rel: "onnx/model.onnx".into(),
                 pooling: Pooling::Cls,
-                dim: 384,
+                dim: dim_override.unwrap_or(384),
                 native_ctx: 32768,
                 cap_tokens: 2048,
                 python,
@@ -1398,7 +1515,7 @@ impl EncoderChoice {
                 dir: PathBuf::from("models/all-MiniLM-L6-v2-onnx"),
                 onnx_rel: "model.onnx".into(),
                 pooling: Pooling::Mean,
-                dim: 384,
+                dim: dim_override.unwrap_or(384),
                 native_ctx: 512,
                 // 256 is the peak of the measured cap sweep -- D_eff 2.947 at
                 // 128, 4.308 at 256, 3.493 at 512. Longer is NOT better here.
@@ -1412,10 +1529,9 @@ impl EncoderChoice {
                 // An absolute onnx_rel overrides dir in Path::join. Bind the
                 // era to the very same asset passed to the runtime.
                 dir: PathBuf::new(),
-                onnx_rel: std::env::var("SUBSTRATE_NATIVE_WEIGHTS")
-                    .unwrap_or_else(|_| NOMIC_WEIGHTS.into()),
+                onnx_rel: resolve_nomic_weights(),
                 pooling: Pooling::Mean,
-                dim: 768,
+                dim: dim_override.unwrap_or(768),
                 native_ctx: 8192,
                 // 512 = the MEASURED setting of the sealed instrument (the
                 // staged record's explicit instruction: do NOT label 8192).
@@ -1430,7 +1546,10 @@ impl EncoderChoice {
 }
 
 pub fn mu_path() -> PathBuf {
-    PathBuf::from(std::env::var("SUBSTRATE_ENCODER_MU").unwrap_or_else(|_| DEFAULT_MU.into()))
+    PathBuf::from(
+        env_any(&["AUGMEM_ENCODER_MU", "SUBSTRATE_ENCODER_MU"])
+            .unwrap_or_else(|| DEFAULT_MU.into()),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1481,16 +1600,24 @@ impl NativeMiniLm {
         // that is the whole graft. Only `producer` (provenance) says "native".
         let era = minilm_era(spec, centring.as_ref(), producer, now_utc)?;
         let era_id = era.id();
-        let bin = std::env::var("SUBSTRATE_NATIVE_ENCODER")
-            .unwrap_or_else(|_| DEFAULT_NATIVE_ENCODER.into());
+        let bin = env_any(&["AUGMEM_NATIVE_ENCODER", "SUBSTRATE_NATIVE_ENCODER"])
+            .unwrap_or_else(|| DEFAULT_NATIVE_ENCODER.into());
         let mut cmd = Command::new(&bin);
         cmd.arg("encode")
             .env("CAP", spec.cap_tokens.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        if let Ok(w) = std::env::var("SUBSTRATE_NATIVE_WEIGHTS") {
+        if let Some(w) = env_any(&[
+            "AUGMEM_MODEL_PATH",
+            "AUGMEM_NATIVE_WEIGHTS",
+            "SUBSTRATE_NATIVE_WEIGHTS",
+        ]) {
             cmd.arg(w);
-            if let Ok(t) = std::env::var("SUBSTRATE_NATIVE_TOKENIZER") {
+            if let Some(t) = env_any(&[
+                "AUGMEM_TOKENIZER_PATH",
+                "AUGMEM_NATIVE_TOKENIZER",
+                "SUBSTRATE_NATIVE_TOKENIZER",
+            ]) {
                 cmd.arg(t);
             }
         }
@@ -1669,7 +1796,7 @@ pub const NOMIC_TOKENIZER: &str = "models/nomic-embed-text-v1.5/tokenizer.json";
 pub fn nomic_model_blake3(base: &str) -> String {
     let mut h = blake3::Hasher::new();
     h.update(base.as_bytes());
-    if let Ok(ap) = std::env::var("NOMIC_ADAPTER") {
+    if let Some(ap) = env_any(&["AUGMEM_NOMIC_ADAPTER", "NOMIC_ADAPTER"]) {
         let ah = blake3_file_hex(std::path::Path::new(&ap))
             .unwrap_or_else(|_| "ADAPTER-UNREADABLE".into());
         h.update(ah.as_bytes());
@@ -1795,11 +1922,10 @@ impl NomicChild {
             now_utc,
         )?;
         let era_id = era.id();
-        let bin = std::env::var("SUBSTRATE_NATIVE_ENCODER")
-            .unwrap_or_else(|_| DEFAULT_NATIVE_ENCODER.into());
+        let bin = env_any(&["AUGMEM_NATIVE_ENCODER", "SUBSTRATE_NATIVE_ENCODER"])
+            .unwrap_or_else(|| DEFAULT_NATIVE_ENCODER.into());
         let weights = spec.onnx_path();
-        let tok =
-            std::env::var("SUBSTRATE_NATIVE_TOKENIZER").unwrap_or_else(|_| NOMIC_TOKENIZER.into());
+        let tok = resolve_nomic_tokenizer();
         let mut cmd = std::process::Command::new(&bin);
         cmd.arg("encode-nomic")
             .arg(&weights)
@@ -1813,15 +1939,19 @@ impl NomicChild {
         // write burst cannot take every core from /query. Same binary, same
         // weights, same adapter, same era (asserted by the caller).
         if INGEST_CHILD.with(|f| f.get()) {
-            let threads = std::env::var("SUBSTRATE_INGEST_ENCODER_THREADS")
-                .ok()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(4)
-                .max(1);
-            let nice: i32 = std::env::var("SUBSTRATE_INGEST_ENCODER_NICE")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(10);
+            let threads = env_any(&[
+                "AUGMEM_INGEST_ENCODER_THREADS",
+                "SUBSTRATE_INGEST_ENCODER_THREADS",
+            ])
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(4)
+            .max(1);
+            let nice: i32 = env_any(&[
+                "AUGMEM_INGEST_ENCODER_NICE",
+                "SUBSTRATE_INGEST_ENCODER_NICE",
+            ])
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10);
             cmd.env("RAYON_NUM_THREADS", threads.to_string());
             #[cfg(unix)]
             {
@@ -2193,15 +2323,17 @@ pub fn open_encoder(
                 &spec, c, producer, now_utc,
             )?)))
         }
-        EncoderChoice::Nomic => match std::env::var("SUBSTRATE_NOMIC_TRANSPORT")
-            .unwrap_or_else(|_| "child".into()).as_str() {
+        EncoderChoice::Nomic => match resolve_nomic_transport().as_str() {
             "child" => Ok(Some(Box::new(NomicChild::new(&spec, producer, now_utc)?))),
             #[cfg(feature = "native-nomic")]
             "inprocess" => Ok(Some(Box::new(nomic_inprocess::NomicInProcess::new(
-                &spec, producer, now_utc, INGEST_CHILD.with(|f| f.get()),
+                &spec,
+                producer,
+                now_utc,
+                INGEST_CHILD.with(|f| f.get()),
             )?))),
             other => Err(EncodeError::Protocol(format!(
-                "unsupported Nomic transport {other:?}; inprocess requires native-nomic and a pinned compatibility profile"
+                "unsupported Nomic transport {other:?}; inprocess requires native-nomic"
             ))),
         },
         EncoderChoice::None => Ok(None),
@@ -2739,10 +2871,15 @@ mod tests {
         );
     }
 
-    /// Env-mutating, so both scenarios live in ONE test (cargo test runs tests
-    /// on parallel threads; two tests flipping SUBSTRATE_ENCODER would race).
+    static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Env-mutating, so scenarios acquire ENV_TEST_LOCK (cargo test runs tests
+    /// on parallel threads; two tests flipping encoder env vars would race).
     #[test]
     fn native_choice_parses_and_routes_from_env() {
+        let _guard = ENV_TEST_LOCK.lock().unwrap();
+        std::env::remove_var("AUGMEM_ENCODER");
+        std::env::remove_var("AUGMEM_MODELS");
         std::env::set_var("SUBSTRATE_ENCODER", "native");
         assert_eq!(EncoderChoice::from_env(), EncoderChoice::Native);
         let g = EncoderEra::new(
@@ -2796,6 +2933,96 @@ mod tests {
             EncoderChoice::Native,
             "default transport for MiniLM eras is now NATIVE (2026-09-22)"
         );
+    }
+
+    #[test]
+    fn augmem_env_precedence_and_nomic_auto_discovery() {
+        let _guard = ENV_TEST_LOCK.lock().unwrap();
+        let vars = [
+            "AUGMEM_ENCODER",
+            "SUBSTRATE_ENCODER",
+            "AUGMEM_TEXT_RECIPE",
+            "SUBSTRATE_TEXT_RECIPE",
+            "AUGMEM_MODELS",
+            "AUGMEM_MODEL_PATH",
+            "AUGMEM_NATIVE_WEIGHTS",
+            "SUBSTRATE_NATIVE_WEIGHTS",
+            "AUGMEM_TOKENIZER_PATH",
+            "AUGMEM_NATIVE_TOKENIZER",
+            "SUBSTRATE_NATIVE_TOKENIZER",
+            "AUGMEM_DIM",
+            "AUGMEM_NOMIC_TRANSPORT",
+            "SUBSTRATE_NOMIC_TRANSPORT",
+        ];
+        for k in vars {
+            std::env::remove_var(k);
+        }
+
+        // 1. Primary AUGMEM_ENCODER overrides legacy SUBSTRATE_ENCODER
+        std::env::set_var("SUBSTRATE_ENCODER", "minilm");
+        assert_eq!(EncoderChoice::from_env(), EncoderChoice::MiniLm);
+        std::env::set_var("AUGMEM_ENCODER", "nomic");
+        assert_eq!(EncoderChoice::from_env(), EncoderChoice::Nomic);
+        assert_eq!(
+            EncoderEra::recipe_from_env(),
+            NOMIC_TEXT_RECIPE,
+            "selecting nomic implies NOMIC_TEXT_RECIPE automatically"
+        );
+
+        // 2. AUGMEM_DIM override works on spec()
+        std::env::set_var("AUGMEM_DIM", "512");
+        assert_eq!(EncoderChoice::Nomic.spec().unwrap().dim, 512);
+        std::env::remove_var("AUGMEM_DIM");
+        assert_eq!(EncoderChoice::Nomic.spec().unwrap().dim, 768);
+
+        // 3. discover_nomic_in_roots respects search order and skips incomplete dirs
+        let base = std::env::temp_dir().join(format!("augmem-disc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let r1 = base.join("r1");
+        let r2 = base.join("r2");
+        let r3 = base.join("r3");
+        std::fs::create_dir_all(r1.join("nomic-embed-text-v1.5")).unwrap();
+        std::fs::write(
+            r1.join("nomic-embed-text-v1.5/model.safetensors"),
+            b"only-weights",
+        )
+        .unwrap();
+        std::fs::create_dir_all(r2.join("nomic-embed-text-v1.5")).unwrap();
+        std::fs::write(r2.join("nomic-embed-text-v1.5/model.safetensors"), b"w2").unwrap();
+        std::fs::write(r2.join("nomic-embed-text-v1.5/tokenizer.json"), b"t2").unwrap();
+        std::fs::create_dir_all(r3.join("nomic-embed-text-v1.5")).unwrap();
+        std::fs::write(r3.join("nomic-embed-text-v1.5/model.safetensors"), b"w3").unwrap();
+        std::fs::write(r3.join("nomic-embed-text-v1.5/tokenizer.json"), b"t3").unwrap();
+
+        let found = discover_nomic_in_roots(&[r1.clone(), r2.clone(), r3.clone()]).unwrap();
+        assert_eq!(found.dir, r2.join("nomic-embed-text-v1.5"));
+
+        // 4. Zero-config auto-discovery via AUGMEM_MODELS with NO encoder env vars set
+        for k in vars {
+            std::env::remove_var(k);
+        }
+        std::env::set_var("AUGMEM_MODELS", &r2);
+        if cfg!(feature = "native-nomic") {
+            assert_eq!(EncoderChoice::from_env(), EncoderChoice::Nomic);
+            assert_eq!(EncoderEra::recipe_from_env(), NOMIC_TEXT_RECIPE);
+            assert_eq!(
+                resolve_nomic_weights(),
+                r2.join("nomic-embed-text-v1.5/model.safetensors")
+                    .to_string_lossy()
+            );
+            assert_eq!(
+                resolve_nomic_tokenizer(),
+                r2.join("nomic-embed-text-v1.5/tokenizer.json")
+                    .to_string_lossy()
+            );
+            assert_eq!(resolve_nomic_transport(), "inprocess");
+        }
+
+        // Cleanup env and temp dir
+        for k in vars {
+            std::env::remove_var(k);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     // ---- ENC1: NomicChild identity + quarantine + finite contract ----

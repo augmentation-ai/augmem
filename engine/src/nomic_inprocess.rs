@@ -271,36 +271,58 @@ impl NomicInProcess {
         ingest: bool,
     ) -> std::result::Result<Self, EncodeError> {
         if EncoderEra::recipe_from_env() != NOMIC_TEXT_RECIPE {
-            return Err(bad("inprocess Nomic requires SUBSTRATE_TEXT_RECIPE=nomic"));
+            return Err(bad("inprocess Nomic requires AUGMEM_TEXT_RECIPE=nomic"));
         }
-        let profile_path = std::env::var("SUBSTRATE_NOMIC_COMPATIBILITY")
-            .map_err(|_| bad("missing explicit SUBSTRATE_NOMIC_COMPATIBILITY"))?;
-        let pin = std::env::var("SUBSTRATE_NOMIC_COMPATIBILITY_BLAKE3")
-            .map_err(|_| bad("missing external compatibility profile pin"))?;
-        let bytes = std::fs::read(&profile_path).map_err(bad)?;
-        if blake3::hash(&bytes).to_hex().as_str() != pin {
-            return Err(bad("compatibility profile bytes do not match external pin"));
-        }
-        let profile: CompatibilityProfile = serde_json::from_slice(&bytes).map_err(bad)?;
+        let compat_path = super::env_any(&[
+            "AUGMEM_NOMIC_COMPATIBILITY",
+            "SUBSTRATE_NOMIC_COMPATIBILITY",
+        ]);
+        let compat_pin = super::env_any(&[
+            "AUGMEM_NOMIC_COMPATIBILITY_BLAKE3",
+            "SUBSTRATE_NOMIC_COMPATIBILITY_BLAKE3",
+        ]);
+        let explicit_profile = match (compat_path, compat_pin) {
+            (Some(profile_path), Some(pin)) => {
+                let bytes = std::fs::read(&profile_path).map_err(bad)?;
+                if blake3::hash(&bytes).to_hex().as_str() != pin {
+                    return Err(bad("compatibility profile bytes do not match external pin"));
+                }
+                let profile: CompatibilityProfile = serde_json::from_slice(&bytes).map_err(bad)?;
+                Some(profile)
+            }
+            (Some(_), None) => return Err(bad("missing external compatibility profile pin")),
+            (None, Some(_)) => {
+                return Err(bad(
+                    "missing explicit AUGMEM_NOMIC_COMPATIBILITY for compatibility pin",
+                ))
+            }
+            (None, None) => None,
+        };
         let weights = spec.onnx_path();
-        let tokenizer = PathBuf::from(
-            std::env::var("SUBSTRATE_NATIVE_TOKENIZER").unwrap_or_else(|_| NOMIC_TOKENIZER.into()),
-        );
-        let adapter = std::env::var_os("NOMIC_ADAPTER").map(PathBuf::from);
+        let tokenizer = PathBuf::from(super::resolve_nomic_tokenizer());
+        let adapter = super::env_any(&["AUGMEM_NOMIC_ADAPTER", "NOMIC_ADAPTER"]).map(PathBuf::from);
         let files = AssetFiles::open(&weights, &tokenizer, adapter.as_deref())?;
         let assets = files.identity()?;
         let era = legacy_era(spec, &assets, producer, now)?;
-        profile.validate(&assets, spec, &era)?;
-        let key = if ingest {
-            "SUBSTRATE_INGEST_ENCODER_THREADS"
+        if let Some(profile) = explicit_profile {
+            profile.validate(&assets, spec, &era)?;
+        }
+        let (key_primary, key_legacy) = if ingest {
+            (
+                "AUGMEM_INGEST_ENCODER_THREADS",
+                "SUBSTRATE_INGEST_ENCODER_THREADS",
+            )
         } else {
-            "SUBSTRATE_QUERY_ENCODER_THREADS"
+            (
+                "AUGMEM_QUERY_ENCODER_THREADS",
+                "SUBSTRATE_QUERY_ENCODER_THREADS",
+            )
         };
-        let threads = match std::env::var(key) {
-            Ok(v) => v
+        let threads = match super::env_any(&[key_primary, key_legacy]) {
+            Some(v) => v
                 .parse::<usize>()
-                .map_err(|_| bad(format!("invalid {key}")))?,
-            Err(_) => {
+                .map_err(|_| bad(format!("invalid {key_primary}")))?,
+            None => {
                 if ingest {
                     2
                 } else {
@@ -309,7 +331,7 @@ impl NomicInProcess {
             }
         };
         if !(1..=32).contains(&threads) {
-            return Err(bad(format!("{key} must be in 1..=32")));
+            return Err(bad(format!("{key_primary} must be in 1..=32")));
         }
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -466,10 +488,8 @@ pub fn write_profile(out: &Path) -> std::result::Result<String, EncodeError> {
         .spec()
         .ok_or_else(|| bad("no Nomic model spec"))?;
     let weights = spec.onnx_path();
-    let tokenizer = PathBuf::from(
-        std::env::var("SUBSTRATE_NATIVE_TOKENIZER").unwrap_or_else(|_| NOMIC_TOKENIZER.into()),
-    );
-    let adapter = std::env::var_os("NOMIC_ADAPTER").map(PathBuf::from);
+    let tokenizer = PathBuf::from(super::resolve_nomic_tokenizer());
+    let adapter = super::env_any(&["AUGMEM_NOMIC_ADAPTER", "NOMIC_ADAPTER"]).map(PathBuf::from);
     let files = AssetFiles::open(&weights, &tokenizer, adapter.as_deref())?;
     let assets = files.identity()?;
     let era = legacy_era(&spec, &assets, "augmem-profile", "epoch:0")?;

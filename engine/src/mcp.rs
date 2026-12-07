@@ -169,12 +169,12 @@ fn bind_trusted_principal() {
     if !crate::acl::enabled() {
         return;
     }
-    let ctx = match std::env::var("SUBSTRATE_MCP_PRINCIPAL") {
-        Ok(value) => match crate::acl::Requester::parse_header(&value) {
+    let ctx = match crate::encode::env_any(&["AUGMEM_MCP_PRINCIPAL", "SUBSTRATE_MCP_PRINCIPAL"]) {
+        Some(value) => match crate::acl::Requester::parse_header(&value) {
             Ok(requester) => crate::acl::Ctx::Header(requester),
             Err(_) => crate::acl::Ctx::Bad("invalid trusted MCP principal configuration"),
         },
-        Err(_) => crate::acl::Ctx::Bad(
+        None => crate::acl::Ctx::Bad(
             "trusted MCP principal configuration is required when ACL is enabled",
         ),
     };
@@ -442,12 +442,13 @@ fn memory_save(store: &Arc<Mutex<Store>>, p: &Value) -> Result<u64, RpcError> {
     let memory_record = crate::memory_record::parse(p.get("memory_record"), mem_type, &content)
         .map_err(|error| rpc_error(INVALID_PARAMS, error))?;
     if let Some(record) = &memory_record {
-        let binding = std::env::var("SUBSTRATE_MCP_AGENT_ID").map_err(|_| {
-            rpc_error(
-                -32003,
-                "trusted MCP agent binding is required for structured writes",
-            )
-        })?;
+        let binding = crate::encode::env_any(&["AUGMEM_MCP_AGENT_ID", "SUBSTRATE_MCP_AGENT_ID"])
+            .ok_or_else(|| {
+                rpc_error(
+                    -32003,
+                    "trusted MCP agent binding is required for structured writes",
+                )
+            })?;
         if !crate::memory_record::valid_agent_id(&binding) || record.source_agent != binding {
             return Err(rpc_error(
                 -32003,
@@ -484,11 +485,83 @@ fn memory_save(store: &Arc<Mutex<Store>>, p: &Value) -> Result<u64, RpcError> {
             ),
         )
     })?;
-    st.put_document(&n, ChunkGeometry::default(), now)
+    let receipt = st
+        .put_document(&n, ChunkGeometry::default(), now)
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("write failed: {e}")))?;
+    // Zero-config hybrid MCP: when Nomic weights are configured or auto-discovered,
+    // embed the newly saved node(s) so `memory_context` immediately serves dense+BM25.
+    // Fails open to lexical-only if model weights are absent.
+    try_encode_mcp_saved(&mut st, &receipt);
     st.commit()
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("commit failed: {e}")))?;
     Ok(id)
+}
+
+static MCP_ENCODER: std::sync::OnceLock<Mutex<Option<Box<dyn crate::encode::Encoder>>>> =
+    std::sync::OnceLock::new();
+
+fn try_encode_mcp_saved(st: &mut Store, receipt: &crate::store::WriteReceipt) {
+    let choice = crate::encode::EncoderChoice::from_env();
+    if choice != crate::encode::EncoderChoice::Nomic {
+        return;
+    }
+    let Some(spec) = choice.spec() else {
+        return;
+    };
+    if !spec.onnx_path().is_file() {
+        return;
+    }
+    let target_ids: Vec<u64> = if receipt.chunk_ids.is_empty() {
+        vec![receipt.parent_id]
+    } else {
+        receipt.chunk_ids.clone()
+    };
+    let mut nodes: Vec<Node> = Vec::with_capacity(target_ids.len());
+    for tid in &target_ids {
+        if let Ok(Some(node)) = st.get_node(*tid) {
+            nodes.push(node);
+        }
+    }
+    if nodes.is_empty() {
+        return;
+    }
+    let cell = MCP_ENCODER.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = cell.lock() else {
+        return;
+    };
+    if guard.is_none() {
+        let producer = format!("augmem/{} mcp-save", env!("CARGO_PKG_VERSION"));
+        match crate::encode::open_encoder(choice, &producer, &crate::encode::now_utc()) {
+            Ok(Some(enc)) => *guard = Some(enc),
+            _ => return,
+        }
+    }
+    let Some(enc) = guard.as_mut() else {
+        return;
+    };
+    let texts: Vec<String> = nodes
+        .iter()
+        .map(|node| {
+            crate::encode::EncoderEra::doc_text(&node.title, &node.namespace, &node.content)
+        })
+        .collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let Ok(reps) = enc.encode(&refs) else {
+        *guard = None;
+        return;
+    };
+    if reps.len() != nodes.len() {
+        return;
+    }
+    let era = enc.era().clone();
+    let era_key = crate::encode::era_table_key(era.id());
+    if st.get_raw("meta", &era_key).ok().flatten().is_none() {
+        let _ = st.put_raw("meta", &era_key, era.canonical().as_bytes());
+    }
+    for (mut node, rep) in nodes.into_iter().zip(reps) {
+        node.representation = Some(rep);
+        let _ = st.put_node(&node);
+    }
 }
 
 /// `memory_query {query, limit?} -> {results: [...]}` over the REAL ranker
