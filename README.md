@@ -176,6 +176,33 @@ augmem --mcp --store ~/.augmem/memory.store
 
 **Zero-config dense retrieval:** After running `scripts/fetch-models.sh` (or `scripts/fetch-models.ps1` on Windows), `augmem --mcp --store ~/.augmem/memory.store` automatically finds `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <exe_dir>/models, ./models, ~/.augmem/models]` and runs full hybrid dense + BM25 search with zero environment variables. Optional overrides use `AUGMEM_*` (`AUGMEM_MODELS`, `AUGMEM_ENCODER`, `AUGMEM_MODEL_PATH`, `AUGMEM_TOKENIZER_PATH`, `AUGMEM_DIM`).
 
+## At-Rest Encryption & Atomic Key Rotation (`v0.2.0`)
+
+`augmem` supports opt-in per-page authenticated encryption at rest (`augmem.dbf v2`, `XChaCha20-Poly1305` + `Argon2id` or 256-bit key files / OS Keychain) while staying 100% compatible with existing unencrypted `v1` stores. All key material implements `ZeroizeOnDrop` with dedicated page-aligned best-effort `mlock`/`munlock` (and Linux `MADV_DONTDUMP`) and never leaves the local engine process.
+
+```bash
+# Generate an owner-only (0600) 256-bit key file (never prints key bytes)
+augmem keygen --out ~/.augmem/store.key
+
+# Atomically encrypt an existing v1 store offline (stop the engine first)
+augmem rekey --store ~/.augmem/memory.store --from-plaintext --new-key-file ~/.augmem/store.key
+# (Equivalent: augmem encrypt-store --store ~/.augmem/memory.store --key-file ~/.augmem/store.key)
+
+# Atomically rotate to a new key, passphrase, or OS Keychain slot (rotates KEK/DEK/store_uuid/nonces)
+augmem rekey --store ~/.augmem/memory.store \
+  --old-key-file ~/.augmem/store.key \
+  --generate-new-key ~/.augmem/store.key.next
+
+# Or rotate to an Argon2id passphrase, or back to plaintext v1 when needed
+augmem rekey --store ~/.augmem/memory.store --old-key-file ~/.augmem/store.key.next --new-passphrase-file ~/.augmem/pass.txt
+augmem rekey --store ~/.augmem/memory.store --old-passphrase-file ~/.augmem/pass.txt --to-plaintext
+
+# Run MCP or HTTP against an encrypted store (or pass --keychain instead of --key-file)
+augmem --mcp --store ~/.augmem/memory.store --key-file ~/.augmem/store.key.next
+```
+
+Full cryptographic specification, threat model, and OS Keychain design: [SECURITY.md](SECURITY.md) and [`docs/ADR-0002-os-keychain-and-android-keystore.md`](docs/ADR-0002-os-keychain-and-android-keystore.md).
+
 ## Reproducing the Benchmark
 
 Three clean-checkout verification paths are documented in full in [`bench/README.md`](bench/README.md):

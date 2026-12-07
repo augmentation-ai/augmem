@@ -64,6 +64,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use zeroize::Zeroizing;
+
 use crate::crypto::{KeySource, PageCipher, MAGIC_AEAD, USABLE_ENC};
 
 pub const PAGE_LEN: usize = 4096;
@@ -2834,6 +2836,90 @@ pub struct RekeyReport {
     pub key_memory_locked: bool,
 }
 
+/// Report from `decrypt_store()`: atomic offline migration from an encrypted
+/// `augmem.dbf v2` store back to an unencrypted `augmem.dbf v1` store while
+/// preserving owner-only `0600` permissions.
+#[derive(Debug, Clone)]
+pub struct DecryptReport {
+    pub live_records: usize,
+    pub old_bytes: u64,
+    pub new_bytes: u64,
+    pub old_store_uuid_hex: String,
+    pub old_kdf: &'static str,
+    pub key_memory_locked: bool,
+}
+
+/// Open or create an exclusively locked, owner-only (`0o600`), non-symlink
+/// sibling temporary file for atomic offline store rewrites (`encrypt_store`,
+/// `rekey_store`, `decrypt_store`). Refuses symlinks (`O_NOFOLLOW`), tightens
+/// any pre-existing stale temp file to `0o600` before truncation, and leaves
+/// no leftover temp file after atomic rename.
+fn create_rekey_temp_file(path: &Path, tag: &str) -> std::io::Result<(PathBuf, File)> {
+    let base_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("store.mdbx");
+    let tmp_name = format!("{base_name}.{tag}-{}.tmp", std::process::id());
+    let tmp_path = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join(&tmp_name))
+        .unwrap_or_else(|| PathBuf::from(&tmp_name));
+
+    if let Ok(meta) = std::fs::symlink_metadata(&tmp_path) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "augmemdb: refusing symlink at temporary rekey path",
+            ));
+        }
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        opts.mode(OWNER_ONLY_FILE_MODE);
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let nf = opts.open(&tmp_path)?;
+    nf.try_lock().map_err(std::io::Error::from)?;
+    enforce_owner_only_fd(&nf)?;
+    nf.set_len(0)?;
+    Ok((tmp_path, nf))
+}
+
+/// Verify that `verify` contains the exact same record count and byte-for-byte
+/// payload for every live `(table, key)` entry in `src` before atomic rename.
+fn verify_rekey_parity(
+    src: &AugmemDb,
+    items: &[(String, Vec<u8>, DirEnt)],
+    verify: &AugmemDb,
+    op_label: &str,
+) -> std::io::Result<()> {
+    if verify.len() != items.len() {
+        return Err(corrupt(&format!(
+            "{op_label} pre-rename verification record count mismatch (expected {}, got {})",
+            items.len(),
+            verify.len()
+        )));
+    }
+    for (table, key_bytes, e) in items {
+        let src_rec = src.decode_matching(table, key_bytes, e)?;
+        let got_val = verify.get(table, key_bytes).ok_or_else(|| {
+            corrupt(&format!(
+                "{op_label} pre-rename verification missing record in table '{table}'"
+            ))
+        })?;
+        if got_val.as_slice() != src_rec.value.as_slice() {
+            return Err(corrupt(&format!(
+                "{op_label} pre-rename verification payload mismatch in table '{table}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
 const SUPER_AEAD_PAYLOAD_MAGIC: &[u8; 16] = b"augmem.dbf v2e\0\0";
 const SUPER_AEAD_PAYLOAD_LEN: usize = 104;
 
@@ -3102,26 +3188,9 @@ impl AugmemDb {
             .collect();
         items.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
 
-        let tmp_name = format!(
-            "{}.encrypt-{}.tmp",
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("store.mdbx"),
-            std::process::id()
-        );
-        let tmp_path = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.join(&tmp_name))
-            .unwrap_or_else(|| PathBuf::from(&tmp_name));
-
         let target_mode = preserved_owner_mode_of(&src.file)?;
+        let (tmp_path, mut nf) = create_rekey_temp_file(path, "encrypt")?;
         let res = (|| -> std::io::Result<EncryptReport> {
-            let mut nf = open_db_file_owner_only(&tmp_path)?;
-            nf.try_lock().map_err(std::io::Error::from)?;
-            enforce_owner_only_fd(&nf)?;
-            nf.set_len(0)?;
-
             let cipher = PageCipher::create_new(key)?;
             let init_sb =
                 cipher.seal_superblock(1, &encode_aead_super(&SuperBlock::EMPTY, 0, 0))?;
@@ -3133,7 +3202,7 @@ impl AugmemDb {
             let mut seq: u64 = 1;
             for (table, key_bytes, e) in &items {
                 let rec = src.decode_matching(table, key_bytes, e)?;
-                let blob = rec.encode();
+                let blob = Zeroizing::new(rec.encode());
                 let nfrags = u16::try_from(blob.len().div_ceil(USABLE_ENC).max(1))
                     .map_err(|_| corrupt("v2: record too large for a u16 fragment count"))?;
                 let page_idx = next_page as u32;
@@ -3181,14 +3250,15 @@ impl AugmemDb {
 
             let new_bytes = nf.metadata()?.len();
             let live_records = new_dir.len();
-            // Pre-rename read-back verification so a corrupt temp file can never
-            // overwrite the original plaintext store.
-            let verify = Self::open_readonly_with_key(&tmp_path, Some(key))?;
-            if verify.len() != live_records {
+            // Pre-rename read-back verification: full byte-for-byte record parity
+            // AND fail-closed verification that unencrypted open is rejected.
+            if Self::open_readonly_with_key(&tmp_path, None).is_ok() {
                 return Err(corrupt(
-                    "encrypt-store pre-rename verification record count mismatch",
+                    "encrypt-store pre-rename verification unexpectedly opened without key",
                 ));
             }
+            let verify = Self::open_readonly_with_key(&tmp_path, Some(key))?;
+            verify_rekey_parity(&src, &items, &verify, "encrypt-store")?;
             drop(verify);
 
             std::fs::rename(&tmp_path, path)?;
@@ -3209,6 +3279,23 @@ impl AugmemDb {
             let _ = std::fs::remove_file(&tmp_path);
         }
         res
+    }
+
+    /// Read-only preflight check that `path` is an unencrypted v0/v1 store and
+    /// not exclusively locked (used before generating a new key file in
+    /// `augmem rekey --from-plaintext --generate-new-key` so bad targets leave
+    /// no stray key file).
+    pub fn verify_plaintext_source(path: &Path) -> std::io::Result<()> {
+        let mut probe = File::open(path)?;
+        probe.try_lock_shared().map_err(std::io::Error::from)?;
+        let mut hdr = [0u8; 4];
+        if probe.read_exact(&mut hdr).is_ok() && hdr == MAGIC_AEAD {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "augmemdb: store is already encrypted (augmem.dbf v2)",
+            ));
+        }
+        Ok(())
     }
 
     /// Read-only preflight check that `path` is an encrypted `augmem.dbf v2` store
@@ -3274,26 +3361,9 @@ impl AugmemDb {
             .collect();
         items.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
 
-        let tmp_name = format!(
-            "{}.rekey-{}.tmp",
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("store.mdbx"),
-            std::process::id()
-        );
-        let tmp_path = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.join(&tmp_name))
-            .unwrap_or_else(|| PathBuf::from(&tmp_name));
-
         let target_mode = preserved_owner_mode_of(&src.file)?;
+        let (tmp_path, mut nf) = create_rekey_temp_file(path, "rekey")?;
         let res = (|| -> std::io::Result<RekeyReport> {
-            let mut nf = open_db_file_owner_only(&tmp_path)?;
-            nf.try_lock().map_err(std::io::Error::from)?;
-            enforce_owner_only_fd(&nf)?;
-            nf.set_len(0)?;
-
             let cipher = PageCipher::create_new(new_key)?;
             let key_memory_locked = cipher.key_memory_locked();
             let init_sb =
@@ -3306,7 +3376,7 @@ impl AugmemDb {
             let mut seq: u64 = 1;
             for (table, key_bytes, e) in &items {
                 let rec = src.decode_matching(table, key_bytes, e)?;
-                let blob = rec.encode();
+                let blob = Zeroizing::new(rec.encode());
                 let nfrags = u16::try_from(blob.len().div_ceil(USABLE_ENC).max(1))
                     .map_err(|_| corrupt("v2: record too large for a u16 fragment count"))?;
                 let page_idx = next_page as u32;
@@ -3358,14 +3428,10 @@ impl AugmemDb {
             if new_store_uuid_hex == old_store_uuid_hex {
                 return Err(corrupt("rekey failed to rotate store_uuid"));
             }
-            // Pre-rename read-back verification so a corrupt temp file can never
-            // overwrite the original encrypted store.
+            // Pre-rename read-back verification: full byte-for-byte record parity
+            // with `new_key` so a corrupt temp file can never overwrite `path`.
             let verify = Self::open_readonly_with_key(&tmp_path, Some(new_key))?;
-            if verify.len() != live_records {
-                return Err(corrupt(
-                    "rekey pre-rename verification record count mismatch",
-                ));
-            }
+            verify_rekey_parity(&src, &items, &verify, "rekey")?;
             drop(verify);
 
             std::fs::rename(&tmp_path, path)?;
@@ -3381,6 +3447,123 @@ impl AugmemDb {
                 new_store_uuid_hex,
                 old_kdf,
                 new_kdf: new_key.kdf_name(),
+                key_memory_locked,
+            })
+        })();
+
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        res
+    }
+
+    /// Offline atomic migration from an encrypted `augmem.dbf v2` store back to
+    /// an unencrypted `augmem.dbf v1` store (`augmem rekey --to-plaintext`):
+    /// - Refuses unencrypted stores (`InvalidData`), wrong `old_key` (`PermissionDenied`),
+    ///   and live running engines (`WouldBlock` via exclusive writer lock).
+    /// - Rewrites every live record into a locked `0600` non-symlink sibling temp file
+    ///   (`preserved_owner_mode_of`, never widening > 0600), fsyncs, runs full byte-for-byte
+    ///   pre-rename verification, atomically renames over `path`, and fsyncs the parent dir.
+    /// - On any failure prior to rename, removes the temp file and leaves `path` byte-identical.
+    pub fn decrypt_store(path: &Path, old_key: &KeySource) -> std::io::Result<DecryptReport> {
+        {
+            let mut probe = File::open(path)?;
+            let mut hdr = [0u8; 4];
+            if probe.read_exact(&mut hdr).is_err() || hdr != MAGIC_AEAD {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "augmemdb: store is not encrypted (augmem.dbf v2)",
+                ));
+            }
+        }
+        let src = Self::open_with_key(path, Some(old_key))?;
+        let old_cipher = src.cipher.as_ref().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "augmemdb: store did not open with an active AEAD cipher",
+            )
+        })?;
+        let old_store_uuid_hex = old_cipher.store_uuid_hex();
+        let old_kdf = old_cipher.kdf_name();
+        let key_memory_locked = old_cipher.key_memory_locked();
+        let old_bytes = src.tail.max(src.file.metadata()?.len());
+        let mut items: Vec<(String, Vec<u8>, DirEnt)> = src
+            .dir
+            .iter()
+            .map(|((t, k), e)| (t.clone(), k.clone(), *e))
+            .collect();
+        items.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+
+        let target_mode = preserved_owner_mode_of(&src.file)?;
+        let (tmp_path, mut nf) = create_rekey_temp_file(path, "decrypt")?;
+        let res = (|| -> std::io::Result<DecryptReport> {
+            let usable = PAGE_LEN - 32;
+            let init_sb = super_page(0, 0, 1, 0);
+            nf.write_all(&init_sb)?;
+
+            let mut next_page: u64 = 1;
+            let mut new_dir: HashMap<(String, Vec<u8>), DirEnt> = HashMap::new();
+            let mut seq: u64 = 1;
+            for (table, key_bytes, e) in &items {
+                let rec = src.decode_matching(table, key_bytes, e)?;
+                let blob = Zeroizing::new(rec.encode());
+                let nfrags = u16::try_from(blob.len().div_ceil(usable).max(1))
+                    .map_err(|_| corrupt("v1: record too large for a u16 fragment count"))?;
+                let page_idx = next_page as u32;
+                for chunk in blob.chunks(usable) {
+                    let p =
+                        Self::encode_page_at(None, next_page, 0, T_DATA, seq, 0, nfrags, chunk)?;
+                    nf.write_all(&p)?;
+                    next_page += 1;
+                }
+                new_dir.insert(
+                    (rec.table, rec.key),
+                    DirEnt {
+                        page: page_idx,
+                        nfrags,
+                        seq: seq as u32,
+                        page_gen: 0,
+                    },
+                );
+                seq += 1;
+            }
+            let cp =
+                Self::encode_page_at(None, next_page, 0, T_COMMIT, seq, 0, 0, &seq.to_le_bytes())?;
+            nf.write_all(&cp)?;
+            let commit_at = nf.metadata()?.len();
+            let dir_start =
+                Self::append_dir_chain_with_cipher(&mut nf, &new_dir, commit_at, None, 0)?;
+            let new_end = nf.metadata()?.len();
+            let sb = super_page(dir_start, new_end, seq + 1, 1);
+            nf.seek(SeekFrom::Start(0))?;
+            nf.write_all(&sb)?;
+            set_fd_mode(&nf, target_mode)?;
+            nf.sync_all()?;
+
+            let new_bytes = nf.metadata()?.len();
+            let live_records = new_dir.len();
+            // Pre-rename read-back verification: full byte-for-byte record parity
+            // AND fail-closed verification that `old_key` no longer opens the plaintext file.
+            if Self::open_readonly_with_key(&tmp_path, Some(old_key)).is_ok() {
+                return Err(corrupt(
+                    "decrypt-store pre-rename verification unexpectedly opened with old key",
+                ));
+            }
+            let verify = Self::open_readonly_with_key(&tmp_path, None)?;
+            verify_rekey_parity(&src, &items, &verify, "decrypt-store")?;
+            drop(verify);
+
+            std::fs::rename(&tmp_path, path)?;
+            Self::sync_parent_dir(path)?;
+            drop(nf);
+            drop(src);
+
+            Ok(DecryptReport {
+                live_records,
+                old_bytes,
+                new_bytes,
+                old_store_uuid_hex,
+                old_kdf,
                 key_memory_locked,
             })
         })();
