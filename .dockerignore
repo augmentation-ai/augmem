@@ -1,0 +1,11 @@
+.git
+.github
+target
+bench
+examples
+python
+*.store
+*.mp4
+*.png
+__pycache__
+.venv
