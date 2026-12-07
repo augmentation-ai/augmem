@@ -178,26 +178,46 @@ augmem --mcp --store ~/.augmem/memory.store
 
 ## Reproducing the Benchmark
 
-**Free, local, retrieval-only check** (no API keys, nothing leaves the machine):
+Three clean-checkout verification paths are documented in full in [`bench/README.md`](bench/README.md):
 
-```bash
-curl -LO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
-PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 20 --k 10
-# Full 500-question run with resume & credential-guard skip counting:
-PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
-```
+### Path A — Offline Cryptographic Receipt Verification ($0, ~5 seconds)
 
-It builds a fresh store per question from that question's haystack and reports `recall_any@k`: whether a gold evidence session is in the top-k (along with the `refused_credential_sessions` count from the built-in secret guard). This is a retrieval metric, not the QA score above.
-
-**Full end-to-end QA score:** feed `augmem`'s top-k context for each question to a reader LLM, then grade with the official `evaluate_qa.py` and `gpt-4o-2024-08-06`. Plan on hours, not minutes, for all 500 questions on a CPU box: our sealed run took about 3.8 h of retrieval and 11 h of reader time.
-
-**Offline cryptographic receipts:** Machine-readable receipts, pinned SHA-256 commitments, and
-a zero-dependency offline verifier live in [`bench/receipts/`](bench/receipts/README.md).
-Verify hashes, Wilson 95% confidence intervals, and disclosure checks locally in one command:
+Verify pinned SHA-256 commitments, exact counts, Wilson 95% confidence intervals, and open-core disclosures from [`bench/receipts/`](bench/receipts/README.md) with zero external dependencies:
 
 ```bash
 python3 bench/verify_receipts.py
 ```
+
+### Path B — Standalone Open-Source Local Retrieval Check ($0, fully local)
+
+No API keys, nothing leaves the machine. Download the pinned LongMemEval-S cleaned dataset, obtain or build the `augmem` binary, fetch local open embedding weights, and run a **1-question smoke check** before launching a 20-question or full 500-question run:
+
+```bash
+# 1. Download the pinned LongMemEval-S cleaned dataset
+curl -fLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
+
+# 2. Build from source (or point AUGMEM_BIN at a downloaded v0.1.0 release binary)
+./scripts/build.sh
+# Equivalent direct cargo build:
+#   CARGO_TARGET_DIR=./target cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem
+
+# 3. Fetch local open embedding weights (nomic-embed-text-v1.5)
+./scripts/fetch-models.sh
+
+# 4. Run a 1-question smoke check first
+AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
+  python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 1 --k 10
+
+# 5. Scale up to 20 questions or the full 500-question run (with resume)
+AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
+  python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
+```
+
+This builds a fresh store per question from that question's haystack and reports `recall_any@k` (plus `refused_credential_sessions` from the built-in secret guard). It measures standalone open-source retrieval recall, not the end-to-end QA score.
+
+### Path C — Hosted `473/500` (`94.60%`) End-to-End QA Open-Core Boundary
+
+The sealed **`473/500` (`94.60%`, 95% CI `[92.26%, 96.26%]`)** LongMemEval-S end-to-end QA score (and `91.0%` held-out score) was produced by the **hosted Augmentation AI platform pipeline**—combining this open-source `augmem` engine with our proprietary hosted encoder adapter and answer-synthesis orchestration, graded with official `evaluate_qa.py` and `gpt-4o-2024-08-06` (~3.8 h retrieval + ~11 h reader time on CPU). Standalone open-source `augmem` runs 100% locally with open weights (`nomic-embed-text-v1.5`); see [`bench/README.md`](bench/README.md) and [`bench/receipts/README.md`](bench/receipts/README.md) for the exact open-core boundary and signed receipts.
 
 ## Layout
 

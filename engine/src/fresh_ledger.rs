@@ -346,12 +346,24 @@ fn rebuild_min_interval() -> Duration {
     )
 }
 
+static SUPERVISOR_DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// Disable the background freshness supervisor thread for short-lived per-RPC
+/// transports (such as concurrent stdio `--mcp`) so no background loop retains
+/// an `Arc<Mutex<Store>>` clone (and its exclusive `flock`) past an RPC.
+pub(super) fn disable_fresh_supervisor() {
+    SUPERVISOR_DISABLED.store(true, Ordering::Release);
+}
+
 /// Start the pump once (first /save, /query, /context or /freshness). Idempotent; never blocks the caller.
 pub(super) fn ensure_fresh_supervisor(
     store: &Arc<Mutex<Store>>,
     idx: &Arc<RwLock<Option<Served>>>,
     rebuilding: &Arc<AtomicBool>,
 ) {
+    if SUPERVISOR_DISABLED.load(Ordering::Acquire) {
+        return;
+    }
     static STARTED: AtomicBool = AtomicBool::new(false);
     let ms = fresh_pump_ms();
     if ms == 0 {
