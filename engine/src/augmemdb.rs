@@ -2741,6 +2741,21 @@ pub struct EncryptReport {
     pub kdf: &'static str,
 }
 
+/// Report from `rekey_store()`: atomic offline key rotation for an encrypted
+/// `augmem.dbf v2` store (rotates KEK/KDF, `store_uuid`, DEK, and all per-page
+/// nonces while preserving owner-only `0600` permissions).
+#[derive(Debug, Clone)]
+pub struct RekeyReport {
+    pub live_records: usize,
+    pub old_bytes: u64,
+    pub new_bytes: u64,
+    pub old_store_uuid_hex: String,
+    pub new_store_uuid_hex: String,
+    pub old_kdf: &'static str,
+    pub new_kdf: &'static str,
+    pub key_memory_locked: bool,
+}
+
 const SUPER_AEAD_PAYLOAD_MAGIC: &[u8; 16] = b"augmem.dbf v2e\0\0";
 const SUPER_AEAD_PAYLOAD_LEN: usize = 104;
 
@@ -3104,6 +3119,182 @@ impl AugmemDb {
                 new_bytes,
                 store_uuid_hex: cipher.store_uuid_hex(),
                 kdf: key.kdf_name(),
+            })
+        })();
+
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        res
+    }
+
+    /// Read-only preflight check that `path` is an encrypted `augmem.dbf v2` store
+    /// and `old_key` authenticates page 0 (used before generating a new key file
+    /// in `augmem rekey --generate-new-key` so bad credentials leave no stray key).
+    pub fn verify_rekey_source(path: &Path, old_key: &KeySource) -> std::io::Result<()> {
+        let mut probe = File::open(path)?;
+        probe.try_lock_shared().map_err(std::io::Error::from)?;
+        let mut page0 = [0u8; PAGE_LEN];
+        probe.read_exact(&mut page0).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "augmemdb: store is too short or not encrypted (augmem.dbf v2); use augmem encrypt-store for unencrypted stores",
+            )
+        })?;
+        if page0[0..4] != MAGIC_AEAD {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "augmemdb: store is not encrypted (augmem.dbf v2); use augmem encrypt-store for unencrypted stores",
+            ));
+        }
+        let _ = PageCipher::open_superblock(&page0, old_key)?;
+        Ok(())
+    }
+
+    /// Offline atomic key rotation for an existing encrypted `augmem.dbf v2` store:
+    /// - Refuses unencrypted v0/v1 stores (`InvalidData`), wrong `old_key` (`PermissionDenied`),
+    ///   and live running engines (`WouldBlock` via exclusive writer lock).
+    /// - Rotates KEK/KDF, `store_uuid`, 256-bit DEK, wrap nonce, and every page's 192-bit nonce
+    ///   into a locked `0600` sibling temp file (`preserved_owner_mode_of`, never widening > 0600).
+    /// - Fsyncs the replacement file, atomically renames over `path`, fsyncs the parent dir, and
+    ///   re-opens read-only with `new_key` to verify record-count parity.
+    /// - On any failure prior to rename, removes the temp file and leaves `path` byte-identical.
+    pub fn rekey_store(
+        path: &Path,
+        old_key: &KeySource,
+        new_key: &KeySource,
+    ) -> std::io::Result<RekeyReport> {
+        {
+            let mut probe = File::open(path)?;
+            let mut hdr = [0u8; 4];
+            if probe.read_exact(&mut hdr).is_err() || hdr != MAGIC_AEAD {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "augmemdb: store is not encrypted (augmem.dbf v2); use augmem encrypt-store for unencrypted stores",
+                ));
+            }
+        }
+        let src = Self::open_with_key(path, Some(old_key))?;
+        let old_cipher = src.cipher.as_ref().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "augmemdb: store did not open with an active AEAD cipher",
+            )
+        })?;
+        let old_store_uuid_hex = old_cipher.store_uuid_hex();
+        let old_kdf = old_cipher.kdf_name();
+        let old_bytes = src.tail.max(src.file.metadata()?.len());
+        let mut items: Vec<(String, Vec<u8>, DirEnt)> = src
+            .dir
+            .iter()
+            .map(|((t, k), e)| (t.clone(), k.clone(), *e))
+            .collect();
+        items.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+
+        let tmp_name = format!(
+            "{}.rekey-{}.tmp",
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("store.mdbx"),
+            std::process::id()
+        );
+        let tmp_path = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join(&tmp_name))
+            .unwrap_or_else(|| PathBuf::from(&tmp_name));
+
+        let target_mode = preserved_owner_mode_of(&src.file)?;
+        let res = (|| -> std::io::Result<RekeyReport> {
+            let mut nf = open_db_file_owner_only(&tmp_path)?;
+            nf.try_lock().map_err(std::io::Error::from)?;
+            enforce_owner_only_fd(&nf)?;
+            nf.set_len(0)?;
+
+            let cipher = PageCipher::create_new(new_key)?;
+            let key_memory_locked = cipher.key_memory_locked();
+            let init_sb =
+                cipher.seal_superblock(1, &encode_aead_super(&SuperBlock::EMPTY, 0, 0))?;
+            nf.write_all(&init_sb)?;
+
+            let gen: u64 = 2;
+            let mut next_page: u64 = 1;
+            let mut new_dir: HashMap<(String, Vec<u8>), DirEnt> = HashMap::new();
+            let mut seq: u64 = 1;
+            for (table, key_bytes, e) in &items {
+                let rec = src.decode_matching(table, key_bytes, e)?;
+                let blob = rec.encode();
+                let nfrags = u16::try_from(blob.len().div_ceil(USABLE_ENC).max(1))
+                    .map_err(|_| corrupt("v2: record too large for a u16 fragment count"))?;
+                let page_idx = next_page as u32;
+                for chunk in blob.chunks(USABLE_ENC) {
+                    let p = cipher.seal_page(next_page, gen, T_DATA, seq, 0, chunk)?;
+                    nf.write_all(&p)?;
+                    next_page += 1;
+                }
+                new_dir.insert(
+                    (rec.table, rec.key),
+                    DirEnt {
+                        page: page_idx,
+                        nfrags,
+                        seq: seq as u32,
+                    },
+                );
+                seq += 1;
+            }
+            let cp = cipher.seal_page(next_page, gen, T_COMMIT, seq, 0, &seq.to_le_bytes())?;
+            nf.write_all(&cp)?;
+            let commit_at = nf.metadata()?.len();
+            let dir_start = Self::append_dir_chain_with_cipher(
+                &mut nf,
+                &new_dir,
+                commit_at,
+                Some(&cipher),
+                gen,
+            )?;
+            let new_end = nf.metadata()?.len();
+            let base_gen = if dir_start > 0 { gen } else { 0 };
+            let meta = SuperBlock {
+                base_start: dir_start,
+                base_end: new_end,
+                next_seq: seq + 1,
+                commits: 1,
+                delta: None,
+                archive: src.archive_state,
+            };
+            let sb = cipher.seal_superblock(gen, &encode_aead_super(&meta, base_gen, 0))?;
+            nf.seek(SeekFrom::Start(0))?;
+            nf.write_all(&sb)?;
+            set_fd_mode(&nf, target_mode)?;
+            nf.sync_all()?;
+
+            let new_bytes = nf.metadata()?.len();
+            let live_records = new_dir.len();
+            let new_store_uuid_hex = cipher.store_uuid_hex();
+            std::fs::rename(&tmp_path, path)?;
+            Self::sync_parent_dir(path)?;
+            drop(nf);
+            drop(src);
+
+            // Post-rename read-only verification with the new key.
+            let verify = Self::open_readonly_with_key(path, Some(new_key))?;
+            if verify.len() != live_records {
+                return Err(corrupt(
+                    "rekey post-rename verification record count mismatch",
+                ));
+            }
+            if new_store_uuid_hex == old_store_uuid_hex {
+                return Err(corrupt("rekey failed to rotate store_uuid"));
+            }
+            Ok(RekeyReport {
+                live_records,
+                old_bytes,
+                new_bytes,
+                old_store_uuid_hex,
+                new_store_uuid_hex,
+                old_kdf,
+                new_kdf: new_key.kdf_name(),
+                key_memory_locked,
             })
         })();
 

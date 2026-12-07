@@ -539,4 +539,208 @@ mod aead_v2_tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn rekey_store_atomic_rotation_all_kdf_modes_and_old_key_rejected() {
+        let (root, p) = tmp("rekey-all-kdf");
+        let k1 = test_key(0x11);
+        let k2 = test_key(0x22);
+        let p1 = KeySource::passphrase_with_params(b"first-passphrase-alpha", 1024, 1, 1).unwrap();
+        let p2 = KeySource::passphrase_with_params(b"second-passphrase-beta", 1024, 1, 1).unwrap();
+
+        {
+            let mut db = AugmemDb::open_with_key(&p, Some(&k1)).unwrap();
+            db.put("nodes", b"k1", b"REKEY_SECRET_ALPHA_001").unwrap();
+            db.put("nodes", b"k2", b"REKEY_SECRET_BETA_002").unwrap();
+            db.put("meta", b"ver", b"v2").unwrap();
+            db.set_archive_state(1, 42);
+            db.commit().unwrap();
+            // Overwrite once so dead pages exist prior to rotation
+            db.put("nodes", b"k2", b"REKEY_SECRET_BETA_002_UPDATED")
+                .unwrap();
+            db.commit().unwrap();
+        }
+        let pre_rekey_bytes = std::fs::read(&p).unwrap();
+
+        // 1. raw -> raw
+        let r1 = AugmemDb::rekey_store(&p, &k1, &k2).unwrap();
+        assert_eq!(r1.live_records, 3);
+        assert_eq!(r1.old_kdf, "raw-key-256");
+        assert_eq!(r1.new_kdf, "raw-key-256");
+        assert_ne!(r1.old_store_uuid_hex, r1.new_store_uuid_hex);
+        // Old key must fail closed with PermissionDenied
+        assert_eq!(
+            AugmemDb::open_with_key(&p, Some(&k1))
+                .err()
+                .expect("old key must fail")
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        // Pre-rekey data page transplant must fail AEAD authentication
+        {
+            let post_rekey_bytes = std::fs::read(&p).unwrap();
+            let mut tampered = post_rekey_bytes.clone();
+            if tampered.len() >= PAGE_LEN * 2 && pre_rekey_bytes.len() >= PAGE_LEN * 2 {
+                tampered[PAGE_LEN..PAGE_LEN * 2]
+                    .copy_from_slice(&pre_rekey_bytes[PAGE_LEN..PAGE_LEN * 2]);
+                let tp = root.join("transplant.mdbx");
+                std::fs::write(&tp, &tampered).unwrap();
+                let opened = AugmemDb::open_readonly_with_key(&tp, Some(&k2));
+                if let Ok(db) = opened {
+                    // Page 1 carries ("meta", "ver") in sorted order; transplanting a
+                    // pre-rekey page must fail AEAD authentication on read.
+                    assert!(
+                        db.get("meta", b"ver").is_none()
+                            || db.get("nodes", b"k1").is_none()
+                            || db.rows_of("nodes").len() < 2
+                    );
+                }
+            }
+        }
+
+        // 2. raw -> passphrase
+        let r2 = AugmemDb::rekey_store(&p, &k2, &p1).unwrap();
+        assert_eq!(r2.old_kdf, "raw-key-256");
+        assert_eq!(r2.new_kdf, "argon2id");
+        assert_ne!(r2.old_store_uuid_hex, r2.new_store_uuid_hex);
+
+        // 3. passphrase -> passphrase
+        let r3 = AugmemDb::rekey_store(&p, &p1, &p2).unwrap();
+        assert_eq!(r3.old_kdf, "argon2id");
+        assert_eq!(r3.new_kdf, "argon2id");
+        assert_ne!(r3.old_store_uuid_hex, r3.new_store_uuid_hex);
+
+        // 4. passphrase -> raw
+        let r4 = AugmemDb::rekey_store(&p, &p2, &k1).unwrap();
+        assert_eq!(r4.old_kdf, "argon2id");
+        assert_eq!(r4.new_kdf, "raw-key-256");
+        assert_ne!(r4.old_store_uuid_hex, r4.new_store_uuid_hex);
+
+        // Verify all rows + archive state survived every rotation byte-identical
+        let db = AugmemDb::open_readonly_with_key(&p, Some(&k1)).unwrap();
+        assert_eq!(db.get("nodes", b"k1").as_deref(), Some(&b"REKEY_SECRET_ALPHA_001"[..]));
+        assert_eq!(
+            db.get("nodes", b"k2").as_deref(),
+            Some(&b"REKEY_SECRET_BETA_002_UPDATED"[..])
+        );
+        assert_eq!(db.get("meta", b"ver").as_deref(), Some(&b"v2"[..]));
+        assert_eq!(db.archive_state(), Some((1, 42)));
+
+        // Zero plaintext leakage on disk
+        let raw = std::fs::read(&p).unwrap();
+        assert!(!raw
+            .windows(b"REKEY_SECRET_ALPHA_001".len())
+            .any(|w| w == b"REKEY_SECRET_ALPHA_001"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rekey_store_refuses_plaintext_wrong_key_and_live_lock() {
+        let (root, plain_path) = tmp("rekey-refusals");
+        let k1 = test_key(0x31);
+        let k2 = test_key(0x32);
+        let wrong = test_key(0xFF);
+
+        // Unencrypted v1 store -> refused with InvalidData
+        {
+            let mut db = AugmemDb::open(&plain_path).unwrap();
+            db.put("nodes", b"a", b"plaintext").unwrap();
+            db.commit().unwrap();
+        }
+        assert_eq!(
+            AugmemDb::rekey_store(&plain_path, &k1, &k2).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            AugmemDb::verify_rekey_source(&plain_path, &k1).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+
+        // Encrypted v2 store
+        let enc_path = root.join("enc.mdbx");
+        {
+            let mut db = AugmemDb::open_with_key(&enc_path, Some(&k1)).unwrap();
+            db.put("nodes", b"a", b"secret-v2").unwrap();
+            db.commit().unwrap();
+        }
+        let orig_bytes = std::fs::read(&enc_path).unwrap();
+
+        // Wrong old key -> PermissionDenied, original bytes untouched, no leftover tmp
+        assert_eq!(
+            AugmemDb::rekey_store(&enc_path, &wrong, &k2).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            AugmemDb::verify_rekey_source(&enc_path, &wrong).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(std::fs::read(&enc_path).unwrap(), orig_bytes);
+
+        // Live exclusive writer lock held -> WouldBlock, original bytes untouched
+        {
+            let _held = AugmemDb::open_with_key(&enc_path, Some(&k1)).unwrap();
+            assert_eq!(
+                AugmemDb::rekey_store(&enc_path, &k1, &k2).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            assert_eq!(
+                AugmemDb::verify_rekey_source(&enc_path, &k1).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+        assert_eq!(std::fs::read(&enc_path).unwrap(), orig_bytes);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rekey_store_preserves_0600_owner_only_perms_under_umask_0022() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, p) = tmp("rekey-perms");
+        let k1 = test_key(0x51);
+        let k2 = test_key(0x52);
+        let k3 = test_key(0x53);
+
+        // Set permissive umask 0022 for this test and restore on exit.
+        let prev_umask = unsafe { libc::umask(0o022) };
+        struct UmaskGuard(libc::mode_t);
+        impl Drop for UmaskGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::umask(self.0);
+                }
+            }
+        }
+        let _guard = UmaskGuard(prev_umask);
+
+        {
+            let mut db = AugmemDb::open_with_key(&p, Some(&k1)).unwrap();
+            db.put("nodes", b"perm", b"owner-only").unwrap();
+            db.commit().unwrap();
+        }
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // 1. Standard 0600 -> remains 0600 under umask 0022, even with pre-existing 0644 tmp file
+        let tmp_path = root.join(format!("store.mdbx.rekey-{}.tmp", std::process::id()));
+        std::fs::write(&tmp_path, b"stale").unwrap();
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        AugmemDb::rekey_store(&p, &k1, &k2).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!tmp_path.exists());
+
+        // 2. Legacy wider 0644 -> tightened to 0600
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        AugmemDb::rekey_store(&p, &k2, &k3).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Verify store opens cleanly with k3
+        let db = AugmemDb::open_readonly_with_key(&p, Some(&k3)).unwrap();
+        assert_eq!(db.get("nodes", b"perm").as_deref(), Some(&b"owner-only"[..]));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
