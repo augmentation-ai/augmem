@@ -2203,7 +2203,7 @@ fn refresh_if_stale_mode(
         defer_refresh();
         return;
     }
-    let (stamp_now, path, dirty_at_spawn) = {
+    let (stamp_now, path, cipher, dirty_at_spawn) = {
         // the probe may wait for a busy store / index only while the client is still there, and only up to
         // SUBSTRATE_FRESH_PROBE_WAIT_MS (conn_guard.rs); on hangup or cap it is skipped, as lowmemory mode does.
         let s = if lowmemory {
@@ -2221,7 +2221,12 @@ fn refresh_if_stale_mode(
             eprintln!("augmem: staleness probe failed: {e}");
             return;
         }
-        (s.change_stamp(), s.snapshot_path(), s.retrieval_dirty())
+        (
+            s.change_stamp(),
+            s.snapshot_path(),
+            s.snapshot_cipher(),
+            s.retrieval_dirty(),
+        )
     };
     let Ok(stamp_now) = stamp_now else {
         return;
@@ -2286,7 +2291,7 @@ fn refresh_if_stale_mode(
                     return Err(crate::store::StoreError::NotOurStore);
                 }
             }
-            let snapshot = Store::open_native_readonly_file(&path)?;
+            let snapshot = Store::open_native_readonly_file_with_cipher(&path, cipher.clone())?;
             let stamped = snapshot.change_stamp()?;
             let ix = crate::index::Index::build(&snapshot)?;
             Ok::<_, crate::store::StoreError>((stamped, ix))

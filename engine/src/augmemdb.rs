@@ -62,6 +62,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::crypto::{KeySource, PageCipher, MAGIC_AEAD, USABLE_ENC};
 
 pub const PAGE_LEN: usize = 4096;
 pub const MAGIC: [u8; 4] = *b"MST1";
@@ -339,6 +342,15 @@ pub struct AugmemDb {
     /// S13 v1.2: cached superblock archive flag Some((archive_present, archived_rows)); None = "no
     /// archive stated".
     archive_state: Option<(u64, u64)>,
+    /// v0.2.0: active per-page AEAD cipher for encrypted `augmem.dbf v2` stores.
+    /// `None` = unencrypted v0/v1/delta-v2 format (byte-identical to v0.1.0).
+    cipher: Option<Arc<PageCipher>>,
+    /// v0.2.0: monotonic superblock/commit generation (0 when unencrypted, >= 1 when encrypted).
+    generation: u64,
+    /// v0.2.0: exact generation of the committed base directory chain (bound in T_DIR AAD).
+    base_gen: u64,
+    /// v0.2.0: exact generation of the committed delta directory chain (0 when no delta).
+    delta_gen: u64,
 }
 
 /// L15: handle health, see `AugmemDb::health`. `poisoned` is set when an fsync or
@@ -393,10 +405,14 @@ impl AugmemDb {
     /// Read-only operational preflight. Damaged/foreign superblocks must go
     /// through deliberate offline recovery, not silent replay into an empty DB.
     /// The low-level open/recovery algorithm and valid v0/v1 bytes are unchanged.
+    /// v0.2.0: also accepts valid encrypted `augmem.dbf v2` (`MST2`) superblocks.
     pub fn check_operational_header(path: &Path) -> std::io::Result<()> {
         let mut file = File::open(path)?;
         let mut page = vec![0; PAGE_LEN];
         file.read_exact(&mut page)?;
+        if page[0..4] == MAGIC_AEAD {
+            return PageCipher::check_superblock_header(&page);
+        }
         match page_decode(&page) {
             Some((T_SUPER, _, _, _, payload))
                 if payload.starts_with(b"augmem.dbf v0")
@@ -421,6 +437,14 @@ impl AugmemDb {
     ///   directory, so the NEXT open is lazy.
     /// * torn/corrupt tail after the directory is truncated, as v0.
     pub fn open(path: &Path) -> std::io::Result<AugmemDb> {
+        Self::open_with_key(path, None)
+    }
+
+    /// v0.2.0: Open (creating if absent) with optional per-page AEAD key material.
+    /// - `key == None`: backwards-compatible v0/v1/delta-v2 unencrypted open; refuses encrypted stores.
+    /// - `key == Some(k)`: creates a new encrypted `augmem.dbf v2` store if empty, or opens an
+    ///   existing encrypted store; refuses silent downgrade on unencrypted v1 stores.
+    pub fn open_with_key(path: &Path, key: Option<&KeySource>) -> std::io::Result<AugmemDb> {
         let file = open_db_file_owner_only(path)?;
         // Recovery may truncate an uncommitted tail. Exclude every other
         // cooperating writer before inspecting or changing the file.
@@ -429,11 +453,45 @@ impl AugmemDb {
             // Also tighten an empty placeholder file if it pre-existed with wider perms.
             enforce_owner_only_fd(&file)?;
         }
-        Self::open_locked(path, file)
+        Self::open_locked_with_key(path, file, key)
     }
 
-    fn open_locked(path: &Path, mut file: File) -> std::io::Result<AugmemDb> {
+    fn open_locked(path: &Path, file: File) -> std::io::Result<AugmemDb> {
+        Self::open_locked_with_key(path, file, None)
+    }
+
+    fn open_locked_with_key(
+        path: &Path,
+        mut file: File,
+        key: Option<&KeySource>,
+    ) -> std::io::Result<AugmemDb> {
         if file.metadata()?.len() == 0 {
+            if let Some(k) = key {
+                let cipher = Arc::new(PageCipher::create_new(k)?);
+                let sb_payload = encode_aead_super(&SuperBlock::EMPTY, 0, 0);
+                let sb = cipher.seal_superblock(1, &sb_payload)?;
+                file.write_all(&sb)?;
+                file.sync_all()?;
+                Self::sync_parent_dir(path)?;
+                return Ok(AugmemDb {
+                    path: path.to_path_buf(),
+                    file,
+                    dir: HashMap::new(),
+                    next_seq: 1,
+                    commit_end: PAGE_LEN as u64,
+                    dir_start: 0,
+                    commits: 0,
+                    tail: PAGE_LEN as u64,
+                    base_end: PAGE_LEN as u64,
+                    delta: HashMap::new(),
+                    health: Health::default(),
+                    archive_state: None,
+                    cipher: Some(cipher),
+                    generation: 1,
+                    base_gen: 0,
+                    delta_gen: 0,
+                });
+            }
             // fresh file: self-identifying superblock from byte zero
             let sb = super_page(0, 0, 1, 0);
             file.write_all(&sb)?;
@@ -455,6 +513,10 @@ impl AugmemDb {
                 delta: HashMap::new(),
                 health: Health::default(),
                 archive_state: None,
+                cipher: None,
+                generation: 0,
+                base_gen: 0,
+                delta_gen: 0,
             });
         }
 
@@ -477,11 +539,42 @@ impl AugmemDb {
         // base chain; both are validated by open_v1.
         let mut buf = vec![0u8; PAGE_LEN];
         file.seek(SeekFrom::Start(0))?;
-        if file.read_exact(&mut buf).is_ok() {
+        let read_sb = file.read_exact(&mut buf).is_ok();
+        if read_sb && buf[0..4] == MAGIC_AEAD {
+            let Some(k) = key else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "augmemdb: encrypted store requires a key (--key-file / AUGMEM_KEY_FILE or --passphrase-file / AUGMEM_PASSPHRASE_FILE)",
+                ));
+            };
+            let (cipher, generation, payload) = PageCipher::open_superblock(&buf, k)?;
+            return Self::open_encrypted_after_sb(
+                file,
+                path,
+                Arc::new(cipher),
+                generation,
+                &payload,
+                true,
+            );
+        }
+        if key.is_some() {
+            // Fail closed when a key is supplied: never silently downgrade to plaintext or v0 replay.
+            if read_sb && page_decode(&buf).is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "augmemdb: store is unencrypted (v1); omit key flags to open as plaintext or run 'augmem encrypt-store' to encrypt it",
+                ));
+            }
+            return Err(corrupt(
+                "encrypted superblock missing, truncated, or tampered (refusing plaintext fallback)",
+            ));
+        }
+
+        if read_sb {
             if let Some((T_SUPER, _, _, _, payload)) = page_decode(&buf) {
                 if let Some(sb) = parse_super(&payload) {
                     if sb.base_end > 0 {
-                        let mut db = Self::open_v1(file, path, &sb)?;
+                        let mut db = Self::open_v1_with_cipher(file, path, &sb, None, 0, 0, 0)?;
                         db.truncate_unacked_tail()?;
                         return Ok(db);
                     }
@@ -494,6 +587,76 @@ impl AugmemDb {
         Self::open_replay_and_upgrade(file, path)
     }
 
+    fn open_locked_with_cipher(
+        path: &Path,
+        mut file: File,
+        cipher: Option<Arc<PageCipher>>,
+    ) -> std::io::Result<AugmemDb> {
+        let Some(c) = cipher else {
+            return Self::open_locked(path, file);
+        };
+        let mut buf = vec![0u8; PAGE_LEN];
+        file.seek(SeekFrom::Start(0))?;
+        file.read_exact(&mut buf)
+            .map_err(|_| corrupt("encrypted store shorter than superblock"))?;
+        let (generation, payload) = c.decrypt_superblock_with_self(&buf)?;
+        Self::open_encrypted_after_sb(file, path, c, generation, &payload, true)
+    }
+
+    fn open_encrypted_after_sb(
+        mut file: File,
+        path: &Path,
+        cipher: Arc<PageCipher>,
+        generation: u64,
+        payload: &[u8],
+        truncate_tail: bool,
+    ) -> std::io::Result<AugmemDb> {
+        let Some((sb, base_gen, delta_gen)) = parse_aead_super(payload) else {
+            return Err(corrupt("malformed encrypted superblock payload"));
+        };
+        let len = file.metadata()?.len();
+        if sb.base_end == 0 {
+            if truncate_tail && len > PAGE_LEN as u64 {
+                file.set_len(PAGE_LEN as u64)?;
+                file.sync_all()?;
+            }
+            return Ok(AugmemDb {
+                path: path.to_path_buf(),
+                file,
+                dir: HashMap::new(),
+                next_seq: sb.next_seq.max(1),
+                commit_end: PAGE_LEN as u64,
+                dir_start: 0,
+                commits: sb.commits,
+                tail: PAGE_LEN as u64,
+                base_end: PAGE_LEN as u64,
+                delta: HashMap::new(),
+                health: Health::default(),
+                archive_state: sb.archive,
+                cipher: Some(cipher),
+                generation,
+                base_gen: 0,
+                delta_gen: 0,
+            });
+        }
+        if sb.end() > len {
+            return Err(corrupt("encrypted directory extent runs past end of file"));
+        }
+        let mut db = Self::open_v1_with_cipher(
+            file,
+            path,
+            &sb,
+            Some(cipher),
+            generation,
+            base_gen,
+            delta_gen,
+        )?;
+        if truncate_tail {
+            db.truncate_unacked_tail()?;
+        }
+        Ok(db)
+    }
+
     /// TWINCENSUS: STRICTLY READ-ONLY open. The file is opened without write
     /// or create; nothing is truncated, upgraded, repaired or synced. Anything
     /// `open` would have to WRITE to make usable (v0 file needing the replay +
@@ -502,12 +665,63 @@ impl AugmemDb {
     /// store copy it is measuring. An unacked tail past the directory is
     /// ignored in memory (never truncated on disk).
     pub fn open_readonly(path: &Path) -> std::io::Result<AugmemDb> {
+        Self::open_readonly_inner(path, None, None)
+    }
+
+    /// v0.2.0: strictly read-only open with optional key material.
+    pub fn open_readonly_with_key(
+        path: &Path,
+        key: Option<&KeySource>,
+    ) -> std::io::Result<AugmemDb> {
+        Self::open_readonly_inner(path, key, None)
+    }
+
+    /// v0.2.0: strictly read-only open reusing an already-unlocked in-process `PageCipher`.
+    pub fn open_readonly_with_cipher(
+        path: &Path,
+        cipher: Option<Arc<PageCipher>>,
+    ) -> std::io::Result<AugmemDb> {
+        Self::open_readonly_inner(path, None, cipher)
+    }
+
+    fn open_readonly_inner(
+        path: &Path,
+        key: Option<&KeySource>,
+        cipher: Option<Arc<PageCipher>>,
+    ) -> std::io::Result<AugmemDb> {
         let mut file = OpenOptions::new().read(true).open(path)?;
         let len = file.metadata()?.len();
         let mut buf = vec![0u8; PAGE_LEN];
         file.seek(SeekFrom::Start(0))?;
         file.read_exact(&mut buf)
             .map_err(|_| corrupt("readonly: file shorter than a superblock"))?;
+        if buf[0..4] == MAGIC_AEAD {
+            if let Some(c) = cipher {
+                let (generation, payload) = c.decrypt_superblock_with_self(&buf)?;
+                return Self::open_encrypted_after_sb(file, path, c, generation, &payload, false);
+            }
+            if let Some(k) = key {
+                let (c, generation, payload) = PageCipher::open_superblock(&buf, k)?;
+                return Self::open_encrypted_after_sb(
+                    file,
+                    path,
+                    Arc::new(c),
+                    generation,
+                    &payload,
+                    false,
+                );
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "augmemdb: readonly open of encrypted store requires a key",
+            ));
+        }
+        if key.is_some() || cipher.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "augmemdb: readonly store is unencrypted (v1) or has tampered magic; key mismatch",
+            ));
+        }
         let Some((T_SUPER, _, _, _, payload)) = page_decode(&buf) else {
             return Err(corrupt(
                 "readonly: malformed superblock; offline recovery required",
@@ -534,19 +748,31 @@ impl AugmemDb {
                 delta: HashMap::new(),
                 health: Health::default(),
                 archive_state: None,
+                cipher: None,
+                generation: 0,
+                base_gen: 0,
+                delta_gen: 0,
             });
         }
         if sb.end() > len {
             return Err(corrupt("readonly: directory extent runs past end of file"));
         }
-        Self::open_v1(file, path, &sb)
+        Self::open_v1_with_cipher(file, path, &sb, None, 0, 0, 0)
     }
 
     /// v1 lazy path: superblock (already read) + directory chain only.
     /// delta-write: plus the delta chain when the superblock is v2 — base
     /// entries first, then delta entries applied on top (a delta entry with
     /// page 0 is a DELETE: page 0 is the superblock, never a record page).
-    fn open_v1(mut file: File, path: &Path, sb: &SuperBlock) -> std::io::Result<AugmemDb> {
+    fn open_v1_with_cipher(
+        mut file: File,
+        path: &Path,
+        sb: &SuperBlock,
+        cipher: Option<Arc<PageCipher>>,
+        generation: u64,
+        base_gen: u64,
+        delta_gen: u64,
+    ) -> std::io::Result<AugmemDb> {
         let (dir_start, dir_end, next_seq, commits) =
             (sb.base_start, sb.base_end, sb.next_seq, sb.commits);
         if dir_end <= dir_start
@@ -556,9 +782,20 @@ impl AugmemDb {
             return Err(corrupt("superblock directory extent is not page aligned"));
         }
         let mut dir: HashMap<(String, Vec<u8>), DirEnt> = HashMap::new();
-        read_dir_chain(&mut file, dir_start, dir_end, &mut |t, k, e| {
-            dir.insert((t, k), e);
-        })?;
+        read_dir_chain_with_cipher(
+            &mut file,
+            dir_start,
+            dir_end,
+            cipher.as_deref(),
+            if cipher.is_some() {
+                Some(base_gen)
+            } else {
+                None
+            },
+            &mut |t, k, e| {
+                dir.insert((t, k), e);
+            },
+        )?;
         let mut delta: HashMap<(String, Vec<u8>), Option<DirEnt>> = HashMap::new();
         if let Some((ds, de)) = sb.delta {
             if de <= ds || ds < dir_end || de % PAGE_LEN as u64 != 0 || ds % PAGE_LEN as u64 != 0 {
@@ -566,15 +803,26 @@ impl AugmemDb {
                     "superblock delta extent is not page aligned or precedes the base",
                 ));
             }
-            read_dir_chain(&mut file, ds, de, &mut |t, k, e| {
-                if e.page == 0 {
-                    dir.remove(&(t.clone(), k.clone()));
-                    delta.insert((t, k), None);
+            read_dir_chain_with_cipher(
+                &mut file,
+                ds,
+                de,
+                cipher.as_deref(),
+                if cipher.is_some() {
+                    Some(delta_gen)
                 } else {
-                    dir.insert((t.clone(), k.clone()), e);
-                    delta.insert((t, k), Some(e));
-                }
-            })?;
+                    None
+                },
+                &mut |t, k, e| {
+                    if e.page == 0 {
+                        dir.remove(&(t.clone(), k.clone()));
+                        delta.insert((t, k), None);
+                    } else {
+                        dir.insert((t.clone(), k.clone()), e);
+                        delta.insert((t, k), Some(e));
+                    }
+                },
+            )?;
         }
         let end = sb.end();
         Ok(AugmemDb {
@@ -590,6 +838,10 @@ impl AugmemDb {
             delta,
             health: Health::default(),
             archive_state: sb.archive,
+            cipher,
+            generation,
+            base_gen,
+            delta_gen,
         })
     }
 
@@ -728,7 +980,49 @@ impl AugmemDb {
             delta: HashMap::new(),
             health: Health::default(),
             archive_state: None,
+            cipher: None,
+            generation: 0,
+            base_gen: 0,
+            delta_gen: 0,
         })
+    }
+
+    /// v0.2.0: true when this handle uses per-page AEAD (`augmem.dbf v2`).
+    pub fn is_encrypted(&self) -> bool {
+        self.cipher.is_some()
+    }
+
+    /// v0.2.0: clone the in-process AEAD cipher handle for readonly snapshots
+    /// without re-reading key files or re-running Argon2id.
+    pub fn cipher_handle(&self) -> Option<Arc<PageCipher>> {
+        self.cipher.clone()
+    }
+
+    /// v0.2.0: usable payload bytes per page (4028 encrypted, 4064 unencrypted).
+    fn usable_payload(&self) -> usize {
+        if self.cipher.is_some() {
+            USABLE_ENC
+        } else {
+            PAGE_LEN - 32
+        }
+    }
+
+    fn encode_page_at(
+        cipher: Option<&PageCipher>,
+        page_id: u64,
+        page_gen: u64,
+        ptype: u8,
+        seq: u64,
+        frag: u16,
+        frags: u16,
+        payload: &[u8],
+    ) -> std::io::Result<Vec<u8>> {
+        if let Some(c) = cipher {
+            Ok(c.seal_page(page_id, page_gen, ptype, seq, frag, payload)?
+                .to_vec())
+        } else {
+            Ok(page_encode(ptype, seq, frag, frags, payload))
+        }
     }
 
     /// Anything after the current directory chain was never acked: truncate.
@@ -749,13 +1043,23 @@ impl AugmemDb {
         let mut f = &self.file;
         let mut buf = vec![0u8; PAGE_LEN];
         let mut blob: Vec<u8> = Vec::new();
-        let usable = PAGE_LEN - 32;
+        let usable = self.usable_payload();
         for i in 0..e.nfrags.max(1) as u64 {
-            f.seek(SeekFrom::Start((e.page as u64 + i) * PAGE_LEN as u64))?;
+            let page_id = e.page as u64 + i;
+            f.seek(SeekFrom::Start(page_id * PAGE_LEN as u64))?;
             f.read_exact(&mut buf)
                 .map_err(|_| corrupt("record page is short"))?;
-            let (ptype, seq, _, _, payload) =
-                page_decode(&buf).ok_or_else(|| corrupt("record page failed CRC"))?;
+            let (ptype, seq, payload) = if let Some(ref c) = self.cipher {
+                let (pt, s, _frag, page_gen, pl) = c.open_page(page_id, None, &buf)?;
+                if page_gen == 0 || page_gen > self.generation.saturating_add(1) {
+                    return Err(corrupt("record page generation out of bounds"));
+                }
+                (pt, s, pl)
+            } else {
+                let (pt, s, _, _, pl) =
+                    page_decode(&buf).ok_or_else(|| corrupt("record page failed CRC"))?;
+                (pt, s, pl)
+            };
             if ptype != T_DATA || seq as u32 != e.seq {
                 return Err(corrupt("directory entry does not match its page"));
             }
@@ -776,26 +1080,43 @@ impl AugmemDb {
         dir: &HashMap<(String, Vec<u8>), DirEnt>,
         at: u64,
     ) -> std::io::Result<u64> {
+        Self::append_dir_chain_with_cipher(file, dir, at, None, 0)
+    }
+
+    fn append_dir_chain_with_cipher(
+        file: &mut File,
+        dir: &HashMap<(String, Vec<u8>), DirEnt>,
+        at: u64,
+        cipher: Option<&PageCipher>,
+        page_gen: u64,
+    ) -> std::io::Result<u64> {
         if dir.is_empty() {
             return Ok(0);
         }
         let mut ents: Vec<(&(String, Vec<u8>), &DirEnt)> = dir.iter().collect();
         ents.sort_by_key(|(_, e)| e.seq);
-        let usable = PAGE_LEN - 32;
+        let usable = if cipher.is_some() {
+            USABLE_ENC
+        } else {
+            PAGE_LEN - 32
+        };
         let dir_start = at;
+        let mut cur_page_id = at / PAGE_LEN as u64;
         file.seek(SeekFrom::Start(at))?;
         let mut payload: Vec<u8> = Vec::with_capacity(usable);
         for ((t, k), e) in ents {
             let eb = DirEnt::entry_bytes(t.as_bytes(), k, e);
             if payload.len() + eb.len() > usable {
-                let p = page_encode(T_DIR, 0, 0, 0, &payload);
+                let p =
+                    Self::encode_page_at(cipher, cur_page_id, page_gen, T_DIR, 0, 0, 0, &payload)?;
                 file.write_all(&p)?;
+                cur_page_id += 1;
                 payload.clear();
             }
             payload.extend_from_slice(&eb);
         }
         if !payload.is_empty() {
-            let p = page_encode(T_DIR, 0, 0, 0, &payload);
+            let p = Self::encode_page_at(cipher, cur_page_id, page_gen, T_DIR, 0, 0, 0, &payload)?;
             file.write_all(&p)?;
         }
         Ok(dir_start)
@@ -841,7 +1162,8 @@ impl AugmemDb {
 
     pub fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> std::io::Result<()> {
         self.ensure_healthy()?;
-        if table.len() + key.len() + DIR_ENTRY_OVERHEAD > PAGE_LEN - 32 {
+        let usable = self.usable_payload();
+        if table.len() + key.len() + DIR_ENTRY_OVERHEAD > usable {
             return Err(corrupt("v1: table+key too large for a directory entry"));
         }
         if self.next_seq > u32::MAX as u64 {
@@ -857,16 +1179,30 @@ impl AugmemDb {
         self.next_seq += 1;
         // stage at the current end of the valid region (append-only)
         let page_idx = (self.tail / PAGE_LEN as u64) as u32;
-        let usable = PAGE_LEN - 32;
         let nfrags = u16::try_from(blob.len().div_ceil(usable).max(1))
             .map_err(|_| corrupt("v1: record too large for a u16 fragment count"))?;
         // L15: a failed write must not leave a torn record at the staging tail:
         // rewind so the next put overwrites it (a partial record followed by a
         // later COMMIT replays as a truncated value).
         let stage_start = self.tail;
+        let write_gen = if self.cipher.is_some() {
+            self.generation + 1
+        } else {
+            0
+        };
         self.file.seek(SeekFrom::Start(self.tail))?;
         for chunk in blob.chunks(usable) {
-            let p = page_encode(T_DATA, seq, 0, nfrags, chunk);
+            let page_id = self.tail / PAGE_LEN as u64;
+            let p = Self::encode_page_at(
+                self.cipher.as_deref(),
+                page_id,
+                write_gen,
+                T_DATA,
+                seq,
+                0,
+                nfrags,
+                chunk,
+            )?;
             if let Err(e) = self.fault_write(FaultOp::PutWrite, &p) {
                 self.tail = stage_start;
                 let _ = self.file.set_len(stage_start);
@@ -910,7 +1246,8 @@ impl AugmemDb {
     /// would be pure dead weight).
     pub fn del(&mut self, table: &str, key: &[u8]) -> std::io::Result<bool> {
         self.ensure_healthy()?;
-        if table.len() + key.len() + DIR_ENTRY_OVERHEAD > PAGE_LEN - 32 {
+        let usable = self.usable_payload();
+        if table.len() + key.len() + DIR_ENTRY_OVERHEAD > usable {
             return Err(corrupt("v1: table+key too large for a directory entry"));
         }
         if self.next_seq > u32::MAX as u64 {
@@ -930,7 +1267,22 @@ impl AugmemDb {
         payload.extend_from_slice(key);
         let seq = self.next_seq;
         self.next_seq += 1;
-        let p = page_encode(T_DEL, seq, 0, 1, &payload);
+        let write_gen = if self.cipher.is_some() {
+            self.generation + 1
+        } else {
+            0
+        };
+        let page_id = self.tail / PAGE_LEN as u64;
+        let p = Self::encode_page_at(
+            self.cipher.as_deref(),
+            page_id,
+            write_gen,
+            T_DEL,
+            seq,
+            0,
+            1,
+            &payload,
+        )?;
         let stage_start = self.tail;
         self.file.seek(SeekFrom::Start(self.tail))?;
         if let Err(e) = self.fault_write(FaultOp::Tombstone, &p) {
@@ -974,19 +1326,58 @@ impl AugmemDb {
         }
         let seq = self.next_seq;
         self.next_seq += 1;
-        let p = page_encode(T_COMMIT, seq, 0, 0, &seq.to_le_bytes());
+        let next_gen = if self.cipher.is_some() {
+            self.generation + 1
+        } else {
+            0
+        };
+        let commit_page_id = self.tail / PAGE_LEN as u64;
+        let p = Self::encode_page_at(
+            self.cipher.as_deref(),
+            commit_page_id,
+            next_gen,
+            T_COMMIT,
+            seq,
+            0,
+            0,
+            &seq.to_le_bytes(),
+        )?;
         self.file.seek(SeekFrom::Start(self.tail))?;
         self.fault_write(FaultOp::CommitPageWrite, &p)?;
         self.tail += PAGE_LEN as u64;
 
         // v1: directory chain after the commit page, superblock last.
         self.fault(FaultOp::ChainWrite)?;
-        let dir_start = Self::append_dir_chain(&mut self.file, &self.dir, self.tail)?;
+        let dir_start = Self::append_dir_chain_with_cipher(
+            &mut self.file,
+            &self.dir,
+            self.tail,
+            self.cipher.as_deref(),
+            next_gen,
+        )?;
         // L15: the end is where the chain write stopped, not the file length:
         // stale bytes past it must never become part of the sealed extent.
         let new_end = self.file.stream_position()?;
         self.seal_barrier(new_end)?;
-        let sb = super_page(dir_start, new_end, self.next_seq, self.commits + 1);
+        let new_base_gen = if self.cipher.is_some() && dir_start > 0 {
+            next_gen
+        } else {
+            0
+        };
+        let sb = if let Some(ref c) = self.cipher {
+            let meta = SuperBlock {
+                base_start: dir_start,
+                base_end: new_end,
+                next_seq: self.next_seq,
+                commits: self.commits + 1,
+                delta: None,
+                archive: self.archive_state,
+            };
+            c.seal_superblock(next_gen, &encode_aead_super(&meta, new_base_gen, 0))?
+                .to_vec()
+        } else {
+            super_page(dir_start, new_end, self.next_seq, self.commits + 1)
+        };
         self.file.seek(SeekFrom::Start(0))?;
         self.seal_write(&sb)?;
 
@@ -999,6 +1390,11 @@ impl AugmemDb {
         // delta-write: a full chain folds every delta into the base.
         self.base_end = self.commit_end;
         self.delta.clear();
+        if self.cipher.is_some() {
+            self.generation = next_gen;
+            self.base_gen = new_base_gen;
+            self.delta_gen = 0;
+        }
         Ok(())
     }
 
@@ -1045,17 +1441,38 @@ impl AugmemDb {
         }
         let seq = self.next_seq;
         self.next_seq += 1;
-        let p = page_encode(T_COMMIT, seq, 0, 0, &seq.to_le_bytes());
+        let next_gen = if self.cipher.is_some() {
+            self.generation + 1
+        } else {
+            0
+        };
+        let commit_page_id = self.tail / PAGE_LEN as u64;
+        let p = Self::encode_page_at(
+            self.cipher.as_deref(),
+            commit_page_id,
+            next_gen,
+            T_COMMIT,
+            seq,
+            0,
+            0,
+            &seq.to_le_bytes(),
+        )?;
         self.file.seek(SeekFrom::Start(self.tail))?;
         self.fault_write(FaultOp::CommitPageWrite, &p)?;
         self.tail += PAGE_LEN as u64;
 
         let delta_start = self.tail;
         self.fault(FaultOp::ChainWrite)?;
-        Self::append_delta_chain(&mut self.file, &self.delta, delta_start)?;
+        Self::append_delta_chain_with_cipher(
+            &mut self.file,
+            &self.delta,
+            delta_start,
+            self.cipher.as_deref(),
+            next_gen,
+        )?;
         let delta_end = self.file.stream_position()?;
         self.seal_barrier(delta_end)?;
-        let sb = super_page_v2(&SuperBlock {
+        let meta = SuperBlock {
             base_start: self.dir_start,
             base_end: self.base_end,
             next_seq: self.next_seq,
@@ -1066,13 +1483,23 @@ impl AugmemDb {
             // durably here). A full commit (super_page, v1 form) intentionally
             // writes no marker — the next delta commit re-states it.
             archive: self.archive_state,
-        });
+        };
+        let sb = if let Some(ref c) = self.cipher {
+            c.seal_superblock(next_gen, &encode_aead_super(&meta, self.base_gen, next_gen))?
+                .to_vec()
+        } else {
+            super_page_v2(&meta)
+        };
         self.file.seek(SeekFrom::Start(0))?;
         self.seal_write(&sb)?;
 
         self.commits += 1;
         self.commit_end = delta_end;
         self.tail = delta_end;
+        if self.cipher.is_some() {
+            self.generation = next_gen;
+            self.delta_gen = next_gen;
+        }
         Ok(())
     }
 
@@ -1084,14 +1511,21 @@ impl AugmemDb {
     /// Append the delta map as T_DIR pages. Deletes are entries with page 0.
     /// Keys are unique within the map, so in-chain order cannot matter; they
     /// are written sorted by (table,key) so the bytes are deterministic.
-    fn append_delta_chain(
+    fn append_delta_chain_with_cipher(
         file: &mut File,
         delta: &HashMap<(String, Vec<u8>), Option<DirEnt>>,
         at: u64,
+        cipher: Option<&PageCipher>,
+        page_gen: u64,
     ) -> std::io::Result<()> {
         let mut ents: Vec<(&(String, Vec<u8>), &Option<DirEnt>)> = delta.iter().collect();
         ents.sort_by(|a, b| a.0.cmp(b.0));
-        let usable = PAGE_LEN - 32;
+        let usable = if cipher.is_some() {
+            USABLE_ENC
+        } else {
+            PAGE_LEN - 32
+        };
+        let mut cur_page_id = at / PAGE_LEN as u64;
         file.seek(SeekFrom::Start(at))?;
         let mut payload: Vec<u8> = Vec::with_capacity(usable);
         for ((t, k), e) in ents {
@@ -1102,13 +1536,17 @@ impl AugmemDb {
             });
             let eb = DirEnt::entry_bytes(t.as_bytes(), k, &ent);
             if payload.len() + eb.len() > usable {
-                file.write_all(&page_encode(T_DIR, 0, 0, 0, &payload))?;
+                let p =
+                    Self::encode_page_at(cipher, cur_page_id, page_gen, T_DIR, 0, 0, 0, &payload)?;
+                file.write_all(&p)?;
+                cur_page_id += 1;
                 payload.clear();
             }
             payload.extend_from_slice(&eb);
         }
         if !payload.is_empty() {
-            file.write_all(&page_encode(T_DIR, 0, 0, 0, &payload))?;
+            let p = Self::encode_page_at(cipher, cur_page_id, page_gen, T_DIR, 0, 0, 0, &payload)?;
+            file.write_all(&p)?;
         }
         Ok(())
     }
@@ -1133,6 +1571,78 @@ impl AugmemDb {
         let file_len = self.file.metadata()?.len();
         if file_len <= self.commit_end {
             return Ok(0); // nothing appended since our last view
+        }
+        if let Some(ref cipher) = self.cipher {
+            let mut buf = vec![0u8; PAGE_LEN];
+            self.file.seek(SeekFrom::Start(0))?;
+            if self.file.read_exact(&mut buf).is_err() {
+                return Ok(0);
+            }
+            let Ok((new_gen, payload)) = cipher.decrypt_superblock_with_self(&buf) else {
+                return Ok(0);
+            };
+            // Anti-rollback: strictly require a newer authenticated superblock generation.
+            if new_gen <= self.generation {
+                return Ok(0);
+            }
+            let Some((sb, new_base_gen, new_delta_gen)) = parse_aead_super(&payload) else {
+                return Ok(0);
+            };
+            let (ds, de) = (sb.base_start, sb.end());
+            if de <= self.commit_end || de <= ds || de % PAGE_LEN as u64 != 0 || de > file_len {
+                return Ok(0);
+            }
+            let mut dir: HashMap<(String, Vec<u8>), DirEnt> = HashMap::new();
+            if read_dir_chain_with_cipher(
+                &mut self.file,
+                sb.base_start,
+                sb.base_end,
+                Some(cipher),
+                Some(new_base_gen),
+                &mut |t, k, e| {
+                    dir.insert((t, k), e);
+                },
+            )
+            .is_err()
+            {
+                return Ok(0);
+            }
+            let mut delta: HashMap<(String, Vec<u8>), Option<DirEnt>> = HashMap::new();
+            if let Some((xs, xe)) = sb.delta {
+                if read_dir_chain_with_cipher(
+                    &mut self.file,
+                    xs,
+                    xe,
+                    Some(cipher),
+                    Some(new_delta_gen),
+                    &mut |t, k, e| {
+                        if e.page == 0 {
+                            dir.remove(&(t.clone(), k.clone()));
+                            delta.insert((t, k), None);
+                        } else {
+                            dir.insert((t.clone(), k.clone()), e);
+                            delta.insert((t, k), Some(e));
+                        }
+                    },
+                )
+                .is_err()
+                {
+                    return Ok(0);
+                }
+            }
+            self.dir = dir;
+            self.delta = delta;
+            self.base_end = sb.base_end;
+            self.next_seq = self.next_seq.max(sb.next_seq);
+            self.commits = sb.commits;
+            self.dir_start = sb.base_start;
+            self.commit_end = de;
+            self.tail = de;
+            self.archive_state = sb.archive;
+            self.generation = new_gen;
+            self.base_gen = new_base_gen;
+            self.delta_gen = new_delta_gen;
+            return Ok(1);
         }
         // Pass 1: newest sealed superblock in the unseen region. PAGE 0 IS
         // ALWAYS IN the scan: the writer seals by REWRITING page 0 in place
@@ -1254,10 +1764,24 @@ impl AugmemDb {
         // pre-existing temp path created with wider mode).
         enforce_owner_only_fd(&nf)?;
         nf.set_len(0)?;
-        let mut sb = super_page(0, 0, 1, 0);
-        nf.write_all(&sb)?;
+        let new_cipher = match &self.cipher {
+            Some(c) => Some(Arc::new(c.rotate_for_compact()?)),
+            None => None,
+        };
+        let usable = if new_cipher.is_some() {
+            USABLE_ENC
+        } else {
+            PAGE_LEN - 32
+        };
+        let init_sb = if let Some(ref c) = new_cipher {
+            c.seal_superblock(1, &encode_aead_super(&SuperBlock::EMPTY, 0, 0))?
+                .to_vec()
+        } else {
+            super_page(0, 0, 1, 0)
+        };
+        nf.write_all(&init_sb)?;
 
-        let usable = PAGE_LEN - 32;
+        let compact_gen: u64 = if new_cipher.is_some() { 2 } else { 0 };
         let mut next_page: u64 = 1; // page 0 is the superblock
         let mut new_dir: HashMap<(String, Vec<u8>), DirEnt> = HashMap::new();
         let mut seq: u64 = 1;
@@ -1268,7 +1792,16 @@ impl AugmemDb {
                 .map_err(|_| corrupt("v1: record too large for a u16 fragment count"))?;
             let page_idx = next_page as u32;
             for chunk in blob.chunks(usable) {
-                let p = page_encode(T_DATA, seq, 0, nfrags, chunk);
+                let p = Self::encode_page_at(
+                    new_cipher.as_deref(),
+                    next_page,
+                    compact_gen,
+                    T_DATA,
+                    seq,
+                    0,
+                    nfrags,
+                    chunk,
+                )?;
                 nf.write_all(&p)?;
                 next_page += 1;
             }
@@ -1283,12 +1816,45 @@ impl AugmemDb {
             seq += 1;
         }
         // seal: COMMIT page, directory chain, superblock, fsync
-        let cp = page_encode(T_COMMIT, seq, 0, 0, &seq.to_le_bytes());
+        let cp = Self::encode_page_at(
+            new_cipher.as_deref(),
+            next_page,
+            compact_gen,
+            T_COMMIT,
+            seq,
+            0,
+            0,
+            &seq.to_le_bytes(),
+        )?;
         nf.write_all(&cp)?;
         let commit_at = nf.metadata()?.len();
-        let dir_start = Self::append_dir_chain(&mut nf, &new_dir, commit_at)?;
+        let dir_start = Self::append_dir_chain_with_cipher(
+            &mut nf,
+            &new_dir,
+            commit_at,
+            new_cipher.as_deref(),
+            compact_gen,
+        )?;
         let new_end = nf.metadata()?.len();
-        sb = super_page(dir_start, new_end, seq + 1, 1);
+        let new_base_gen = if new_cipher.is_some() && dir_start > 0 {
+            compact_gen
+        } else {
+            0
+        };
+        let sb = if let Some(ref c) = new_cipher {
+            let meta = SuperBlock {
+                base_start: dir_start,
+                base_end: new_end,
+                next_seq: seq + 1,
+                commits: 1,
+                delta: None,
+                archive: self.archive_state,
+            };
+            c.seal_superblock(compact_gen, &encode_aead_super(&meta, new_base_gen, 0))?
+                .to_vec()
+        } else {
+            super_page(dir_start, new_end, seq + 1, 1)
+        };
         nf.seek(SeekFrom::Start(0))?;
         nf.write_all(&sb)?;
         // Preserve any tighter owner-only mode from the source store (e.g. 0o400)
@@ -1318,6 +1884,12 @@ impl AugmemDb {
         self.tail = new_end;
         self.base_end = new_end;
         self.delta.clear();
+        self.cipher = new_cipher;
+        if self.cipher.is_some() {
+            self.generation = compact_gen;
+            self.base_gen = new_base_gen;
+            self.delta_gen = 0;
+        }
         if let Some(parent) = self.path.parent() {
             File::open(parent)?.sync_all()?;
         }
@@ -2158,6 +2730,83 @@ fn v0_full_decode(path: &Path) -> HashMap<(String, Vec<u8>), Vec<u8>> {
     map
 }
 
+/// Report from `encrypt_store()`: atomic offline migration from unencrypted v0/v1 to
+/// encrypted `augmem.dbf v2` per-page AEAD.
+#[derive(Debug, Clone)]
+pub struct EncryptReport {
+    pub live_records: usize,
+    pub old_bytes: u64,
+    pub new_bytes: u64,
+    pub store_uuid_hex: String,
+    pub kdf: &'static str,
+}
+
+const SUPER_AEAD_PAYLOAD_MAGIC: &[u8; 16] = b"augmem.dbf v2e\0\0";
+const SUPER_AEAD_PAYLOAD_LEN: usize = 104;
+
+pub(crate) fn encode_aead_super(
+    sb: &SuperBlock,
+    base_gen: u64,
+    delta_gen: u64,
+) -> [u8; SUPER_AEAD_PAYLOAD_LEN] {
+    let mut out = [0u8; SUPER_AEAD_PAYLOAD_LEN];
+    out[0..16].copy_from_slice(SUPER_AEAD_PAYLOAD_MAGIC);
+    out[16..24].copy_from_slice(&sb.base_start.to_le_bytes());
+    out[24..32].copy_from_slice(&sb.base_end.to_le_bytes());
+    out[32..40].copy_from_slice(&sb.next_seq.to_le_bytes());
+    out[40..48].copy_from_slice(&sb.commits.to_le_bytes());
+    let (ds, de) = sb.delta.unwrap_or((0, 0));
+    out[48..56].copy_from_slice(&ds.to_le_bytes());
+    out[56..64].copy_from_slice(&de.to_le_bytes());
+    let (af, ap, ar) = match sb.archive {
+        Some((present, rows)) => (1u64, present, rows),
+        None => (0u64, 0u64, 0u64),
+    };
+    out[64..72].copy_from_slice(&af.to_le_bytes());
+    out[72..80].copy_from_slice(&ap.to_le_bytes());
+    out[80..88].copy_from_slice(&ar.to_le_bytes());
+    out[88..96].copy_from_slice(&base_gen.to_le_bytes());
+    out[96..104].copy_from_slice(&delta_gen.to_le_bytes());
+    out
+}
+
+pub(crate) fn parse_aead_super(payload: &[u8]) -> Option<(SuperBlock, u64, u64)> {
+    if payload.len() != SUPER_AEAD_PAYLOAD_LEN || &payload[0..16] != SUPER_AEAD_PAYLOAD_MAGIC {
+        return None;
+    }
+    let u = |o: usize| u64::from_le_bytes(payload[o..o + 8].try_into().unwrap());
+    let base_start = u(16);
+    let base_end = u(24);
+    let next_seq = u(32);
+    let commits = u(40);
+    let ds = u(48);
+    let de = u(56);
+    let delta = if ds == 0 && de == 0 {
+        None
+    } else {
+        Some((ds, de))
+    };
+    let archive = match u(64) {
+        0 => None,
+        1 => Some((u(72), u(80))),
+        _ => return None,
+    };
+    let base_gen = u(88);
+    let delta_gen = u(96);
+    Some((
+        SuperBlock {
+            base_start,
+            base_end,
+            next_seq,
+            commits,
+            delta,
+            archive,
+        },
+        base_gen,
+        delta_gen,
+    ))
+}
+
 /// Report from compact(): what the rewrite achieved.
 #[derive(Debug, Clone)]
 pub struct CompactReport {
@@ -2273,12 +2922,23 @@ pub(crate) fn super_archive_state(payload: &[u8]) -> Option<(u64, u64)> {
 }
 
 /// Read one T_DIR chain [start, end) and hand every entry to `f` in order.
-/// A CRC failure or a non-DIR page inside the extent is refused (committed
+/// A CRC/AEAD failure or a non-DIR page inside the extent is refused (committed
 /// metadata is corrupt) -- the same rule open_v1 always applied.
 pub(crate) fn read_dir_chain(
     file: &mut File,
     start: u64,
     end: u64,
+    f: &mut dyn FnMut(String, Vec<u8>, DirEnt),
+) -> std::io::Result<()> {
+    read_dir_chain_with_cipher(file, start, end, None, None, f)
+}
+
+pub(crate) fn read_dir_chain_with_cipher(
+    file: &mut File,
+    start: u64,
+    end: u64,
+    cipher: Option<&PageCipher>,
+    expected_gen: Option<u64>,
     f: &mut dyn FnMut(String, Vec<u8>, DirEnt),
 ) -> std::io::Result<()> {
     // page 0 is always the superblock, never a T_DIR page.
@@ -2296,8 +2956,15 @@ pub(crate) fn read_dir_chain(
         file.seek(SeekFrom::Start(off))?;
         file.read_exact(&mut buf)
             .map_err(|_| corrupt("directory chain is short"))?;
-        let Some((ptype, _, _, _, payload)) = page_decode(&buf) else {
-            return Err(corrupt("directory page failed CRC"));
+        let (ptype, payload) = if let Some(c) = cipher {
+            let page_id = off / PAGE_LEN as u64;
+            let (pt, _, _, _, pl) = c.open_page(page_id, expected_gen, &buf)?;
+            (pt, pl)
+        } else {
+            let Some((pt, _, _, _, pl)) = page_decode(&buf) else {
+                return Err(corrupt("directory page failed CRC"));
+            };
+            (pt, pl)
         };
         if ptype != T_DIR {
             return Err(corrupt("directory extent holds a non-directory page"));
@@ -2313,6 +2980,139 @@ pub(crate) fn read_dir_chain(
 }
 
 impl AugmemDb {
+    /// v0.2.0: Offline atomic migration from an existing unencrypted v0/v1/delta-v2
+    /// `store.mdbx` to an encrypted `augmem.dbf v2` per-page AEAD `store.mdbx`.
+    /// - Acquires the exclusive writer lock (fails with `WouldBlock` if the engine is running).
+    /// - Refuses if the store is already encrypted (`AlreadyExists`).
+    /// - Writes every live record encrypted to a sibling temp file, fsyncs, atomically renames
+    ///   over `path`, and fsyncs the parent directory. On any failure before rename, removes the
+    ///   temp file and leaves the original store untouched.
+    pub fn encrypt_store(path: &Path, key: &KeySource) -> std::io::Result<EncryptReport> {
+        // Quick header check before open() so already-encrypted stores report a clear error.
+        {
+            let mut probe = File::open(path)?;
+            let mut hdr = [0u8; 4];
+            if probe.read_exact(&mut hdr).is_ok() && hdr == MAGIC_AEAD {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "augmemdb: store is already encrypted (augmem.dbf v2)",
+                ));
+            }
+        }
+        let src = Self::open(path)?;
+        let old_bytes = src.tail.max(src.file.metadata()?.len());
+        let mut items: Vec<(String, Vec<u8>, DirEnt)> = src
+            .dir
+            .iter()
+            .map(|((t, k), e)| (t.clone(), k.clone(), *e))
+            .collect();
+        items.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+
+        let tmp_name = format!(
+            "{}.encrypt-{}.tmp",
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("store.mdbx"),
+            std::process::id()
+        );
+        let tmp_path = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join(&tmp_name))
+            .unwrap_or_else(|| PathBuf::from(&tmp_name));
+
+        let target_mode = preserved_owner_mode_of(&src.file)?;
+        let res = (|| -> std::io::Result<EncryptReport> {
+            let mut nf = open_db_file_owner_only(&tmp_path)?;
+            nf.try_lock().map_err(std::io::Error::from)?;
+            enforce_owner_only_fd(&nf)?;
+            nf.set_len(0)?;
+
+            let cipher = PageCipher::create_new(key)?;
+            let init_sb =
+                cipher.seal_superblock(1, &encode_aead_super(&SuperBlock::EMPTY, 0, 0))?;
+            nf.write_all(&init_sb)?;
+
+            let gen: u64 = 2;
+            let mut next_page: u64 = 1;
+            let mut new_dir: HashMap<(String, Vec<u8>), DirEnt> = HashMap::new();
+            let mut seq: u64 = 1;
+            for (table, key_bytes, e) in &items {
+                let rec = src.decode_matching(table, key_bytes, e)?;
+                let blob = rec.encode();
+                let nfrags = u16::try_from(blob.len().div_ceil(USABLE_ENC).max(1))
+                    .map_err(|_| corrupt("v2: record too large for a u16 fragment count"))?;
+                let page_idx = next_page as u32;
+                for chunk in blob.chunks(USABLE_ENC) {
+                    let p = cipher.seal_page(next_page, gen, T_DATA, seq, 0, chunk)?;
+                    nf.write_all(&p)?;
+                    next_page += 1;
+                }
+                new_dir.insert(
+                    (rec.table, rec.key),
+                    DirEnt {
+                        page: page_idx,
+                        nfrags,
+                        seq: seq as u32,
+                    },
+                );
+                seq += 1;
+            }
+            let cp = cipher.seal_page(next_page, gen, T_COMMIT, seq, 0, &seq.to_le_bytes())?;
+            nf.write_all(&cp)?;
+            let commit_at = nf.metadata()?.len();
+            let dir_start = Self::append_dir_chain_with_cipher(
+                &mut nf,
+                &new_dir,
+                commit_at,
+                Some(&cipher),
+                gen,
+            )?;
+            let new_end = nf.metadata()?.len();
+            let base_gen = if dir_start > 0 { gen } else { 0 };
+            let meta = SuperBlock {
+                base_start: dir_start,
+                base_end: new_end,
+                next_seq: seq + 1,
+                commits: 1,
+                delta: None,
+                archive: src.archive_state,
+            };
+            let sb = cipher.seal_superblock(gen, &encode_aead_super(&meta, base_gen, 0))?;
+            nf.seek(SeekFrom::Start(0))?;
+            nf.write_all(&sb)?;
+            set_fd_mode(&nf, target_mode)?;
+            nf.sync_all()?;
+
+            let new_bytes = nf.metadata()?.len();
+            let live_records = new_dir.len();
+            std::fs::rename(&tmp_path, path)?;
+            Self::sync_parent_dir(path)?;
+            drop(nf);
+            drop(src);
+
+            // Post-rename read-only verification with the supplied key.
+            let verify = Self::open_readonly_with_key(path, Some(key))?;
+            if verify.len() != live_records {
+                return Err(corrupt(
+                    "encrypt-store post-rename verification record count mismatch",
+                ));
+            }
+            Ok(EncryptReport {
+                live_records,
+                old_bytes,
+                new_bytes,
+                store_uuid_hex: cipher.store_uuid_hex(),
+                kdf: key.kdf_name(),
+            })
+        })();
+
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        res
+    }
+
     /// delta-write: drop everything staged since the last seal. `put`/`del`
     /// update the in-memory directory immediately, so a live batch that fails
     /// between its first put and its commit would otherwise leave readers in
@@ -2327,7 +3127,8 @@ impl AugmemDb {
         if self.health.poisoned {
             return Ok(());
         }
-        let fresh = Self::open_locked(&self.path, self.file.try_clone()?)?;
+        let fresh =
+            Self::open_locked_with_cipher(&self.path, self.file.try_clone()?, self.cipher.clone())?;
         self.file = fresh.file;
         self.dir = fresh.dir;
         self.next_seq = fresh.next_seq;
@@ -2337,6 +3138,9 @@ impl AugmemDb {
         self.tail = fresh.tail;
         self.base_end = fresh.base_end;
         self.delta = fresh.delta;
+        self.generation = fresh.generation;
+        self.base_gen = fresh.base_gen;
+        self.delta_gen = fresh.delta_gen;
         Ok(())
     }
 
@@ -2355,10 +3159,19 @@ impl AugmemDb {
     /// (NotFound, InvalidData, PermissionDenied) is permanent and returned at
     /// once. `wait == 0` behaves exactly like `open()`.
     pub fn open_wait(path: &Path, wait: std::time::Duration) -> std::io::Result<AugmemDb> {
+        Self::open_wait_with_key(path, wait, None)
+    }
+
+    /// v0.2.0: `open_wait` with optional per-page AEAD key material.
+    pub fn open_wait_with_key(
+        path: &Path,
+        wait: std::time::Duration,
+        key: Option<&KeySource>,
+    ) -> std::io::Result<AugmemDb> {
         let deadline = std::time::Instant::now() + wait;
         let mut backoff = std::time::Duration::from_millis(10);
         loop {
-            match Self::open(path) {
+            match Self::open_with_key(path, key) {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     let now = std::time::Instant::now();
                     if now >= deadline {
@@ -2980,6 +3793,43 @@ mod owner_only_perm_tests {
         drop(_st);
         let _ = std::fs::remove_dir_all(&parent);
     }
+
+    #[test]
+    fn db_creation_compact_and_encrypt_store_stay_owner_only_0600_v2_aead() {
+        let root = tmp_dir("v2-aead");
+        let p_enc = root.join("enc.mdbx");
+        let key = KeySource::raw_key([0x42; 32]);
+
+        let mut db = AugmemDb::open_with_key(&p_enc, Some(&key)).unwrap();
+        assert_eq!(mode_of(&p_enc), 0o600, "new v2 AEAD DB must be 0600");
+        db.put("nodes", b"k1", b"aead-secret").unwrap();
+        db.commit().unwrap();
+        let old_uuid = *db.cipher_handle().unwrap().store_uuid();
+
+        db.compact(&root.join("enc-compact.tmp")).unwrap();
+        assert_eq!(mode_of(&p_enc), 0o600);
+        assert_ne!(*db.cipher_handle().unwrap().store_uuid(), old_uuid);
+        assert_eq!(db.get("nodes", b"k1"), Some(b"aead-secret".to_vec()));
+        drop(db);
+
+        let p_v1 = root.join("migrate.mdbx");
+        {
+            let mut v1 = AugmemDb::open(&p_v1).unwrap();
+            v1.put("nodes", b"m1", b"migrate-payload").unwrap();
+            v1.commit().unwrap();
+        }
+        std::fs::set_permissions(&p_v1, std::fs::Permissions::from_mode(0o644)).unwrap();
+        AugmemDb::encrypt_store(&p_v1, &key).unwrap();
+        assert_eq!(mode_of(&p_v1), 0o600);
+        let reopened = AugmemDb::open_readonly_with_key(&p_v1, Some(&key)).unwrap();
+        assert_eq!(
+            reopened.get("nodes", b"m1"),
+            Some(b"migrate-payload".to_vec())
+        );
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
@@ -2987,3 +3837,6 @@ include!("augmemdb_durability_tests.rs");
 
 #[cfg(test)]
 include!("augmemdb_powerloss_tests.rs");
+
+#[cfg(test)]
+include!("augmemdb_aead_tests.rs");
