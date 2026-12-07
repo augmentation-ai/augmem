@@ -22,6 +22,8 @@ pub mod chunk;
 pub mod coherence;
 pub mod consolidation;
 pub mod context;
+/// v0.2.0 native per-page AEAD encryption at rest (`augmem.dbf v2`).
+pub mod crypto;
 /// W3-P2 typed bi-temporal edges (derived tables, proposals, edge-seeded lane).
 pub mod edges;
 pub mod encode;

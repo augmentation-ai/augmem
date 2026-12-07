@@ -133,6 +133,16 @@ pub trait Backend: Send {
         None
     }
 
+    /// v0.2.0: in-process AEAD cipher handle for readonly snapshots (never leaves engine process).
+    fn snapshot_cipher(&self) -> Option<std::sync::Arc<crate::crypto::PageCipher>> {
+        None
+    }
+
+    /// v0.2.0: true when this store uses encrypted `augmem.dbf v2` per-page AEAD.
+    fn is_encrypted(&self) -> bool {
+        false
+    }
+
     fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>>;
 
     /// L15: STRICT point read. `get` reports a record that exists but cannot be
@@ -636,13 +646,41 @@ mod native {
 
     impl Native {
         pub fn readonly_file(path: &Path) -> Result<Self> {
+            Self::readonly_file_with_key(path, None)
+        }
+
+        pub fn readonly_file_with_key(
+            path: &Path,
+            key: Option<&crate::crypto::KeySource>,
+        ) -> Result<Self> {
             // L15: the writer rewrites page 0 (the superblock) in place with a plain
             // write(); a concurrent buffered read can observe it half-copied, which
             // surfaces as InvalidData although nothing is wrong on disk. Retry a few
             // times before treating it as corruption.
             let mut attempt = 0u32;
             let db = loop {
-                match AugmemDb::open_readonly(path) {
+                match AugmemDb::open_readonly_with_key(path, key) {
+                    Ok(db) => break db,
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData && attempt < 4 => {
+                        attempt += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(20 << attempt));
+                    }
+                    Err(e) => return Err(map_io("native readonly snapshot", e)),
+                }
+            };
+            Ok(Self {
+                db: std::cell::RefCell::new(db),
+                scratch_counts: Default::default(),
+            })
+        }
+
+        pub fn readonly_file_with_cipher(
+            path: &Path,
+            cipher: Option<std::sync::Arc<crate::crypto::PageCipher>>,
+        ) -> Result<Self> {
+            let mut attempt = 0u32;
+            let db = loop {
+                match AugmemDb::open_readonly_with_cipher(path, cipher.clone()) {
                     Ok(db) => break db,
                     Err(e) if e.kind() == std::io::ErrorKind::InvalidData && attempt < 4 => {
                         attempt += 1;
@@ -663,7 +701,16 @@ mod native {
 
         /// L15: `open` that rides out writer-lock contention for up to `wait`.
         pub fn open_wait(path: &Path, wait: std::time::Duration) -> Result<Self> {
-            let db = AugmemDb::open_wait(&path.join("store.mdbx"), wait)
+            Self::open_wait_with_key(path, wait, None)
+        }
+
+        /// v0.2.0: `open_wait` with optional per-page AEAD key material.
+        pub fn open_wait_with_key(
+            path: &Path,
+            wait: std::time::Duration,
+            key: Option<&crate::crypto::KeySource>,
+        ) -> Result<Self> {
+            let db = AugmemDb::open_wait_with_key(&path.join("store.mdbx"), wait, key)
                 .map_err(|e| map_io("native open", e))?;
             Ok(Native {
                 db: std::cell::RefCell::new(db),
@@ -675,6 +722,14 @@ mod native {
     impl Backend for Native {
         fn snapshot_path(&self) -> Option<std::path::PathBuf> {
             Some(self.db.borrow().path().to_path_buf())
+        }
+
+        fn snapshot_cipher(&self) -> Option<std::sync::Arc<crate::crypto::PageCipher>> {
+            self.db.borrow().cipher_handle()
+        }
+
+        fn is_encrypted(&self) -> bool {
+            self.db.borrow().is_encrypted()
         }
 
         fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -806,10 +861,45 @@ impl Store {
     pub fn snapshot_path(&self) -> Option<std::path::PathBuf> {
         self.backend.snapshot_path()
     }
+
+    /// v0.2.0: in-process AEAD cipher handle for readonly snapshots (isolated to engine process).
+    pub fn snapshot_cipher(&self) -> Option<std::sync::Arc<crate::crypto::PageCipher>> {
+        self.backend.snapshot_cipher()
+    }
+
+    /// v0.2.0: true when this store uses `augmem.dbf v2` per-page AEAD encryption at rest.
+    pub fn is_encrypted(&self) -> bool {
+        self.backend.is_encrypted()
+    }
+
     /// Independent committed read view. Never refresh during an index build:
     /// its stamp and rows must describe the same snapshot.
     pub fn open_native_readonly_file(path: &Path) -> Result<Self> {
-        let backend = Box::new(native::Native::readonly_file(path)?);
+        Self::open_native_readonly_file_with_key(path, None)
+    }
+
+    /// v0.2.0: independent committed read view with optional key material.
+    pub fn open_native_readonly_file_with_key(
+        path: &Path,
+        key: Option<&crate::crypto::KeySource>,
+    ) -> Result<Self> {
+        let backend = Box::new(native::Native::readonly_file_with_key(path, key)?);
+        Ok(Self {
+            backend,
+            backend_name: "native",
+            next_id: 0,
+            lock_enforce: lock_enforce_from_env(),
+            retrieval_dirty: Default::default(),
+            write_hook: None,
+        })
+    }
+
+    /// v0.2.0: independent committed read view reusing an already-unlocked engine cipher handle.
+    pub fn open_native_readonly_file_with_cipher(
+        path: &Path,
+        cipher: Option<std::sync::Arc<crate::crypto::PageCipher>>,
+    ) -> Result<Self> {
+        let backend = Box::new(native::Native::readonly_file_with_cipher(path, cipher)?);
         Ok(Self {
             backend,
             backend_name: "native",
@@ -876,10 +966,27 @@ impl Store {
         Self::open_native_wait(path, lock_wait_from_env())
     }
 
+    /// v0.2.0: open native store with optional per-page AEAD key material.
+    pub fn open_native_with_key(
+        path: &Path,
+        key: Option<&crate::crypto::KeySource>,
+    ) -> Result<Self> {
+        Self::open_native_wait_with_key(path, lock_wait_from_env(), key)
+    }
+
     /// L15: `open_native` that waits up to `wait` for the single-writer lock
     /// (contention is transient, `StoreError::Busy`) instead of failing at once,
     /// and fsyncs the parent directory of a newly created store directory.
     pub fn open_native_wait(path: &Path, wait: std::time::Duration) -> Result<Self> {
+        Self::open_native_wait_with_key(path, wait, None)
+    }
+
+    /// v0.2.0: `open_native_wait` with optional per-page AEAD key material.
+    pub fn open_native_wait_with_key(
+        path: &Path,
+        wait: std::time::Duration,
+        key: Option<&crate::crypto::KeySource>,
+    ) -> Result<Self> {
         Self::check_native_path(path)?;
         let existed = path.exists();
         crate::augmemdb::create_dir_owner_only(path)
@@ -890,7 +997,7 @@ impl Store {
                 StoreError::Backend(format!("sync parent of {}: {e}", path.display()))
             })?;
         }
-        let backend = Box::new(native::Native::open_wait(path, wait)?);
+        let backend = Box::new(native::Native::open_wait_with_key(path, wait, key)?);
         let mut s = Store {
             backend,
             backend_name: "native",

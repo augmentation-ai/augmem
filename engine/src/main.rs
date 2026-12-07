@@ -26,6 +26,7 @@ mod chunk;
 mod coherence;
 mod consolidation;
 mod context;
+mod crypto;
 mod edges;
 mod encode;
 mod envelope;
@@ -145,8 +146,13 @@ fn usage_text() -> String {
         "augmem {} -- local-first memory engine
 
 USAGE:
-  augmem start   [--store PATH] [--port N]   start the local HTTP API (loopback only)
-  augmem --mcp   [--store PATH]              run the Model Context Protocol server on stdio
+  augmem start   [--store PATH] [--port N] [--key-file PATH | --passphrase-file PATH]
+                                                start the local HTTP API (loopback only)
+  augmem --mcp   [--store PATH] [--key-file PATH | --passphrase-file PATH]
+                                                run the Model Context Protocol server on stdio
+  augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)
+                                                migrate unencrypted v1 store to encrypted augmem.dbf v2 (engine stopped)
+  augmem keygen  --out PATH                     generate a 0600 256-bit key file (never prints key bytes)
   augmem paths-backfill [--store PATH] [--dry-run] [--mark-only] [--readonly-file F] [--hash-only]
                                                 rebuild derived path/tier index tables (store offline)
   augmem edges-backfill [--store PATH] [--dry-run] [--readonly-file F] [--no-verify]
@@ -197,6 +203,8 @@ fn help(args: &[String]) -> ! {
         "encode" => "augmem encode [--store PATH] [--batch N] [--only-missing]\n                   [--dump-units PATH] [--fit-mu] [--sample N]\n\nEncode every live scoring unit in the selected native store with the configured encoder.\n--only-missing skips units that already carry this exact representation era.\n--dump-units writes the exact prepared text without invoking the encoder.\n--fit-mu embeds a deterministic sample and writes the configured centering mean.\nThis command does not support filtering by namespace.\n",
         "ingest" => "augmem ingest --from PATH.jsonl [--store PATH] [--conf PATH] [--batch N]\n\nIngest JSONL documents into a native store, applying configured classification and chunking.\n",
         "query" => "augmem query \"TEXT\" [--store PATH] [--k N] [--backend native]\n\nSearch the selected native store and return ranked evidence rows.\n",
+        "encrypt-store" => "augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)\n\nAtomically migrate an existing unencrypted v0/v1 store to encrypted augmem.dbf v2 (XChaCha20-Poly1305 per-page AEAD).\nStop the serving engine first; refuses if a writer lock is held or if the store is already encrypted.\nEnv alternatives: AUGMEM_KEY_FILE, AUGMEM_PASSPHRASE_FILE, AUGMEM_PASSPHRASE.\n",
+        "keygen" => "augmem keygen --out PATH\n\nGenerate a fresh 256-bit random key file (64 hex chars, mode 0600, refuses overwrite).\nNever prints key material to stdout or stderr.\n",
         _ => print_top_level_help(),
     };
     print!("{text}");
@@ -363,6 +371,113 @@ fn main() {
         .and_then(|p| p.parse().ok())
         .unwrap_or(wire::DEFAULT_PORT);
 
+    // Handle offline crypto admin subcommands before loading default process key config.
+    if verb == "keygen" {
+        let Some(out) = arg_value(&args, "--out") else {
+            eprintln!("augmem keygen: requires --out PATH");
+            std::process::exit(2);
+        };
+        if let Err(e) = crypto::generate_key_file(Path::new(&out)) {
+            eprintln!("augmem keygen: {e}");
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "generated": true,
+                "path": out,
+                "bits": 256,
+                "mode": "0600"
+            })
+        );
+        return;
+    }
+
+    if verb == "encrypt-store" {
+        let Some(store_arg) = arg_value(&args, "--store") else {
+            eprintln!("augmem encrypt-store: requires --store PATH");
+            std::process::exit(2);
+        };
+        let gen_key = arg_value(&args, "--generate-key");
+        let cli_key_file = arg_value(&args, "--key-file");
+        let cli_pass_file = arg_value(&args, "--passphrase-file");
+        let key = if let Some(gen_path) = &gen_key {
+            if cli_key_file.is_some() || cli_pass_file.is_some() {
+                eprintln!("augmem encrypt-store: --generate-key cannot be combined with --key-file or --passphrase-file");
+                std::process::exit(2);
+            }
+            if let Err(e) = crypto::generate_key_file(Path::new(gen_path)) {
+                eprintln!("augmem encrypt-store: cannot generate key file: {e}");
+                std::process::exit(1);
+            }
+            match crypto::KeySource::from_key_file(Path::new(gen_path)) {
+                Ok(k) => k,
+                Err(e) => {
+                    eprintln!("augmem encrypt-store: cannot load generated key file: {e}");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            match crypto::KeySource::from_cli_or_env(
+                cli_key_file.as_deref(),
+                cli_pass_file.as_deref(),
+            ) {
+                Ok(Some(k)) => k,
+                Ok(None) => {
+                    eprintln!("augmem encrypt-store: requires --key-file PATH, --passphrase-file PATH, --generate-key PATH, or AUGMEM_KEY_FILE / AUGMEM_PASSPHRASE_FILE / AUGMEM_PASSPHRASE");
+                    std::process::exit(2);
+                }
+                Err(e) => {
+                    eprintln!("augmem encrypt-store: {e}");
+                    std::process::exit(2);
+                }
+            }
+        };
+        let raw_path = PathBuf::from(&store_arg);
+        let file_path = if raw_path.is_dir() {
+            raw_path.join("store.mdbx")
+        } else {
+            raw_path
+        };
+        match augmemdb::AugmemDb::encrypt_store(&file_path, &key) {
+            Ok(rep) => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "encrypted": true,
+                        "format": "augmem.dbf v2",
+                        "cipher": "XChaCha20-Poly1305",
+                        "kdf": rep.kdf,
+                        "store_uuid": rep.store_uuid_hex,
+                        "live_records": rep.live_records,
+                        "old_bytes": rep.old_bytes,
+                        "new_bytes": rep.new_bytes,
+                    })
+                );
+            }
+            Err(e) => {
+                eprintln!("augmem encrypt-store: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // Resolve optional engine-process encryption key once from CLI flags or AUGMEM_* env.
+    // Key material stays strictly inside this engine process and never crosses HTTP or MCP.
+    let cli_key_file = arg_value(&args, "--key-file");
+    let cli_pass_file = arg_value(&args, "--passphrase-file");
+    let resolved_key =
+        match crypto::KeySource::from_cli_or_env(cli_key_file.as_deref(), cli_pass_file.as_deref())
+        {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("augmem: {e}");
+                std::process::exit(2);
+            }
+        };
+    let _ = PROCESS_KEY.set(resolved_key);
+
     match verb {
         "version" => {
             // It now reports the CONFIGURED choice, and `encoder_era` reports what the store at
@@ -391,6 +506,7 @@ fn main() {
                 serde_json::json!({
                     "engine": env!("CARGO_PKG_VERSION"),
                     "format_version": store::FORMAT_VERSION,
+                    "encrypted": st.is_encrypted(),
                     "encoder": configured,
                     "encoder_era": era,
                     "licence_blocker": encode::BLOCKER_ENC_LICENCE,
@@ -535,11 +651,14 @@ fn main() {
             let ro = arg_value(&args, "--readonly-file");
             let has = |f: &str| args.iter().any(|a| a == f);
             let mut st = match &ro {
-                Some(f) => store::Store::open_native_readonly_file(std::path::Path::new(f))
-                    .unwrap_or_else(|e| {
-                        eprintln!("edges-backfill: cannot open {f} read-only: {e}");
-                        std::process::exit(1)
-                    }),
+                Some(f) => store::Store::open_native_readonly_file_with_key(
+                    std::path::Path::new(f),
+                    process_key(),
+                )
+                .unwrap_or_else(|e| {
+                    eprintln!("edges-backfill: cannot open {f} read-only: {e}");
+                    std::process::exit(1)
+                }),
                 None => open_or_die(&store_path),
             };
             let dry = has("--dry-run") || ro.is_some();
@@ -672,11 +791,14 @@ fn main() {
             let ro = arg_value(&args, "--readonly-file");
             let has = |f: &str| args.iter().any(|a| a == f);
             let mut st = match &ro {
-                Some(f) => store::Store::open_native_readonly_file(std::path::Path::new(f))
-                    .unwrap_or_else(|e| {
-                        eprintln!("paths-backfill: cannot open {f} read-only: {e}");
-                        std::process::exit(1)
-                    }),
+                Some(f) => store::Store::open_native_readonly_file_with_key(
+                    std::path::Path::new(f),
+                    process_key(),
+                )
+                .unwrap_or_else(|e| {
+                    eprintln!("paths-backfill: cannot open {f} read-only: {e}");
+                    std::process::exit(1)
+                }),
                 None => open_or_die(&store_path),
             };
             if has("--hash-only") {
@@ -4550,8 +4672,14 @@ fn miss_note(c: index::MissClass) -> &'static str {
     }
 }
 
+static PROCESS_KEY: std::sync::OnceLock<Option<crypto::KeySource>> = std::sync::OnceLock::new();
+
+fn process_key() -> Option<&'static crypto::KeySource> {
+    PROCESS_KEY.get().and_then(Option::as_ref)
+}
+
 fn open_or_die(path: &Path) -> store::Store {
-    let opened = store::Store::open(path, 64);
+    let opened = store::Store::open_native_with_key(path, process_key());
     match opened {
         Ok(s) => s,
         Err(e) => {
