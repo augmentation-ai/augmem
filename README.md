@@ -85,7 +85,7 @@ Verify local hybrid retrieval directly on your own machine (zero proprietary ada
 
 ```bash
 curl -LO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
-PYTHONPATH=./python python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
+PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
 ```
 
 ### Standalone public `v0.1.0` clean-machine retrieval check (`$0.00`, public encoder only)
@@ -123,7 +123,7 @@ export AUGMEM_BIN="$PWD/augmem"
 # PEP-668 safe (Debian/Ubuntu/Arch/macOS Homebrew):
 python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
 # Or zero-install with stdlib-only Python client:
-PYTHONPATH=./python python3 examples/quickstart.py
+PYTHONPATH=./python/src python3 examples/quickstart.py
 ```
 
 ### Option B: Build from Source (Linux, macOS, Windows)
@@ -182,9 +182,9 @@ augmem --mcp --store ~/.augmem/memory.store
 
 ```bash
 curl -LO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
-PYTHONPATH=./python python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 20 --k 10
+PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 20 --k 10
 # Full 500-question run with resume & credential-guard skip counting:
-PYTHONPATH=./python python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
+PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
 ```
 
 It builds a fresh store per question from that question's haystack and reports `recall_any@k`: whether a gold evidence session is in the top-k (along with the `refused_credential_sessions` count from the built-in secret guard). This is a retrieval metric, not the QA score above.

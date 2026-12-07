@@ -30,7 +30,7 @@ export AUGMEM_BIN="$PWD/augmem"
 # PEP-668 safe (Debian/Ubuntu/Arch/macOS Homebrew):
 python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
 # Or zero-install:
-PYTHONPATH=./python python3 examples/quickstart.py
+PYTHONPATH=./python/src python3 examples/quickstart.py
 ```
 
 Building from source remains supported on Rust `1.100.1+` via `scripts/build.sh` (Windows model fetch: `.\scripts\fetch-models.ps1`).
