@@ -1,0 +1,53 @@
+# syntax=docker/dockerfile:1.7
+# Multi-stage clean-room build for augmem MCP stdio server (Glama / OCI compatible).
+# Loopback/stdio-only, non-root runtime, zero telemetry, zero bundled model weights.
+
+FROM rust:bookworm AS builder
+WORKDIR /src
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates pkg-config build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+    && rustup default 1.100.1
+
+COPY engine ./engine
+COPY encoder ./encoder
+COPY models-rs-kalm-ssd ./models-rs-kalm-ssd
+COPY v3 ./v3
+COPY vendor ./vendor
+COPY config ./config
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
+
+WORKDIR /src/engine
+ENV CARGO_TARGET_DIR=/src/target
+ENV RUSTFLAGS="--remap-path-prefix=/src=/build -C strip=symbols"
+RUN cargo build --locked --release --features v3-monolith --bin augmem \
+    && /src/target/release/augmem --help >/dev/null
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates libgcc-s1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin augmem \
+    && mkdir -p /data \
+    && chown 10001:10001 /data
+
+COPY --from=builder /src/target/release/augmem /usr/local/bin/augmem
+COPY --from=builder /src/LICENSE /usr/share/doc/augmem/LICENSE
+COPY --from=builder /src/NOTICE /usr/share/doc/augmem/NOTICE
+
+USER augmem
+WORKDIR /data
+VOLUME ["/data"]
+
+LABEL org.opencontainers.image.title="augmem" \
+      org.opencontainers.image.description="Local-first long-term memory engine for AI agents written in native Rust (MCP stdio)." \
+      org.opencontainers.image.url="https://github.com/augmentation-ai/augmem" \
+      org.opencontainers.image.source="https://github.com/augmentation-ai/augmem" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      io.modelcontextprotocol.server.name="io.github.augmentation-ai/augmem"
+
+ENTRYPOINT ["/usr/local/bin/augmem", "--mcp", "--store", "/data/augmem.store"]
