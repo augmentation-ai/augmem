@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (Unreleased)
+## 0.2.0 - 2026-12-07
 
 ### Encryption at Rest, Atomic Rekey & Key Memory Hygiene
 
@@ -9,6 +9,7 @@
 - **Key zeroization & best-effort memory locking:** `KeyBytes`, `KeySource`, and `PageCipher` implement `ZeroizeOnDrop` with volatile zeroing across all key structs and intermediate buffers, plus page-isolated best-effort `mlock`/`munlock` (and Linux `MADV_DONTDUMP`) on Unix without requiring elevated privileges or breaking cross-platform Linux/macOS/Windows builds.
 - **OS Keychain & Android Keystore custody:** Opt-in `--keychain` / `--old-keychain` / `--new-keychain` local custody (Linux Secret Service / `keyctl`, macOS Keychain via stdin-only `/usr/bin/security -i`, Windows current-user DPAPI, Android Keystore zeroizing bridge) with two-phase `:pending` crash recovery.
 - **Concurrent multi-client stdio MCP:** Multiple local IDE/agent MCP clients can share the same store path cleanly via per-call lock acquisition with bounded jittered backoff (`AUGMEM_MCP_LOCK_WAIT_MS`, default `5000ms`), warm in-process embedding encoders, and lock-free `initialize`/`tools/list`/`ping`.
+- **Opt-in loopback HTTP Bearer authentication:** Loopback HTTP server supports `--auth-token-file`, `AUGMEM_AUTH_TOKEN_FILE`, and `AUGMEM_AUTH_TOKEN` with constant-time verification, `Cache-Control: no-store` headers, and matching Python client support (`Memory(auth_token=..., auth_token_file=...)` plus strict loopback host resolution checks).
 
 ## 0.1.0
 

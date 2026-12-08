@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag label for archive naming (e.g. v0.1.0)'
+        description: 'Release tag label for archive naming (e.g. v0.2.0)'
         required: false
-        default: 'v0.1.0'
+        default: 'v0.2.0'
 
 permissions:
   contents: write
@@ -71,8 +71,8 @@ jobs:
           trap 'rm -rf "$STAGE"' EXIT
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "$STAGE/${{ matrix.bin_name }}"
           chmod 0755 "$STAGE/${{ matrix.bin_name }}"
-          cp LICENSE README.md MODELS.md SECURITY.md INTEGRATIONS.md "$STAGE/"
-          if [ -f RELEASE-NOTES-v0.1.0.md ]; then cp RELEASE-NOTES-v0.1.0.md "$STAGE/"; fi
+          cp LICENSE README.md CHANGELOG.md MODELS.md SECURITY.md INTEGRATIONS.md "$STAGE/"
+          if [ -f "RELEASE-NOTES-${TAG}.md" ]; then cp "RELEASE-NOTES-${TAG}.md" "$STAGE/"; fi
           mkdir -p "$STAGE/scripts" "$STAGE/examples" "$STAGE/bench"
           cp scripts/fetch-models.sh "$STAGE/scripts/fetch-models.sh"
           chmod 0755 "$STAGE/scripts/fetch-models.sh"
@@ -95,7 +95,7 @@ jobs:
           if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
           New-Item -ItemType Directory -Path $Stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" (Join-Path $Stage "${{ matrix.bin_name }}")
-          foreach ($f in @("LICENSE", "README.md", "MODELS.md", "SECURITY.md", "INTEGRATIONS.md", "RELEASE-NOTES-v0.1.0.md")) {
+          foreach ($f in @("LICENSE", "README.md", "CHANGELOG.md", "MODELS.md", "SECURITY.md", "INTEGRATIONS.md", "RELEASE-NOTES-$Tag.md")) {
             if (Test-Path $f) { Copy-Item $f $Stage }
           }
           New-Item -ItemType Directory -Path (Join-Path $Stage "scripts"), (Join-Path $Stage "examples"), (Join-Path $Stage "bench") | Out-Null
