@@ -429,6 +429,7 @@ fn authorize_method(method: &str, p: &Value) -> Result<(), RpcError> {
                         | "memory_save"
                         | "prompts/list"
                         | "prompts/get"
+                        | "vault_use"
                 )
             {
                 Ok(())
@@ -476,12 +477,22 @@ fn tools_list() -> Result<Value, RpcError> {
     {
         return Ok(json!({"tools":[]}));
     }
-    let tools = vec![
+    let mut tools = vec![
         json!({"name":"memory_context","description":"Native context retrieval using the same scoped V2/V3 context pipeline as HTTP /context.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"k":{"type":"integer","minimum":1,"maximum":32},"ns":{"type":"string"},"project_id":{"type":"string"},"exclude_ns":{"type":"string"},"render":{"type":"string","enum":["v2","v3"]},"budget_bytes":{"type":"integer","minimum":512,"maximum":32768},"session_id":{"type":"string"},"brief_id":{"type":"string"},"must_recall":{"type":"string"},"shown":{"type":"string"}},"required":["query"],"additionalProperties":false}}),
         json!({"name":"memory_query","description":"Legacy lexical BM25 query with judged results. This is not equivalent to memory_context or the V3 context pipeline.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"limit":{"type":"integer","minimum":1,"maximum":100},"p_floor":{"type":"number","minimum":0.0,"maximum":1.0},"ns":{"type":"string"},"project_id":{"type":"string"}},"required":["query"],"additionalProperties":false}}),
         json!({"name":"memory_save","description":"Save one memory node in the caller's configured ACL space; writes are stamped from trusted transport principal configuration.","inputSchema":{"type":"object","properties":{"namespace":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"mem_type":{"type":"string","description":"Writer classification: episodic, semantic, decision, rule, trait, observation, event, system_status or unknown; unrecognized labels remain unknown."},"type":{"type":"string","description":"Ingest-compatible alias for mem_type; conflicting values are rejected."},"importance":{"type":"number","minimum":0.0,"maximum":1.0},"memory_record":crate::memory_record::input_schema()},"required":["namespace","content"],"additionalProperties":false}}),
     ];
+    if configured_augvault_socket().is_some() {
+        tools.push(augvault::vault_use_schema());
+    }
     Ok(json!({"tools":tools}))
+}
+
+fn configured_augvault_socket() -> Option<String> {
+    std::env::var("AUGVAULT_SOCKET")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
 }
 
 fn tools_call(
@@ -526,6 +537,26 @@ fn tools_call(
             body
         }
         "memory_save" => dispatch_legacy(store, name, &args)?,
+        "vault_use" => {
+            authorize_method(name, &args)?;
+            let sock = configured_augvault_socket()
+                .ok_or_else(|| rpc_error(INVALID_PARAMS, "unknown tool: vault_use"))?;
+            let client = augvault::VaultIpcClient::new(sock);
+            match augvault::handle_vault_use_jsonrpc(&client, &args) {
+                Ok(val) => val,
+                Err(err) => {
+                    return Ok(tool_result(
+                        json!({
+                            "ok": false,
+                            "status": err.status_code(),
+                            "code": err.code_str(),
+                            "error": err.to_string(),
+                        }),
+                        true,
+                    ));
+                }
+            }
+        }
         _ => return Err(rpc_error(INVALID_PARAMS, format!("unknown tool: {name}"))),
     };
     Ok(tool_result_with_notice(
@@ -571,6 +602,25 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
             ],
             &["namespace", "content"],
         ),
+        "vault_use" => {
+            if configured_augvault_socket().is_none() {
+                return Err(rpc_error(INVALID_PARAMS, "unknown tool: vault_use"));
+            }
+            (
+                &[
+                    "cred_id",
+                    "action",
+                    "method",
+                    "url",
+                    "headers",
+                    "body",
+                    "timeout_ms",
+                    "target_dir",
+                    "ttl_secs",
+                ],
+                &["cred_id", "action"],
+            )
+        }
         _ => return Err(rpc_error(INVALID_PARAMS, format!("unknown tool: {name}"))),
     };
     if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {

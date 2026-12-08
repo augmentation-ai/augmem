@@ -78,6 +78,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "augvault"
+version = "0.3.0"
+dependencies = [
+ "argon2",
+ "blake3",
+ "chacha20poly1305",
+ "getrandom 0.3.4",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1919,6 +1933,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "augmem-nomic",
+ "augvault",
  "blake3",
  "chacha20poly1305",
  "ed25519-dalek",
