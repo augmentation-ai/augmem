@@ -10,9 +10,11 @@
 //!   `HttpTransport`; any `3xx` status on a credential-bearing call is rejected outright).
 //! - Supports `0600` `$file:` ephemeral credential drop inside a verified `0700` non-symlink dir,
 //!   returning only the `$file:<path>` handle (zero secret bytes in JSON output).
-//! - Scrubs any accidental secret echo (raw, URL-encoded, or Base64-encoded) from returned
-//!   status text, response headers, and body preview so ZERO secret bytes ever reach LLM or
-//!   workspace.
+//! - Scrubs accidental secret echoes (raw, URL-encoded, Base64, lowercase/uppercase hex, and
+//!   JSON \u00XX unicode escapes) from returned status text, response headers, and body preview.
+//!   Defaults credential-bearing body_preview to 512 bytes unless return_body=true is explicitly
+//!   requested. Residual risk (accepted): exact-match scrubbing cannot catch arbitrary custom
+//!   upstream encodings or cross-chunk splits, so callers must keep return_body=false by default.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -38,6 +40,7 @@ const PROXY_ENV_VARS: &[&str] = &[
     "all_proxy",
 ];
 
+pub const DEFAULT_BODY_PREVIEW_BYTES: usize = 512;
 const MAX_RESPONSE_BODY_BYTES: usize = 65_536;
 const DROP_DIR_ENV_VAR: &str = "AUGVAULT_DROP_DIR";
 
@@ -52,6 +55,9 @@ pub struct HttpBrokerRequest {
     pub body: Option<String>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+    /// Gate larger response body previews (>512 bytes) behind explicit opt-in (DeepSeek 4 V3).
+    #[serde(default)]
+    pub return_body: bool,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -91,6 +97,7 @@ pub struct VaultUseRequest {
 pub struct HttpBrokerResponse {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
+    pub content_length: usize,
     pub body_preview: String,
     pub redacted_echo_count: usize,
 }
@@ -305,6 +312,22 @@ pub fn scrub_secrets(input: &str, secrets: &[&str]) -> (String, usize) {
         let b64 = base64_encode(secret.as_bytes());
         if b64.len() >= 6 && b64 != secret {
             variants.push(b64);
+        }
+        let hex_lower = hex_encode(secret.as_bytes());
+        if hex_lower.len() >= 8 && hex_lower != secret {
+            let hex_upper = hex_lower.to_ascii_uppercase();
+            variants.push(hex_lower);
+            if hex_upper != secret {
+                variants.push(hex_upper);
+            }
+        }
+        let json_u_lower = json_unicode_escape(secret, false);
+        if json_u_lower.len() >= 12 && json_u_lower != secret {
+            variants.push(json_u_lower);
+        }
+        let json_u_upper = json_unicode_escape(secret, true);
+        if json_u_upper.len() >= 12 && json_u_upper != secret {
+            variants.push(json_u_upper);
         }
         for variant in variants {
             if variant.is_empty() {
@@ -546,9 +569,14 @@ impl VaultBroker {
                     clean_headers.insert(k.clone(), sv);
                 }
 
-                let truncated = truncate_utf8_prefix(&raw_reply.body, MAX_RESPONSE_BODY_BYTES);
-                let (clean_body, body_hits) = scrub_secrets(truncated, &secret_refs);
+                let body_cap = if http_req.return_body {
+                    MAX_RESPONSE_BODY_BYTES
+                } else {
+                    DEFAULT_BODY_PREVIEW_BYTES
+                };
+                let (scrubbed_full, body_hits) = scrub_secrets(&raw_reply.body, &secret_refs);
                 total_redactions = total_redactions.saturating_add(body_hits);
+                let clean_body = truncate_utf8_prefix(&scrubbed_full, body_cap).to_string();
 
                 Ok(VaultUseResponse {
                     ok: true,
@@ -557,6 +585,7 @@ impl VaultBroker {
                     result: BrokerResponse::Http(HttpBrokerResponse {
                         status: raw_reply.status,
                         headers: clean_headers,
+                        content_length: raw_reply.body.len(),
                         body_preview: clean_body,
                         redacted_echo_count: total_redactions,
                     }),
@@ -722,4 +751,21 @@ fn shred_ephemeral_file(path: &Path) {
         }
         let _ = fs::remove_file(path);
     }
+}
+
+fn json_unicode_escape(input: &str, uppercase: bool) -> String {
+    let mut out = String::with_capacity(input.len() * 6);
+    for ch in input.chars() {
+        let code = ch as u32;
+        if code <= 0xFFFF {
+            if uppercase {
+                out.push_str(&format!("\\u{:04X}", code));
+            } else {
+                out.push_str(&format!("\\u{:04x}", code));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }

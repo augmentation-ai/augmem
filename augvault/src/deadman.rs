@@ -21,9 +21,11 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{compiler_fence, Ordering};
 
+use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::db::Argon2Cost;
 use crate::{ct_eq, VaultError};
 
 /// Reason the vault transitioned to `Sealed`.
@@ -56,7 +58,23 @@ pub enum LockState {
 }
 
 /// Configuration for the Non-Destructive Dead-Man's Lock.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Derive a 32-byte Argon2id verifier for an owner emergency remote-seal token (DeepSeek 4 V6).
+pub fn hash_owner_token(
+    owner_token: &[u8],
+    salt: &[u8; 16],
+    cost: Argon2Cost,
+) -> Result<[u8; 32], VaultError> {
+    let params = Params::new(cost.m_cost_kib, cost.t_cost, cost.p_cost, Some(32)).map_err(|e| {
+        VaultError::CryptoFailure(format!("invalid owner token argon2 params: {e}"))
+    })?;
+    let a2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = Zeroizing::new([0u8; 32]);
+    a2.hash_password_into(owner_token, salt, out.as_mut())
+        .map_err(|e| VaultError::CryptoFailure(format!("owner token argon2 hash: {e}")))?;
+    Ok(*out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeadManConfig {
     /// Maximum allowed gap between peer heartbeats before automatic RAM zeroize + seal.
     pub heartbeat_timeout_ms: u64,
@@ -64,9 +82,41 @@ pub struct DeadManConfig {
     pub domain_violation_burst_limit: u32,
     /// Anomaly threshold before automatic seal.
     pub anomaly_limit: u32,
-    /// Optional BLAKE3-256 hash of the owner S25 emergency token for `remote_seal` and
-    /// `shred_device_key`.
+    /// Optional Argon2id verifier hash of the owner S25 emergency token (V6).
     pub remote_seal_token_hash: Option<[u8; 32]>,
+    /// 16-byte CSPRNG salt paired with `remote_seal_token_hash` (V6).
+    #[serde(default)]
+    pub remote_seal_token_salt: Option<[u8; 16]>,
+    /// Argon2id cost paired with `remote_seal_token_hash` (default 64 MiB / t=3 / p=1, V6).
+    #[serde(default)]
+    pub remote_seal_token_cost: Argon2Cost,
+    /// Consecutive failed unlock attempts allowed before exponential backoff engages (V7).
+    #[serde(default = "default_unlock_backoff_free_attempts")]
+    pub unlock_backoff_free_attempts: u32,
+    /// Base delay (ms) for exponential unlock failure backoff (default: 1_000 ms, V7).
+    #[serde(default = "default_unlock_backoff_base_ms")]
+    pub unlock_backoff_base_ms: u64,
+    /// Maximum delay (ms) for exponential unlock failure backoff (default: 60_000 ms, V7).
+    #[serde(default = "default_unlock_backoff_max_ms")]
+    pub unlock_backoff_max_ms: u64,
+    /// Persisted count of consecutive failed unlock attempts (reset on successful unlock, V7).
+    #[serde(default)]
+    pub failed_unlock_attempts: u32,
+    /// Earliest unix ms timestamp at which the next unlock attempt is permitted (V7).
+    #[serde(default)]
+    pub unlock_backoff_until_ms: u64,
+}
+
+fn default_unlock_backoff_free_attempts() -> u32 {
+    2
+}
+
+fn default_unlock_backoff_base_ms() -> u64 {
+    1_000
+}
+
+fn default_unlock_backoff_max_ms() -> u64 {
+    60_000
 }
 
 impl Default for DeadManConfig {
@@ -76,7 +126,32 @@ impl Default for DeadManConfig {
             domain_violation_burst_limit: 3,
             anomaly_limit: 5,
             remote_seal_token_hash: None,
+            remote_seal_token_salt: None,
+            remote_seal_token_cost: Argon2Cost::default(),
+            unlock_backoff_free_attempts: default_unlock_backoff_free_attempts(),
+            unlock_backoff_base_ms: default_unlock_backoff_base_ms(),
+            unlock_backoff_max_ms: default_unlock_backoff_max_ms(),
+            failed_unlock_attempts: 0,
+            unlock_backoff_until_ms: 0,
         }
+    }
+}
+
+impl DeadManConfig {
+    /// Configure the owner emergency remote-seal token using Argon2id + CSPRNG 16-byte salt (V6).
+    pub fn with_remote_seal_token(
+        mut self,
+        owner_token: &str,
+        cost: Argon2Cost,
+    ) -> Result<Self, VaultError> {
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt)
+            .map_err(|e| VaultError::CryptoFailure(format!("owner token salt rng: {e}")))?;
+        let digest = hash_owner_token(owner_token.as_bytes(), &salt, cost)?;
+        self.remote_seal_token_hash = Some(digest);
+        self.remote_seal_token_salt = Some(salt);
+        self.remote_seal_token_cost = cost;
+        Ok(self)
     }
 }
 
@@ -208,10 +283,58 @@ impl DeadManLock {
         self.key = Some(LockedMasterKey::new(key));
         self.domain_violation_count = 0;
         self.anomaly_count = 0;
+        self.config.failed_unlock_attempts = 0;
+        self.config.unlock_backoff_until_ms = 0;
         self.state = LockState::Unlocked {
             unlocked_at_unix_ms: now_ms,
             last_heartbeat_ms: now_ms,
         };
+    }
+
+    pub fn config(&self) -> &DeadManConfig {
+        &self.config
+    }
+
+    pub fn failed_unlock_attempts(&self) -> u32 {
+        self.config.failed_unlock_attempts
+    }
+
+    pub fn unlock_backoff_until_ms(&self) -> u64 {
+        self.config.unlock_backoff_until_ms
+    }
+
+    /// Rejects unlock attempts arriving during active exponential backoff (DeepSeek 4 V7).
+    pub fn check_unlock_backoff(&self, now_ms: u64) -> Result<(), VaultError> {
+        if now_ms < self.config.unlock_backoff_until_ms {
+            let wait_ms = self.config.unlock_backoff_until_ms.saturating_sub(now_ms);
+            return Err(VaultError::PermissionDenied(format!(
+                "unlock rate limited; retry after {wait_ms} ms"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Records a failed unlock attempt and advances exponential backoff (DeepSeek 4 V7).
+    /// Returns the applied delay in milliseconds (`0` while within free attempts).
+    pub fn record_unlock_failure(&mut self, now_ms: u64) -> u64 {
+        self.config.failed_unlock_attempts = self.config.failed_unlock_attempts.saturating_add(1);
+        if self.config.failed_unlock_attempts <= self.config.unlock_backoff_free_attempts {
+            return 0;
+        }
+        let exp = self
+            .config
+            .failed_unlock_attempts
+            .saturating_sub(self.config.unlock_backoff_free_attempts)
+            .saturating_sub(1)
+            .min(16);
+        let mult = 1u64 << exp;
+        let delay = self
+            .config
+            .unlock_backoff_base_ms
+            .saturating_mul(mult)
+            .min(self.config.unlock_backoff_max_ms);
+        self.config.unlock_backoff_until_ms = now_ms.saturating_add(delay);
+        delay
     }
 
     /// Deterministically zeroize `K_vault` in RAM and transition to `Sealed`.
@@ -327,13 +450,20 @@ impl DeadManLock {
     }
 
     fn verify_owner_token(&self, owner_token: &str) -> Result<(), VaultError> {
-        let Some(expected_hash) = self.config.remote_seal_token_hash else {
+        let (Some(expected_hash), Some(salt)) = (
+            self.config.remote_seal_token_hash,
+            self.config.remote_seal_token_salt,
+        ) else {
             return Err(VaultError::PermissionDenied(
                 "remote seal token not configured".to_string(),
             ));
         };
-        let actual_hash = blake3::hash(owner_token.as_bytes());
-        if !ct_eq(actual_hash.as_bytes(), &expected_hash) {
+        let actual_hash = Zeroizing::new(hash_owner_token(
+            owner_token.as_bytes(),
+            &salt,
+            self.config.remote_seal_token_cost,
+        )?);
+        if !ct_eq(actual_hash.as_slice(), &expected_hash) {
             return Err(VaultError::PermissionDenied(
                 "invalid owner remote seal token".to_string(),
             ));

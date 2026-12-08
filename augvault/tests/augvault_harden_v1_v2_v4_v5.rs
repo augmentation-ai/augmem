@@ -171,6 +171,7 @@ fn v1_multibyte_utf8_at_65536_boundary_truncates_safely_without_panic() {
                 headers: BTreeMap::new(),
                 body: None,
                 timeout_ms: 5_000,
+                return_body: true,
             }),
         };
 
@@ -238,6 +239,7 @@ fn v1_poisoned_mutex_and_transport_panic_do_not_brick_ipc_daemon() {
             headers: BTreeMap::new(),
             body: None,
             timeout_ms: 5_000,
+            return_body: true,
         }),
     };
     let err = client
@@ -273,6 +275,7 @@ fn v2_follow_redirects_false_and_all_3xx_rejected_including_same_origin() {
             headers: BTreeMap::new(),
             body: Some("{\"a\":1}".to_string()),
             timeout_ms: 5_000,
+            return_body: true,
         }),
     };
 

@@ -205,8 +205,10 @@ fn deadman_lock_zeroizes_ram_and_preserves_augvault_dbf_on_disk() {
         heartbeat_timeout_ms: 5_000,
         domain_violation_burst_limit: 2,
         anomaly_limit: 2,
-        remote_seal_token_hash: Some(*blake3::hash(owner_token.as_bytes()).as_bytes()),
-    };
+        ..DeadManConfig::default()
+    }
+    .with_remote_seal_token(owner_token, Argon2Cost::fast_for_tests())
+    .expect("hash owner token");
 
     let mut lock = DeadManLock::new(cfg, 1_000);
     assert!(!lock.is_unlocked());
@@ -319,6 +321,7 @@ fn broker_enforces_domain_pin_https_no_proxy_no_cross_origin_redirect_and_scrubs
             headers: BTreeMap::new(),
             body: Some("{}".to_string()),
             timeout_ms: 5_000,
+            return_body: true,
         }),
     };
     let resp = broker
@@ -355,6 +358,7 @@ fn broker_enforces_domain_pin_https_no_proxy_no_cross_origin_redirect_and_scrubs
             headers: BTreeMap::new(),
             body: None,
             timeout_ms: 5_000,
+            return_body: true,
         }),
     };
     let err = broker
@@ -404,6 +408,7 @@ fn broker_enforces_domain_pin_https_no_proxy_no_cross_origin_redirect_and_scrubs
             headers: BTreeMap::new(),
             body: None,
             timeout_ms: 5_000,
+            return_body: true,
         }),
     };
     let e1 = broker
@@ -618,8 +623,10 @@ fn live_unix_socket_ipc_ephemeral_drop_uid_mismatch_and_mcp_jsonrpc_bridge() {
             heartbeat_timeout_ms: 30_000,
             domain_violation_burst_limit: 3,
             anomaly_limit: 3,
-            remote_seal_token_hash: Some(*blake3::hash(owner_token.as_bytes()).as_bytes()),
-        },
+            ..DeadManConfig::default()
+        }
+        .with_remote_seal_token(owner_token, Argon2Cost::fast_for_tests())
+        .expect("hash owner token"),
         now_unix_ms(),
     );
     let biometric = BiometricGate::new(

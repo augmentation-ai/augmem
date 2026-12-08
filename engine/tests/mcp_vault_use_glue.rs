@@ -206,8 +206,10 @@ fn mcp_vault_use_hidden_when_unset_and_bridges_live_augvaultd_when_configured() 
             heartbeat_timeout_ms: 30_000,
             domain_violation_burst_limit: 3,
             anomaly_limit: 3,
-            remote_seal_token_hash: Some(*blake3::hash(owner_token.as_bytes()).as_bytes()),
-        },
+            ..DeadManConfig::default()
+        }
+        .with_remote_seal_token(owner_token, Argon2Cost::fast_for_tests())
+        .expect("hash owner token"),
         now_unix_ms(),
     );
     let biometric = BiometricGate::new(

@@ -15,7 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,6 +33,7 @@ use crate::deadman::{DeadManLock, LockReason, LockState};
 use crate::{now_unix_ms, VaultError};
 
 pub const MAX_IPC_FRAME_BYTES: usize = 256 * 1024;
+pub const MAX_CONCURRENT_IPC_CONNS: usize = 16;
 
 /// Verify the peer UID on a connected Unix domain socket using kernel credentials.
 /// Fails closed on any OS error or UID mismatch.
@@ -252,6 +253,7 @@ impl VaultDaemonState {
                     .map_err(|e| VaultError::IpcProtocol(format!("encode metadata: {e}")))
             }
             "unlock" => {
+                self.deadman.check_unlock_backoff(now_ms)?;
                 let pass = req
                     .params
                     .get("passphrase")
@@ -259,7 +261,13 @@ impl VaultDaemonState {
                     .ok_or_else(|| VaultError::InvalidInput("missing passphrase".to_string()))?;
                 let pass_buf = Zeroizing::new(pass.as_bytes().to_vec());
                 let db = VaultDb::open_readonly_envelope(&self.db_path)?;
-                let key = db.verify_passphrase(&pass_buf)?;
+                let key = match db.verify_passphrase(&pass_buf) {
+                    Ok(k) => k,
+                    Err(err) => {
+                        self.deadman.record_unlock_failure(now_ms);
+                        return Err(err);
+                    }
+                };
                 self.deadman.unlock(*key, now_ms);
                 self.db = Some(db);
                 Ok(json!({
@@ -275,17 +283,19 @@ impl VaultDaemonState {
                 Ok(json!({ "sealed": true, "vault_dbf_intact": self.db_path.is_file() }))
             }
             "remote_seal" => {
-                let token = req
-                    .params
-                    .get("owner_token")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| VaultError::InvalidInput("missing owner_token".to_string()))?;
+                let token = Zeroizing::new(
+                    req.params
+                        .get("owner_token")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| VaultError::InvalidInput("missing owner_token".to_string()))?
+                        .to_string(),
+                );
                 let actor = req
                     .params
                     .get("actor")
                     .and_then(Value::as_str)
                     .unwrap_or("owner_s25");
-                self.deadman.remote_seal(token, actor, now_ms)?;
+                self.deadman.remote_seal(token.as_str(), actor, now_ms)?;
                 self.biometric.invalidate_all();
                 self.broker.shred_all_drops();
                 Ok(json!({
@@ -295,11 +305,13 @@ impl VaultDaemonState {
                 }))
             }
             "shred_device_key" => {
-                let token = req
-                    .params
-                    .get("owner_token")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| VaultError::InvalidInput("missing owner_token".to_string()))?;
+                let token = Zeroizing::new(
+                    req.params
+                        .get("owner_token")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| VaultError::InvalidInput("missing owner_token".to_string()))?
+                        .to_string(),
+                );
                 let path_str = req
                     .params
                     .get("device_key_path")
@@ -321,7 +333,7 @@ impl VaultDaemonState {
                     ));
                 }
                 self.deadman
-                    .shred_device_key(token, &dev_path, actor, now_ms)?;
+                    .shred_device_key(token.as_str(), &dev_path, actor, now_ms)?;
                 self.biometric.invalidate_all();
                 self.broker.shred_all_drops();
                 Ok(json!({
@@ -462,13 +474,38 @@ impl VaultIpcServer {
         Arc::clone(&self.stop_flag)
     }
 
-    /// Run accept loop until `stop_flag` is set. On exit, seals RAM key and unlinks socket
-    /// (NEVER deleting `augvault.dbf`).
+    /// Run accept loop until `stop_flag` is set. Dispatches each accepted connection onto a
+    /// bounded worker thread and runs Argon2id `unlock` KDF off-mutex so slow clients or KDF
+    /// work never block `ping` / `status` (DeepSeek 4 V7). On exit, seals RAM key and unlinks
+    /// socket (NEVER deleting `augvault.dbf`).
     pub fn serve_until_stopped(&self) -> Result<(), VaultError> {
+        let active_conns = Arc::new(AtomicUsize::new(0));
         while !self.stop_flag.load(Ordering::SeqCst) {
             match self.listener.accept() {
-                Ok((stream, _addr)) => {
-                    let _ = self.handle_connection(stream);
+                Ok((mut stream, _addr)) => {
+                    let prev = active_conns.fetch_add(1, Ordering::SeqCst);
+                    if prev >= MAX_CONCURRENT_IPC_CONNS {
+                        active_conns.fetch_sub(1, Ordering::SeqCst);
+                        let resp = err_response(
+                            "0",
+                            VaultError::IpcProtocol(
+                                "daemon busy: too many concurrent IPC clients".to_string(),
+                            ),
+                        );
+                        let _ = write_json_line(&mut stream, &resp);
+                        continue;
+                    }
+                    let state = Arc::clone(&self.state);
+                    let active = Arc::clone(&active_conns);
+                    let spawn_res = std::thread::Builder::new()
+                        .name("augvault-ipc-worker".to_string())
+                        .spawn(move || {
+                            let _ = handle_connection_shared(&state, stream);
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    if spawn_res.is_err() {
+                        active_conns.fetch_sub(1, Ordering::SeqCst);
+                    }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10));
@@ -477,6 +514,12 @@ impl VaultIpcServer {
                     return Err(VaultError::Io(format!("accept unix socket: {e}")));
                 }
             }
+        }
+        for _ in 0..20 {
+            if active_conns.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -487,83 +530,160 @@ impl VaultIpcServer {
         let _ = fs::remove_file(&self.socket_path);
         Ok(())
     }
+}
 
-    fn handle_connection(&self, mut stream: UnixStream) -> Result<(), VaultError> {
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
-        let actual_uid = query_peer_uid(&stream)?;
-        let expected_uid = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .expected_uid;
-
+fn handle_unlock_off_mutex(
+    state: &Arc<Mutex<VaultDaemonState>>,
+    req: &IpcRequest,
+    actual_uid: u32,
+) -> IpcResponse {
+    let now_ms = now_unix_ms();
+    let pass_buf = match req.params.get("passphrase").and_then(Value::as_str) {
+        Some(p) => Zeroizing::new(p.as_bytes().to_vec()),
+        None => {
+            return err_response(
+                &req.id,
+                VaultError::InvalidInput("missing passphrase".to_string()),
+            );
+        }
+    };
+    let db_path = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let expected_uid = guard.expected_uid;
         if actual_uid != expected_uid {
-            {
-                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .deadman
-                    .record_uid_mismatch(expected_uid, actual_uid, now_unix_ms());
-                guard.biometric.invalidate_all();
-                guard.broker.shred_all_drops();
-            }
-            let resp = err_response(
-                "0",
+            guard
+                .deadman
+                .record_uid_mismatch(expected_uid, actual_uid, now_ms);
+            guard.biometric.invalidate_all();
+            guard.broker.shred_all_drops();
+            return err_response(
+                &req.id,
                 VaultError::PermissionDenied(format!(
                     "peer UID mismatch: expected {expected_uid}, got {actual_uid}"
                 )),
             );
-            let _ = write_json_line(&mut stream, &resp);
-            return Ok(());
         }
+        if let Err(err) = guard.deadman.check_unlock_backoff(now_ms) {
+            return err_response(&req.id, err);
+        }
+        guard.db_path.clone()
+    };
 
-        let reader_stream = stream
-            .try_clone()
-            .map_err(|e| VaultError::Io(format!("clone socket stream: {e}")))?;
-        let reader = BufReader::new(reader_stream);
-        let mut limited = reader.take((MAX_IPC_FRAME_BYTES + 1) as u64);
-        let mut line = String::new();
-        let n = limited
-            .read_line(&mut line)
-            .map_err(|e| VaultError::Io(format!("read ipc line: {e}")))?;
-        if n == 0 {
-            return Ok(());
+    let kdf_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let db = VaultDb::open_readonly_envelope(&db_path)?;
+        let key = db.verify_passphrase(&pass_buf)?;
+        Ok::<(VaultDb, Zeroizing<[u8; 32]>), VaultError>((db, key))
+    }));
+
+    match kdf_result {
+        Ok(Ok((db, key))) => {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            let finish_ms = now_unix_ms();
+            guard.deadman.unlock(*key, finish_ms);
+            guard.db = Some(db);
+            IpcResponse {
+                id: req.id.clone(),
+                ok: true,
+                result: Some(json!({
+                    "unlocked": true,
+                    "mlocked": guard.deadman.is_mlocked(),
+                    "record_count": guard.db.as_ref().map_or(0, VaultDb::record_count),
+                })),
+                error: None,
+            }
         }
-        if line.len() > MAX_IPC_FRAME_BYTES {
+        Ok(Err(err)) => {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.deadman.record_unlock_failure(now_unix_ms());
+            err_response(&req.id, err)
+        }
+        Err(_) => {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.deadman.record_unlock_failure(now_unix_ms());
+            err_response(
+                &req.id,
+                VaultError::IpcProtocol("daemon unlock worker panicked (recovered)".to_string()),
+            )
+        }
+    }
+}
+
+fn handle_connection_shared(
+    state: &Arc<Mutex<VaultDaemonState>>,
+    mut stream: UnixStream,
+) -> Result<(), VaultError> {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let actual_uid = query_peer_uid(&stream)?;
+    let expected_uid = state.lock().unwrap_or_else(|e| e.into_inner()).expected_uid;
+
+    if actual_uid != expected_uid {
+        {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .deadman
+                .record_uid_mismatch(expected_uid, actual_uid, now_unix_ms());
+            guard.biometric.invalidate_all();
+            guard.broker.shred_all_drops();
+        }
+        let resp = err_response(
+            "0",
+            VaultError::PermissionDenied(format!(
+                "peer UID mismatch: expected {expected_uid}, got {actual_uid}"
+            )),
+        );
+        let _ = write_json_line(&mut stream, &resp);
+        return Ok(());
+    }
+
+    let reader_stream = stream
+        .try_clone()
+        .map_err(|e| VaultError::Io(format!("clone socket stream: {e}")))?;
+    let reader = BufReader::new(reader_stream);
+    let mut limited = reader.take((MAX_IPC_FRAME_BYTES + 1) as u64);
+    let mut line = String::new();
+    let n = limited
+        .read_line(&mut line)
+        .map_err(|e| VaultError::Io(format!("read ipc line: {e}")))?;
+    if n == 0 {
+        return Ok(());
+    }
+    if line.len() > MAX_IPC_FRAME_BYTES {
+        let resp = err_response(
+            "0",
+            VaultError::IpcProtocol("IPC frame exceeds 256 KiB limit".to_string()),
+        );
+        return write_json_line(&mut stream, &resp);
+    }
+
+    let req: IpcRequest = match serde_json::from_str(&line) {
+        Ok(r) => r,
+        Err(e) => {
             let resp = err_response(
                 "0",
-                VaultError::IpcProtocol("IPC frame exceeds 256 KiB limit".to_string()),
+                VaultError::IpcProtocol(format!("malformed IPC JSON: {e}")),
             );
             return write_json_line(&mut stream, &resp);
         }
+    };
 
-        let req: IpcRequest = match serde_json::from_str(&line) {
+    let resp = if req.method == "unlock" {
+        handle_unlock_off_mutex(state, &req, actual_uid)
+    } else {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            guard.handle_request(&req, actual_uid, now_unix_ms())
+        })) {
             Ok(r) => r,
-            Err(e) => {
-                let resp = err_response(
-                    "0",
-                    VaultError::IpcProtocol(format!("malformed IPC JSON: {e}")),
-                );
-                return write_json_line(&mut stream, &resp);
-            }
-        };
-
-        let resp = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                guard.handle_request(&req, actual_uid, now_unix_ms())
-            })) {
-                Ok(r) => r,
-                Err(_) => err_response(
-                    &req.id,
-                    VaultError::IpcProtocol("daemon request panicked (recovered)".to_string()),
-                ),
-            }
-        };
-        write_json_line(&mut stream, &resp)
-    }
+            Err(_) => err_response(
+                &req.id,
+                VaultError::IpcProtocol("daemon request panicked (recovered)".to_string()),
+            ),
+        }
+    };
+    write_json_line(&mut stream, &resp)
 }
 
 fn write_json_line(stream: &mut UnixStream, resp: &IpcResponse) -> Result<(), VaultError> {
