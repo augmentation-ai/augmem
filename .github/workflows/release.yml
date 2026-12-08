@@ -12,7 +12,7 @@ on:
         default: 'v0.3.0'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -52,49 +52,68 @@ jobs:
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          WORKSPACE_DIR: ${{ github.workspace }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
           RUSTUP_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-          export RUSTFLAGS="--remap-path-prefix=${{ github.workspace }}=/build --remap-path-prefix=${{ runner.temp }}=/tmp --remap-path-prefix=${CARGO_DIR}=/cargo --remap-path-prefix=${RUSTUP_DIR}=/rustup -C strip=symbols"
+          export RUSTFLAGS="--remap-path-prefix=${WORKSPACE_DIR}=/build --remap-path-prefix=${RUNNER_TEMP_DIR}=/tmp --remap-path-prefix=${CARGO_DIR}=/cargo --remap-path-prefix=${RUSTUP_DIR}=/rustup -C strip=symbols"
           cd engine
-          cargo build --locked --release --target "${{ matrix.target }}" --features v3-monolith --bin augmem
+          cargo build --locked --release --target "${TARGET}" --features v3-monolith --bin augmem
 
       - name: Package release archive (Unix tar.gz)
         if: matrix.archive == 'tar.gz'
         shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          ARCH_NAME="augmem-${TAG}-${{ matrix.target }}.tar.gz"
+          if [[ ! "${TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || [[ "${TAG}" == *".."* ]]; then
+            echo "error: invalid release tag: ${TAG}" >&2
+            exit 2
+          fi
+          ARCH_NAME="augmem-${TAG}-${TARGET}.tar.gz"
           STAGE="$(mktemp -d)"
           trap 'rm -rf "$STAGE"' EXIT
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "$STAGE/${{ matrix.bin_name }}"
-          chmod 0755 "$STAGE/${{ matrix.bin_name }}"
-          cp LICENSE README.md CHANGELOG.md MODELS.md SECURITY.md INTEGRATIONS.md "$STAGE/"
-          if [ -f "RELEASE-NOTES-${TAG}.md" ]; then cp "RELEASE-NOTES-${TAG}.md" "$STAGE/"; fi
-          mkdir -p "$STAGE/scripts" "$STAGE/examples" "$STAGE/bench"
-          cp scripts/fetch-models.sh "$STAGE/scripts/fetch-models.sh"
-          chmod 0755 "$STAGE/scripts/fetch-models.sh"
-          cp -R python "$STAGE/python"
-          cp -R templates "$STAGE/templates"
-          cp examples/quickstart.py "$STAGE/examples/quickstart.py"
-          cp bench/longmemeval_retrieval.py "$STAGE/bench/longmemeval_retrieval.py"
+          cp "target/${TARGET}/release/${BIN_NAME}" "${STAGE}/${BIN_NAME}"
+          chmod 0755 "${STAGE}/${BIN_NAME}"
+          cp LICENSE README.md CHANGELOG.md MODELS.md SECURITY.md INTEGRATIONS.md "${STAGE}/"
+          if [ -f "RELEASE-NOTES-${TAG}.md" ]; then cp "RELEASE-NOTES-${TAG}.md" "${STAGE}/"; fi
+          mkdir -p "${STAGE}/scripts" "${STAGE}/examples" "${STAGE}/bench"
+          cp scripts/fetch-models.sh "${STAGE}/scripts/fetch-models.sh"
+          chmod 0755 "${STAGE}/scripts/fetch-models.sh"
+          cp -R python "${STAGE}/python"
+          cp -R templates "${STAGE}/templates"
+          cp examples/quickstart.py "${STAGE}/examples/quickstart.py"
+          cp bench/longmemeval_retrieval.py "${STAGE}/bench/longmemeval_retrieval.py"
           mkdir -p dist
-          tar -C "$STAGE" -czf "dist/${ARCH_NAME}" .
+          tar -C "${STAGE}" -czf "dist/${ARCH_NAME}" .
           (cd dist && shasum -a 256 "${ARCH_NAME}" > "${ARCH_NAME}.sha256")
 
       - name: Package release archive (Windows zip)
         if: matrix.archive == 'zip'
         shell: pwsh
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
           $ErrorActionPreference = "Stop"
-          $Tag = "${{ github.event.inputs.tag || github.ref_name }}"
-          $ArchName = "augmem-$Tag-${{ matrix.target }}.zip"
+          $Tag = $env:TAG
+          $Target = $env:TARGET
+          $BinName = $env:BIN_NAME
+          if ($Tag -notmatch '^v[0-9A-Za-z._-]+$' -or $Tag.Contains('..')) {
+            throw "invalid release tag: $Tag"
+          }
+          $ArchName = "augmem-$Tag-$Target.zip"
           $Stage = Join-Path $env:RUNNER_TEMP "augmem-stage"
           if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
           New-Item -ItemType Directory -Path $Stage | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" (Join-Path $Stage "${{ matrix.bin_name }}")
+          Copy-Item "target/$Target/release/$BinName" (Join-Path $Stage $BinName)
           foreach ($f in @("LICENSE", "README.md", "CHANGELOG.md", "MODELS.md", "SECURITY.md", "INTEGRATIONS.md", "RELEASE-NOTES-$Tag.md")) {
             if (Test-Path $f) { Copy-Item $f $Stage }
           }
@@ -114,25 +133,41 @@ jobs:
       - name: Smoke test unpacked binary (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ ! "${TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || [[ "${TAG}" == *".."* ]]; then
+            echo "error: invalid release tag: ${TAG}" >&2
+            exit 2
+          fi
           VERIFY="$(mktemp -d)"
           trap 'rm -rf "$VERIFY"' EXIT
-          tar -xzf "dist/augmem-${TAG}-${{ matrix.target }}.tar.gz" -C "$VERIFY"
-          python3 scripts/smoke-release-bin.py --dir "$VERIFY" --bin "${{ matrix.bin_name }}" --expect-version "$TAG"
+          tar -xzf "dist/augmem-${TAG}-${TARGET}.tar.gz" -C "${VERIFY}"
+          python3 scripts/smoke-release-bin.py --dir "${VERIFY}" --bin "${BIN_NAME}" --expect-version "${TAG}"
 
       - name: Smoke test unpacked binary (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
           $ErrorActionPreference = "Stop"
-          $Tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $Tag = $env:TAG
+          $Target = $env:TARGET
+          $BinName = $env:BIN_NAME
+          if ($Tag -notmatch '^v[0-9A-Za-z._-]+$' -or $Tag.Contains('..')) {
+            throw "invalid release tag: $Tag"
+          }
           $Verify = Join-Path $env:RUNNER_TEMP "augmem-verify"
           if (Test-Path $Verify) { Remove-Item -Recurse -Force $Verify }
-          Expand-Archive -Path "dist/augmem-$Tag-${{ matrix.target }}.zip" -DestinationPath $Verify -Force
+          Expand-Archive -Path "dist/augmem-$Tag-$Target.zip" -DestinationPath $Verify -Force
           $Py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
-          & $Py scripts/smoke-release-bin.py --dir $Verify --bin "${{ matrix.bin_name }}" --expect-version $Tag
+          & $Py scripts/smoke-release-bin.py --dir $Verify --bin $BinName --expect-version $Tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload release artifact
@@ -146,6 +181,8 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -154,10 +191,17 @@ jobs:
           merge-multiple: true
 
       - name: Combine SHA256SUMS
+        shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
           cd artifacts
-          cat *.sha256 | sort -k2 > SHA256SUMS
+          sums=( *.sha256 )
+          if [ "${#sums[@]}" -eq 0 ]; then
+            echo "error: no .sha256 files found in artifacts/" >&2
+            exit 1
+          fi
+          LC_ALL=C sort -k2 "${sums[@]}" > SHA256SUMS
           sha256sum -c SHA256SUMS
 
       - name: Publish GitHub Release
