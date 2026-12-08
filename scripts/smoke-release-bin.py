@@ -41,9 +41,15 @@ def clean_env(fake_home: Path) -> dict[str, str]:
     return env
 
 
-def run_cli(cmd: list[str], env: dict[str, str], label: str) -> subprocess.CompletedProcess[str]:
+def run_cli(
+    cmd: list[str],
+    env: dict[str, str],
+    label: str,
+    cwd: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         cmd,
+        cwd=str(cwd) if cwd is not None else None,
         env=env,
         capture_output=True,
         text=True,
@@ -154,13 +160,15 @@ def main() -> int:
         fake_home.mkdir(parents=True, exist_ok=True)
         env = clean_env(fake_home)
 
-        # 1. --help
-        help_res = run_cli([str(bin_path), "--help"], env, "--help")
+        # 1. --help (isolated neutral cwd)
+        init_root = tmp_path / "workspace"
+        init_root.mkdir(parents=True, exist_ok=True)
+        help_res = run_cli([str(bin_path), "--help"], env, "--help", cwd=init_root)
         if "augmem" not in help_res.stdout.lower():
             raise AssertionError(f"--help output missing augmem: {help_res.stdout!r}")
 
-        # 2. --version
-        ver_res = run_cli([str(bin_path), "--version"], env, "--version")
+        # 2. --version (isolated neutral cwd)
+        ver_res = run_cli([str(bin_path), "--version"], env, "--version", cwd=init_root)
         ver_line = ver_res.stdout.strip()
         if not ver_line.startswith("augmem "):
             raise AssertionError(f"unexpected --version output: {ver_line!r}")
@@ -169,14 +177,48 @@ def main() -> int:
             if ver_line != want:
                 raise AssertionError(f"--version mismatch: expected {want!r}, got {ver_line!r}")
 
-        # 3. init --client claude --dry-run
+        # 3. init --client claude --dry-run (isolated --root + neutral cwd + JSON schema assert)
         init_res = run_cli(
-            [str(bin_path), "init", "--client", "claude", "--dry-run"],
+            [
+                str(bin_path),
+                "init",
+                "--client",
+                "claude",
+                "--root",
+                str(init_root),
+                "--dry-run",
+            ],
             env,
             "init --client claude --dry-run",
+            cwd=init_root,
         )
-        if "augmem" not in init_res.stdout.lower():
-            raise AssertionError(f"init --dry-run output missing augmem: {init_res.stdout!r}")
+        try:
+            init_obj = json.loads(init_res.stdout)
+        except json.JSONDecodeError as exc:
+            raise AssertionError(
+                f"init --dry-run did not emit valid JSON: {exc}; stdout={init_res.stdout!r}"
+            ) from exc
+        if not isinstance(init_obj, dict):
+            raise AssertionError(f"init --dry-run JSON root is not an object: {init_obj!r}")
+        if init_obj.get("ok") is not True or init_obj.get("dry_run") is not True:
+            raise AssertionError(f"init --dry-run expected ok=true and dry_run=true: {init_obj!r}")
+        if init_obj.get("client") != "claude":
+            raise AssertionError(f"init --dry-run client mismatch: {init_obj!r}")
+        reported_root = init_obj.get("root")
+        if not isinstance(reported_root, str) or Path(reported_root).resolve() != init_root.resolve():
+            raise AssertionError(
+                f"init --dry-run root mismatch: got {reported_root!r}, want {str(init_root)!r}"
+            )
+        expected_files = {".mcp.json", ".claude/settings.json", "CLAUDE.md"}
+        got_files = init_obj.get("files")
+        got_changed = init_obj.get("changed")
+        if not isinstance(got_files, list) or set(got_files) != expected_files:
+            raise AssertionError(f"init --dry-run unexpected files list: {init_obj!r}")
+        if not isinstance(got_changed, list) or len(got_changed) != len(expected_files):
+            raise AssertionError(f"init --dry-run unexpected changed list: {init_obj!r}")
+        leftover = list(init_root.iterdir())
+        if leftover:
+            raise AssertionError(f"init --dry-run wrote files into isolated workspace: {leftover!r}")
 
         # 4. Session 1: first-start store creation + memory_save + clean EOF close
         store_dir = tmp_path / "first-start-store"
