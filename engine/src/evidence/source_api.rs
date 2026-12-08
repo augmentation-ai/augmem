@@ -131,6 +131,10 @@ impl Api {
         }
         Ok(Self { config, roots })
     }
+    #[cfg(test)]
+    pub(crate) fn load_config_for_test(path: &Path) -> Result<Self, String> {
+        Self::load(path)
+    }
     fn qualify(&self, packet: &mut Value) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -10,6 +10,9 @@ use crate::store::StoreError as E;
 /// here instead of editing the write! in respond().
 pub(super) fn response_extra_headers(code: u16, body: &serde_json::Value) -> String {
     let mut h = String::new();
+    if code == 401 {
+        h.push_str("WWW-Authenticate: Bearer realm=\"augmem\"\r\n");
+    }
     if code == 503 || code == 429 {
         let secs = body
             .get("retry_after_s")

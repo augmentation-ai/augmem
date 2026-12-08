@@ -33,6 +33,7 @@ mod envelope;
 mod eureka;
 mod evidence;
 mod fresh;
+mod http_auth;
 mod hv;
 mod ident_split;
 mod index;
@@ -1333,6 +1334,75 @@ fn main() {
         }
 
         "start" => {
+            let bind_raw = arg_value(&args, "--bind")
+                .or_else(|| std::env::var("AUGMEM_BIND").ok())
+                .unwrap_or_else(|| "127.0.0.1".to_string());
+            let bind_ip = http_auth::parse_bind_ip(&bind_raw).unwrap_or_else(|e| {
+                eprintln!("augmem start: {e}");
+                std::process::exit(2);
+            });
+            let generate_auth = args.iter().any(|a| a == "--generate-auth-token")
+                || matches!(
+                    std::env::var("AUGMEM_AUTH_TOKEN_AUTO").ok().as_deref(),
+                    Some("1" | "true" | "TRUE" | "yes")
+                );
+            let token_file_opt = arg_value(&args, "--auth-token-file")
+                .or_else(|| std::env::var("AUGMEM_AUTH_TOKEN_FILE").ok())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    if generate_auth {
+                        Some(PathBuf::from(format!(
+                            "{}.auth-token",
+                            store_path.display()
+                        )))
+                    } else {
+                        None
+                    }
+                });
+            let auth_token: Option<Arc<http_auth::HttpAuthToken>> = if let Some(tf) = token_file_opt
+            {
+                let res = if generate_auth {
+                    http_auth::HttpAuthToken::load_or_generate_file(&tf).map(|(tok, created)| {
+                        eprintln!(
+                            "augmem: HTTP bearer auth ENABLED (token_file={}, generated={})",
+                            tf.display(),
+                            created
+                        );
+                        tok
+                    })
+                } else {
+                    http_auth::HttpAuthToken::from_file(&tf).inspect(|_| {
+                        eprintln!(
+                            "augmem: HTTP bearer auth ENABLED (token_file={})",
+                            tf.display()
+                        );
+                    })
+                };
+                match res {
+                    Ok(tok) => Some(Arc::new(tok)),
+                    Err(e) => {
+                        eprintln!("augmem start: auth token error: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            } else if let Ok(raw) = std::env::var("AUGMEM_AUTH_TOKEN") {
+                match http_auth::HttpAuthToken::from_raw(&raw) {
+                    Ok(tok) => {
+                        eprintln!("augmem: HTTP bearer auth ENABLED (source=AUGMEM_AUTH_TOKEN)");
+                        Some(Arc::new(tok))
+                    }
+                    Err(e) => {
+                        eprintln!("augmem start: invalid AUGMEM_AUTH_TOKEN: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                None
+            };
+            let policy = http_auth::BindPolicy::new(bind_ip, auth_token).unwrap_or_else(|e| {
+                eprintln!("augmem start: {e}");
+                std::process::exit(2);
+            });
             let mut st = open_or_die(&store_path);
             eprintln!(
                 "augmem: store {} opened, format v{}",
@@ -1353,7 +1423,7 @@ fn main() {
             kalm_wire::start_background_warmer_blocks(Some(Arc::clone(&shared)), port);
             #[cfg(feature = "kalm")]
             kalm_wire::recall_init_background(); // LAB: KaLM explicit-recall seat (SUBSTRATE_KALM_RERANK=1 only)
-            if let Err(e) = wire::serve(shared, port) {
+            if let Err(e) = wire::serve_with_policy(shared, port, policy) {
                 eprintln!("augmem: serve failed: {e}");
                 std::process::exit(1);
             }
