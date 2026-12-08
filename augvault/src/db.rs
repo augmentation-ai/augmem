@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -453,6 +454,7 @@ pub fn ensure_parent_dir_0700(file_path: &Path) -> Result<(), VaultError> {
         .ok_or_else(|| VaultError::InvalidInput("path has no parent directory".to_string()))?;
     if parent.symlink_metadata().is_err() {
         fs::create_dir_all(parent).map_err(|e| VaultError::Io(format!("create vault dir: {e}")))?;
+        #[cfg(unix)]
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
             .map_err(|e| VaultError::Io(format!("chmod 0700 vault dir: {e}")))?;
     }
@@ -481,12 +483,15 @@ pub fn verify_dir_0700(dir: &Path) -> Result<(), VaultError> {
             dir.display()
         )));
     }
-    let mode = meta.mode() & 0o777;
-    if (mode & 0o077) != 0 {
-        return Err(VaultError::InsecurePermissions {
-            path: dir.display().to_string(),
-            mode,
-        });
+    #[cfg(unix)]
+    {
+        let mode = meta.mode() & 0o777;
+        if (mode & 0o077) != 0 {
+            return Err(VaultError::InsecurePermissions {
+                path: dir.display().to_string(),
+                mode,
+            });
+        }
     }
     Ok(())
 }
@@ -504,17 +509,19 @@ pub fn refuse_if_symlink(path: &Path) -> Result<(), VaultError> {
 /// Open a regular file with `O_NOFOLLOW`, verify `S_ISREG` and `(mode & 0o077) == 0`, and read bytes.
 pub fn read_regular_0600_nofollow(path: &Path) -> Result<Vec<u8>, VaultError> {
     refuse_if_symlink(path)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| {
-            if e.raw_os_error() == Some(libc::ELOOP) {
-                VaultError::SymlinkRefused(path.display().to_string())
-            } else {
-                VaultError::Io(format!("open {}: {e}", path.display()))
-            }
-        })?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return VaultError::SymlinkRefused(path.display().to_string());
+        }
+        VaultError::Io(format!("open {}: {e}", path.display()))
+    })?;
     let meta = file
         .metadata()
         .map_err(|e| VaultError::Io(format!("fstat {}: {e}", path.display())))?;
@@ -524,12 +531,15 @@ pub fn read_regular_0600_nofollow(path: &Path) -> Result<Vec<u8>, VaultError> {
             path.display()
         )));
     }
-    let mode = meta.mode() & 0o777;
-    if (mode & 0o077) != 0 {
-        return Err(VaultError::InsecurePermissions {
-            path: path.display().to_string(),
-            mode,
-        });
+    #[cfg(unix)]
+    {
+        let mode = meta.mode() & 0o777;
+        if (mode & 0o077) != 0 {
+            return Err(VaultError::InsecurePermissions {
+                path: path.display().to_string(),
+                mode,
+            });
+        }
     }
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)
@@ -554,11 +564,13 @@ pub fn atomic_write_0600(path: &Path, data: &[u8]) -> Result<(), VaultError> {
         .unwrap_or("augvault.dbf");
     let tmp_path = parent.join(format!(".{file_name}.tmp.{}", hex_encode(&rand_suffix)));
 
-    let mut tmp = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut tmp = opts
         .open(&tmp_path)
         .map_err(|e| VaultError::Io(format!("create temp {}: {e}", tmp_path.display())))?;
     if let Err(e) = tmp.write_all(data).and_then(|()| tmp.sync_all()) {
@@ -568,6 +580,7 @@ pub fn atomic_write_0600(path: &Path, data: &[u8]) -> Result<(), VaultError> {
     drop(tmp);
 
     // Explicit chmod 0600 so even unusual umask never leaves group/other bits.
+    #[cfg(unix)]
     fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
         .map_err(|e| VaultError::Io(format!("chmod 0600 temp: {e}")))?;
 

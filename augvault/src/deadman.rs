@@ -17,7 +17,8 @@
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{compiler_fence, Ordering};
 
@@ -168,10 +169,14 @@ impl LockedMasterKey {
         raw.zeroize();
         compiler_fence(Ordering::SeqCst);
 
-        let ptr = buf.as_ptr().cast::<libc::c_void>();
-        // SAFETY: `ptr` points to a valid, aligned, heap-allocated 32-byte array owned by `buf`.
-        let rc = unsafe { libc::mlock(ptr, 32) };
-        let mlocked = rc == 0;
+        #[cfg(unix)]
+        let mlocked = {
+            let ptr = buf.as_ptr().cast::<libc::c_void>();
+            // SAFETY: `ptr` points to a valid, aligned, heap-allocated 32-byte array owned by `buf`.
+            unsafe { libc::mlock(ptr, 32) == 0 }
+        };
+        #[cfg(not(unix))]
+        let mlocked = false;
         Self {
             buf,
             mlocked,
@@ -194,10 +199,15 @@ impl LockedMasterKey {
         }
         self.buf.zeroize();
         compiler_fence(Ordering::SeqCst);
+        #[cfg(unix)]
         if self.mlocked {
             let ptr = self.buf.as_ptr().cast::<libc::c_void>();
             // SAFETY: `ptr` was previously passed to `mlock` with length 32 and is still live.
             let _ = unsafe { libc::munlock(ptr, 32) };
+            self.mlocked = false;
+        }
+        #[cfg(not(unix))]
+        {
             self.mlocked = false;
         }
         self.wiped = true;
@@ -514,10 +524,14 @@ impl DeadManLock {
                     "device key path is not a regular file".to_string(),
                 ));
             }
-            let len = meta.size() as usize;
-            let mut file = OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NOFOLLOW)
+            let len = meta.len() as usize;
+            let mut opts = OpenOptions::new();
+            opts.write(true);
+            #[cfg(unix)]
+            {
+                opts.custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut file = opts
                 .open(device_key_path)
                 .map_err(|e| VaultError::Io(format!("open device key for shred: {e}")))?;
             let zeros = vec![0u8; len.max(64)];

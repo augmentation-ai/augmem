@@ -38,7 +38,9 @@ pub use db::{
     Argon2Cost, CredentialKind, CredentialMetadata, PutCredentialInput, SecretPayload, VaultDb,
 };
 pub use deadman::{DeadManConfig, DeadManLock, LockReason, LockState};
-pub use ipc::{verify_peer_uid, VaultDaemonState, VaultIpcServer};
+#[cfg(unix)]
+pub use ipc::verify_peer_uid;
+pub use ipc::{VaultDaemonState, VaultIpcServer};
 pub use ipc_client::{handle_vault_use_jsonrpc, vault_use_schema, VaultIpcClient};
 
 /// Current wall-clock timestamp in Unix milliseconds.

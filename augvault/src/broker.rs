@@ -19,7 +19,8 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -630,17 +631,20 @@ impl VaultBroker {
                     canon_target.join(format!("augvault-ephem-{}.sec", hex_encode(&rand_id)));
                 refuse_if_symlink(&drop_path)?;
 
-                let mut f = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW)
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+                }
+                let mut f = opts
                     .open(&drop_path)
                     .map_err(|e| VaultError::Io(format!("create ephemeral drop: {e}")))?;
                 f.write_all(secret.expose().as_bytes())
                     .and_then(|()| f.sync_all())
                     .map_err(|e| VaultError::Io(format!("write ephemeral drop: {e}")))?;
                 drop(f);
+                #[cfg(unix)]
                 fs::set_permissions(&drop_path, fs::Permissions::from_mode(0o600))
                     .map_err(|e| VaultError::Io(format!("chmod 0600 drop: {e}")))?;
 
@@ -739,12 +743,14 @@ fn shred_ephemeral_file(path: &Path) {
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return;
         }
-        let len = meta.size() as usize;
-        if let Ok(mut f) = OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
+        let len = meta.len() as usize;
+        let mut opts = OpenOptions::new();
+        opts.write(true);
+        #[cfg(unix)]
         {
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        if let Ok(mut f) = opts.open(path) {
             let zeros = vec![0u8; len.max(64)];
             let _ = f.write_all(&zeros);
             let _ = f.sync_all();

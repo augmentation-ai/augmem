@@ -9,14 +9,23 @@
 //!   in RAM and transitioning to `Sealed` while leaving `augvault.dbf` intact on disk.
 //! - Frame size is capped at `256 KiB` to prevent memory exhaustion.
 
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+#[cfg(not(unix))]
+use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -25,18 +34,20 @@ use zeroize::Zeroizing;
 
 use crate::biometric::{BiometricGate, CredentialPolicy};
 use crate::broker::{VaultBroker, VaultUseRequest};
-use crate::db::{
-    ensure_parent_dir_0700, refuse_if_symlink, verify_parent_dir_0700, CredentialKind,
-    PutCredentialInput, SecretPayload, VaultDb,
-};
+#[cfg(unix)]
+use crate::db::{ensure_parent_dir_0700, refuse_if_symlink, verify_parent_dir_0700};
+use crate::db::{CredentialKind, PutCredentialInput, SecretPayload, VaultDb};
 use crate::deadman::{DeadManLock, LockReason, LockState};
-use crate::{now_unix_ms, VaultError};
+#[cfg(unix)]
+use crate::now_unix_ms;
+use crate::VaultError;
 
 pub const MAX_IPC_FRAME_BYTES: usize = 256 * 1024;
 pub const MAX_CONCURRENT_IPC_CONNS: usize = 16;
 
 /// Verify the peer UID on a connected Unix domain socket using kernel credentials.
 /// Fails closed on any OS error or UID mismatch.
+#[cfg(unix)]
 pub fn verify_peer_uid(stream: &UnixStream, expected_uid: u32) -> Result<u32, VaultError> {
     let actual_uid = query_peer_uid(stream)?;
     if actual_uid != expected_uid {
@@ -94,23 +105,33 @@ pub fn query_peer_uid(stream: &UnixStream) -> Result<u32, VaultError> {
     Ok(euid as u32)
 }
 
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd"
-)))]
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))
+))]
 pub fn query_peer_uid(_stream: &UnixStream) -> Result<u32, VaultError> {
     Err(VaultError::UnsupportedPlatform(
         "peer credential verification unsupported on this OS".to_string(),
     ))
 }
 
-/// Current process effective UID.
+/// Current process effective UID (`0` on non-Unix platforms).
 pub fn current_effective_uid() -> u32 {
-    // SAFETY: `geteuid` has no preconditions and always succeeds.
-    unsafe { libc::geteuid() as u32 }
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` has no preconditions and always succeeds.
+        unsafe { libc::geteuid() as u32 }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
 }
 
 /// Wire request frame for `augvaultd`.
@@ -427,6 +448,7 @@ fn err_response(id: &str, err: VaultError) -> IpcResponse {
 }
 
 /// Live `0600` Unix Domain Socket server for `augvaultd`.
+#[cfg(unix)]
 pub struct VaultIpcServer {
     socket_path: PathBuf,
     listener: UnixListener,
@@ -434,6 +456,7 @@ pub struct VaultIpcServer {
     stop_flag: Arc<AtomicBool>,
 }
 
+#[cfg(unix)]
 impl VaultIpcServer {
     /// Bind a `0600` Unix socket inside a verified `0700` non-symlink parent directory.
     pub fn bind(
@@ -532,6 +555,7 @@ impl VaultIpcServer {
     }
 }
 
+#[cfg(unix)]
 fn handle_unlock_off_mutex(
     state: &Arc<Mutex<VaultDaemonState>>,
     req: &IpcRequest,
@@ -608,6 +632,7 @@ fn handle_unlock_off_mutex(
     }
 }
 
+#[cfg(unix)]
 fn handle_connection_shared(
     state: &Arc<Mutex<VaultDaemonState>>,
     mut stream: UnixStream,
@@ -686,6 +711,7 @@ fn handle_connection_shared(
     write_json_line(&mut stream, &resp)
 }
 
+#[cfg(unix)]
 fn write_json_line(stream: &mut UnixStream, resp: &IpcResponse) -> Result<(), VaultError> {
     let mut encoded = serde_json::to_vec(resp)
         .map_err(|e| VaultError::IpcProtocol(format!("serialize IPC response: {e}")))?;
@@ -694,4 +720,36 @@ fn write_json_line(stream: &mut UnixStream, resp: &IpcResponse) -> Result<(), Va
         .write_all(&encoded)
         .and_then(|()| stream.flush())
         .map_err(|e| VaultError::Io(format!("write IPC response: {e}")))
+}
+
+#[cfg(not(unix))]
+pub struct VaultIpcServer {
+    socket_path: PathBuf,
+    stop_flag: Arc<AtomicBool>,
+}
+
+#[cfg(not(unix))]
+impl VaultIpcServer {
+    pub fn bind(
+        _socket_path: impl AsRef<Path>,
+        _state: Arc<Mutex<VaultDaemonState>>,
+    ) -> Result<Self, VaultError> {
+        Err(VaultError::UnsupportedPlatform(
+            "augvaultd Unix-socket IPC is unsupported on this OS".to_string(),
+        ))
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    pub fn stop_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop_flag)
+    }
+
+    pub fn serve_until_stopped(&self) -> Result<(), VaultError> {
+        Err(VaultError::UnsupportedPlatform(
+            "augvaultd Unix-socket IPC is unsupported on this OS".to_string(),
+        ))
+    }
 }

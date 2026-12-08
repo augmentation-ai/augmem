@@ -3,19 +3,27 @@
 //! Designed for zero-overlap future wiring into `engine/src/mcp.rs` (~40 lines of glue) without
 //! pulling any async runtime or HTTP client into `augmem`.
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::broker::{VaultUseRequest, VaultUseResponse};
-use crate::db::{refuse_if_symlink, verify_parent_dir_0700, CredentialMetadata};
-use crate::ipc::{IpcRequest, IpcResponse, VaultStatusPayload, MAX_IPC_FRAME_BYTES};
+use crate::db::CredentialMetadata;
+#[cfg(unix)]
+use crate::db::{refuse_if_symlink, verify_parent_dir_0700};
+use crate::ipc::VaultStatusPayload;
+#[cfg(unix)]
+use crate::ipc::{IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES};
 use crate::VaultError;
 
+#[cfg(unix)]
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Pure-std client for talking to `augvaultd` over its `0600` Unix Domain Socket.
@@ -43,6 +51,15 @@ impl VaultIpcClient {
     }
 
     /// Send one typed JSON-RPC frame to `augvaultd`, verifying non-symlink socket + `0700` dir.
+    #[cfg(not(unix))]
+    pub fn call_raw(&self, _method: &str, _params: Value) -> Result<Value, VaultError> {
+        Err(VaultError::UnsupportedPlatform(
+            "augvault Unix-socket IPC client is unsupported on this OS".to_string(),
+        ))
+    }
+
+    /// Send one typed JSON-RPC frame to `augvaultd`, verifying non-symlink socket + `0700` dir.
+    #[cfg(unix)]
     pub fn call_raw(&self, method: &str, params: Value) -> Result<Value, VaultError> {
         verify_parent_dir_0700(&self.socket_path)?;
         refuse_if_symlink(&self.socket_path)?;
@@ -162,6 +179,7 @@ impl VaultIpcClient {
     }
 }
 
+#[cfg(unix)]
 fn map_ipc_error(code: &str, msg: &str) -> VaultError {
     match code {
         "PERMISSION_DENIED" => VaultError::PermissionDenied(msg.to_string()),

@@ -100,6 +100,7 @@ jobs:
           }
           New-Item -ItemType Directory -Path (Join-Path $Stage "scripts"), (Join-Path $Stage "examples"), (Join-Path $Stage "bench") | Out-Null
           Copy-Item "scripts/fetch-models.sh" (Join-Path $Stage "scripts/fetch-models.sh")
+          if (Test-Path "scripts/fetch-models.ps1") { Copy-Item "scripts/fetch-models.ps1" (Join-Path $Stage "scripts/fetch-models.ps1") }
           Copy-Item -Recurse "python" (Join-Path $Stage "python")
           Copy-Item -Recurse "templates" (Join-Path $Stage "templates")
           Copy-Item "examples/quickstart.py" (Join-Path $Stage "examples/quickstart.py")
@@ -120,6 +121,7 @@ jobs:
           trap 'rm -rf "$VERIFY"' EXIT
           tar -xzf "dist/augmem-${TAG}-${{ matrix.target }}.tar.gz" -C "$VERIFY"
           "$VERIFY/${{ matrix.bin_name }}" --help >/dev/null
+          "$VERIFY/${{ matrix.bin_name }}" --version >/dev/null
 
       - name: Smoke test unpacked binary (Windows)
         if: matrix.archive == 'zip'
@@ -131,6 +133,7 @@ jobs:
           if (Test-Path $Verify) { Remove-Item -Recurse -Force $Verify }
           Expand-Archive -Path "dist/augmem-$Tag-${{ matrix.target }}.zip" -DestinationPath $Verify -Force
           & (Join-Path $Verify "${{ matrix.bin_name }}") --help | Out-Null
+          & (Join-Path $Verify "${{ matrix.bin_name }}") --version | Out-Null
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
