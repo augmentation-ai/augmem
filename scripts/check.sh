@@ -4,6 +4,11 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+
+if [ "$#" -gt 1 ]; then
+  echo "usage: scripts/check.sh [all|fmt|clippy]" >&2
+  exit 2
+fi
 mode="${1:-all}"
 
 fmt_one() {
@@ -14,6 +19,7 @@ fmt_one() {
 
 fmt_all() {
   fmt_one engine
+  fmt_one augvault
   fmt_one encoder/rust
   fmt_one models-rs-kalm-ssd
   fmt_one vendor/models-rs
@@ -28,12 +34,25 @@ clippy_engine() {
   )
 }
 
+clippy_augvault() {
+  echo "== cargo clippy -D warnings (augvault)"
+  (
+    cd "$ROOT/augvault"
+    cargo clippy --locked --all-targets -- -D warnings
+  )
+}
+
+clippy_all() {
+  clippy_engine
+  clippy_augvault
+}
+
 case "$mode" in
   fmt) fmt_all ;;
-  clippy) clippy_engine ;;
+  clippy) clippy_all ;;
   all)
     fmt_all
-    clippy_engine
+    clippy_all
     ;;
   *)
     echo "usage: scripts/check.sh [all|fmt|clippy]" >&2
