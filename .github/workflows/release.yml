@@ -120,8 +120,7 @@ jobs:
           VERIFY="$(mktemp -d)"
           trap 'rm -rf "$VERIFY"' EXIT
           tar -xzf "dist/augmem-${TAG}-${{ matrix.target }}.tar.gz" -C "$VERIFY"
-          "$VERIFY/${{ matrix.bin_name }}" --help >/dev/null
-          "$VERIFY/${{ matrix.bin_name }}" --version >/dev/null
+          python3 scripts/smoke-release-bin.py --dir "$VERIFY" --bin "${{ matrix.bin_name }}" --expect-version "$TAG"
 
       - name: Smoke test unpacked binary (Windows)
         if: matrix.archive == 'zip'
@@ -132,8 +131,9 @@ jobs:
           $Verify = Join-Path $env:RUNNER_TEMP "augmem-verify"
           if (Test-Path $Verify) { Remove-Item -Recurse -Force $Verify }
           Expand-Archive -Path "dist/augmem-$Tag-${{ matrix.target }}.zip" -DestinationPath $Verify -Force
-          & (Join-Path $Verify "${{ matrix.bin_name }}") --help | Out-Null
-          & (Join-Path $Verify "${{ matrix.bin_name }}") --version | Out-Null
+          $Py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
+          & $Py scripts/smoke-release-bin.py --dir $Verify --bin "${{ matrix.bin_name }}" --expect-version $Tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
