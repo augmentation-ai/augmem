@@ -96,6 +96,7 @@ pub mod scoped;
 pub mod session_trail;
 pub mod shadow;
 pub mod ship;
+pub mod skills;
 pub mod sleep;
 pub mod source_date_overlay;
 pub mod srs;

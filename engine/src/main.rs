@@ -99,6 +99,7 @@ mod rm2_diag;
 mod rm3_ctx;
 mod shadow;
 mod ship;
+mod skills;
 mod sleep;
 mod srs;
 mod srs_weld;
