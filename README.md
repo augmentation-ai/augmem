@@ -108,7 +108,7 @@ Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only t
 
 ### Option A: Prebuilt Linux `x86_64` Release Archive (only prebuilt download attached for `v0.1.0`, ~1 minute)
 
-Currently, **Linux `x86_64`** is the only prebuilt `v0.1.0` archive attached to the GitHub Release (Windows and macOS users should use Option B below until those prebuilt archives are attached). Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`).
+Currently, **Linux `x86_64`** is the only prebuilt `v0.1.0` archive attached to the GitHub Release (Windows and macOS users should use Option B below until those prebuilt archives are attached). Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`). Note: this open-source `augmem` build runs deterministic lexical and graph retrieval (so fetched model weights are unused unless using the closed-core encoder adapter; see [MODELS.md](MODELS.md)).
 
 ```bash
 mkdir -p augmem-v0.1.0 && cd augmem-v0.1.0
