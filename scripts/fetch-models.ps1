@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Download third-party model weights from their official Hugging Face repos into .\models
-and verify SHA-256 using Get-FileHash -Algorithm SHA256.
+and verify SHA-256.
 Weights are NOT part of this repository; each keeps its own licence (see MODELS.md).
 Pass -WithReranker to also fetch the optional KaLM reranker.
 #>
@@ -22,13 +22,30 @@ if ([string]::IsNullOrWhiteSpace($Dest)) {
     }
 }
 $Hf = if (-not [string]::IsNullOrWhiteSpace($env:AUGMEM_HF_BASE)) { $env:AUGMEM_HF_BASE } else { "https://huggingface.co" }
+$Hf = $Hf.Trim().TrimEnd('/')
+$hfUri = $null
+if (-not [Uri]::TryCreate($Hf, [UriKind]::Absolute, [ref]$hfUri) -or $hfUri.Scheme -ne "https") {
+    throw "AUGMEM_HF_BASE must be an https:// URL: $Hf"
+}
+
+function Test-IsReparsePoint {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $false
+    }
+    $item = Get-Item -LiteralPath $Path -Force
+    return (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+}
 
 function Test-Sha256 {
     param(
         [Parameter(Mandatory = $true)][string]$Expected,
         [Parameter(Mandatory = $true)][string]$Path
     )
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+    if ($Expected.Trim() -notmatch '^[0-9a-fA-F]{64}$') {
+        return $false
+    }
+    if ((Test-IsReparsePoint -Path $Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return $false
     }
     $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -43,6 +60,9 @@ function Get-VerifiedModelFile {
         [Parameter(Mandatory = $true)][string]$OutPath,
         [Parameter(Mandatory = $true)][string]$Sha256
     )
+    if (Test-IsReparsePoint -Path $OutPath) {
+        throw "Refusing to write model file through symlink/reparse point: $OutPath"
+    }
     $parent = Split-Path -Parent $OutPath
     if (-not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
@@ -52,15 +72,23 @@ function Get-VerifiedModelFile {
         return
     }
     Write-Host "get  $Repo/$File@$Revision"
-    $part = "$OutPath.part"
+    $part = "$OutPath.part.$([Guid]::NewGuid().ToString('N'))"
     $url = "$Hf/$Repo/resolve/$Revision/$File"
     $ProgressPreference = "SilentlyContinue"
-    Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing
-    if (-not (Test-Sha256 -Expected $Sha256 -Path $part)) {
-        Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
-        throw "SHA-256 mismatch for $File"
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing -MaximumRedirection 10
+        if (-not (Test-Sha256 -Expected $Sha256 -Path $part)) {
+            throw "SHA-256 mismatch for $File"
+        }
+        if (Test-IsReparsePoint -Path $OutPath) {
+            throw "Refusing to write model file through symlink/reparse point: $OutPath"
+        }
+        Move-Item -LiteralPath $part -Destination $OutPath -Force
+    } finally {
+        if (Test-Path -LiteralPath $part) {
+            Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+        }
     }
-    Move-Item -LiteralPath $part -Destination $OutPath -Force
 }
 
 # nomic-embed-text-v1.5 (Apache-2.0) - required dense encoder
