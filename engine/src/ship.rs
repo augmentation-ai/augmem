@@ -161,7 +161,7 @@ pub enum ShipError {
 impl std::fmt::Display for ShipError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ShipError::NotSeeded => write!(f, "replica has no ship cursor: run `substrate ship seed` on a byte copy of the primary first"),
+            ShipError::NotSeeded => write!(f, "replica has no ship cursor: run `augmem ship seed` on a byte copy of the primary first"),
             ShipError::Lineage { expected, found } => write!(f, "lineage mismatch: replica follows {expected}, primary file is {found} (primary compacted/replaced): RESEED"),
             ShipError::Anchor(m) => write!(f, "anchor refused: {m}: RESEED"),
             ShipError::Gap { cursor_off, batch_from } => write!(f, "gap: replica cursor at {cursor_off}, batch starts at {batch_from}; produce from the replica's cursor"),

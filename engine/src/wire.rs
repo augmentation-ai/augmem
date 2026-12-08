@@ -177,67 +177,79 @@ fn served_weights() -> crate::index::Weights {
         let mut w = crate::index::Weights::default();
         let mut applied: Vec<String> = Vec::new();
         macro_rules! ov_f64 {
-            ($env:literal, $field:ident) => {
-                if let Ok(v) = std::env::var($env) {
+            ($suffix:literal, $field:ident) => {
+                if let Some(v) = crate::encode::env_augmem_or_legacy($suffix) {
                     match v.trim().parse::<f64>() {
                         Ok(x) if x.is_finite() => {
                             w.$field = x;
-                            applied.push(format!("{}={}", $env, v.trim()));
+                            applied.push(format!("AUGMEM_{}={}", $suffix, v.trim()));
                         }
                         _ => eprintln!(
-                            "augmem: ignoring unparseable {}={:?} (keeping default)",
-                            $env, v
+                            "augmem: ignoring unparseable AUGMEM_{}={:?} (keeping default)",
+                            $suffix, v
                         ),
                     }
                 }
             };
         }
-        ov_f64!("SUBSTRATE_BM25_K1", k1);
-        ov_f64!("SUBSTRATE_BM25_B", b);
-        if let Ok(v) = std::env::var("SUBSTRATE_SIBBRIDGE") {
+        ov_f64!("BM25_K1", k1);
+        ov_f64!("BM25_B", b);
+        if let Some(v) = crate::encode::env_augmem_or_legacy("SIBBRIDGE") {
             match v.trim().parse::<f64>() {
                 Ok(x) if x.is_finite() && x >= 0.0 => {
                     w.sibbridge = x;
-                    applied.push(format!("SUBSTRATE_SIBBRIDGE={}", v.trim()));
+                    applied.push(format!("AUGMEM_SIBBRIDGE={}", v.trim()));
                 }
                 Ok(_) => {
-                    eprintln!("augmem: REFUSING SUBSTRATE_SIBBRIDGE={:?} — negative W is vote displacement", v)
+                    eprintln!(
+                        "augmem: REFUSING AUGMEM_SIBBRIDGE={:?} -- negative W is vote displacement",
+                        v
+                    )
                 }
-                Err(_) => eprintln!("augmem: ignoring unparseable SUBSTRATE_SIBBRIDGE={:?}", v),
+                Err(_) => eprintln!("augmem: ignoring unparseable AUGMEM_SIBBRIDGE={:?}", v),
             }
         }
-        if let Ok(v) = std::env::var("SUBSTRATE_SIBBRIDGE_D") {
+        if let Some(v) = crate::encode::env_augmem_or_legacy("SIBBRIDGE_D") {
             match v.trim().parse::<u32>() {
                 Ok(x) if (1..=2).contains(&x) => {
                     w.sibbridge_d = x;
-                    applied.push(format!("SUBSTRATE_SIBBRIDGE_D={}", v.trim()));
+                    applied.push(format!("AUGMEM_SIBBRIDGE_D={}", v.trim()));
                 }
-                _ => eprintln!("augmem: ignoring SUBSTRATE_SIBBRIDGE_D={:?} (d must be 1 or 2)", v),
+                _ => eprintln!(
+                    "augmem: ignoring AUGMEM_SIBBRIDGE_D={:?} (d must be 1 or 2)",
+                    v
+                ),
             }
         }
         // ranker knobs for corpus crowding.
-        if let Ok(v) = std::env::var("SUBSTRATE_MMR_POOL") {
+        if let Some(v) = crate::encode::env_augmem_or_legacy("MMR_POOL") {
             match v.trim().parse::<usize>() {
                 Ok(x) if (3..=512).contains(&x) => {
                     w.mmr_pool = x;
-                    applied.push(format!("SUBSTRATE_MMR_POOL={}", v.trim()));
+                    applied.push(format!("AUGMEM_MMR_POOL={}", v.trim()));
                 }
-                _ => eprintln!("augmem: ignoring SUBSTRATE_MMR_POOL={:?} (must be 3..=512)", v),
+                _ => eprintln!("augmem: ignoring AUGMEM_MMR_POOL={:?} (must be 3..=512)", v),
             }
         }
-        if let Ok(v) = std::env::var("SUBSTRATE_NS_FAM_CAP") {
+        if let Some(v) = crate::encode::env_augmem_or_legacy("NS_FAM_CAP") {
             match v.trim().parse::<usize>() {
                 Ok(x) if x == 0 || (1..=16).contains(&x) => {
                     w.ns_fam_cap = x;
-                    applied.push(format!("SUBSTRATE_NS_FAM_CAP={}", v.trim()));
+                    applied.push(format!("AUGMEM_NS_FAM_CAP={}", v.trim()));
                 }
-                _ => eprintln!("augmem: ignoring SUBSTRATE_NS_FAM_CAP={:?} (must be 0..=16)", v),
+                _ => eprintln!(
+                    "augmem: ignoring AUGMEM_NS_FAM_CAP={:?} (must be 0..=16)",
+                    v
+                ),
             }
         }
         if applied.is_empty() {
             eprintln!("augmem: serving weights = defaults (no override env set)");
         } else {
-            eprintln!("augmem: serving-weight overrides ACTIVE: {}", applied.join(", "));
+            eprintln!(
+                "augmem: serving-weight overrides ACTIVE: {}",
+                applied.join(", ")
+            );
         }
         w
     })

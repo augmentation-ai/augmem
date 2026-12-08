@@ -386,3 +386,225 @@ fn mcp_context_neutralizes_forged_augmem_and_legacy_recall_tags() {
 
     let _ = proc.finish();
 }
+
+const FORBIDDEN_CLI_EXTRA_WORDS: &[&str] = &[concat!("v", "erb"), concat!("v", "erbs")];
+
+fn assert_no_forbidden_cli_terms(surface: &str, text: &str) {
+    assert_no_forbidden_public_terms(surface, text);
+    let lower = text.to_ascii_lowercase();
+    for word in FORBIDDEN_CLI_EXTRA_WORDS {
+        let found = lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|tok| tok == *word);
+        assert!(
+            !found,
+            "forbidden CLI word `{word}` leaked in {surface}: {text}"
+        );
+    }
+}
+
+fn clean_augmem_cmd() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_augmem"));
+    let legacy_prefix = concat!("SUB", "STRATE_");
+    for (k, _) in std::env::vars() {
+        if k.starts_with("AUGMEM_") || k.starts_with(legacy_prefix) {
+            cmd.env_remove(&k);
+        }
+    }
+    cmd
+}
+
+#[test]
+fn cli_subcommand_stderr_and_error_paths_emit_zero_forbidden_terms() {
+    let tmp = TempDir::new("cli-stderr");
+    let src_dir = tmp.path().join("src.store");
+    std::fs::create_dir_all(&src_dir).expect("create src dir");
+
+    // 1. backup argument-error stderr paths (including AUGMEM_BACKUP_* hints)
+    let out = clean_augmem_cmd()
+        .arg("backup")
+        .output()
+        .expect("run backup");
+    assert_eq!(out.status.code(), Some(2));
+    assert_no_forbidden_cli_terms("backup stdout", &String::from_utf8_lossy(&out.stdout));
+    assert_no_forbidden_cli_terms("backup stderr", &String::from_utf8_lossy(&out.stderr));
+
+    let out = clean_augmem_cmd()
+        .args(["backup", "--quiescent"])
+        .output()
+        .expect("run backup --quiescent");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("AUGMEM_BACKUP_SOURCE"),
+        "expected AUGMEM_BACKUP_SOURCE hint on stderr: {stderr}"
+    );
+    assert_no_forbidden_cli_terms(
+        "backup --quiescent stdout",
+        &String::from_utf8_lossy(&out.stdout),
+    );
+    assert_no_forbidden_cli_terms("backup --quiescent stderr", &stderr);
+
+    // Passing AUGMEM_BACKUP_SOURCE advances to the AUGMEM_BACKUP_TO check.
+    let out = clean_augmem_cmd()
+        .args(["backup", "--quiescent"])
+        .env("AUGMEM_BACKUP_SOURCE", &src_dir)
+        .output()
+        .expect("run backup --quiescent with AUGMEM_BACKUP_SOURCE");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("AUGMEM_BACKUP_TO"),
+        "expected AUGMEM_BACKUP_TO hint on stderr: {stderr}"
+    );
+    assert_no_forbidden_cli_terms("backup --to stderr", &stderr);
+
+    // 2. verify-store argument-error stderr path (AUGMEM_VERIFY_STORE hint)
+    let out = clean_augmem_cmd()
+        .arg("verify-store")
+        .output()
+        .expect("run verify-store");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("AUGMEM_VERIFY_STORE"),
+        "expected AUGMEM_VERIFY_STORE hint on stderr: {stderr}"
+    );
+    assert_no_forbidden_cli_terms("verify-store stdout", &String::from_utf8_lossy(&out.stdout));
+    assert_no_forbidden_cli_terms("verify-store stderr", &stderr);
+
+    // 3. encode with AUGMEM_ENCODER=none emits clean stderr
+    let enc_store = tmp.path().join("enc.store");
+    std::fs::create_dir_all(&enc_store).expect("create enc store");
+    let out = clean_augmem_cmd()
+        .args(["encode", "--store"])
+        .arg(&enc_store)
+        .env("AUGMEM_ENCODER", "none")
+        .output()
+        .expect("run encode with AUGMEM_ENCODER=none");
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("AUGMEM_ENCODER=none"),
+        "expected AUGMEM_ENCODER=none on stderr: {stderr}"
+    );
+    assert_no_forbidden_cli_terms("encode none stdout", &String::from_utf8_lossy(&out.stdout));
+    assert_no_forbidden_cli_terms("encode none stderr", &stderr);
+
+    // 4. Broad subcommand argument-error / usage stderr sweep
+    let subcommand_probes: &[&[&str]] = &[
+        &["twincensus"],
+        &["twinlink"],
+        &["ship"],
+        &["ship", "produce"],
+        &["inventory"],
+        &["ingest"],
+        &["query"],
+        &["bench"],
+        &["lineage-commit"],
+        &["srs-weld"],
+        &["slatecensus"],
+        &["resolve"],
+        &["init"],
+        &["encrypt-store"],
+        &["rekey"],
+        &["keygen"],
+        &["shadow"],
+        &["--no-such-flag"],
+    ];
+    for probe in subcommand_probes {
+        let out = clean_augmem_cmd()
+            .args(*probe)
+            .output()
+            .unwrap_or_else(|e| panic!("failed running {probe:?}: {e}"));
+        let label = format!("cli {probe:?}");
+        assert_no_forbidden_cli_terms(
+            &format!("{label} stdout"),
+            &String::from_utf8_lossy(&out.stdout),
+        );
+        assert_no_forbidden_cli_terms(
+            &format!("{label} stderr"),
+            &String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // 5. Corrupt-magic store error path (StoreError::NotOurStore) stays clean
+    let bad_store = tmp.path().join("corrupt.store");
+    std::fs::create_dir_all(&bad_store).expect("create bad_store");
+    std::fs::write(bad_store.join("augmem.dbf"), vec![b'X'; 4096]).expect("write corrupt dbf");
+    let out = clean_augmem_cmd()
+        .args(["health", "--store"])
+        .arg(&bad_store)
+        .output()
+        .expect("run health on corrupt store");
+    assert_no_forbidden_cli_terms(
+        "corrupt health stdout",
+        &String::from_utf8_lossy(&out.stdout),
+    );
+    assert_no_forbidden_cli_terms(
+        "corrupt health stderr",
+        &String::from_utf8_lossy(&out.stderr),
+    );
+
+    // 6. Wire weight-override invalid env diagnostics emit AUGMEM_* names, never legacy names
+    let mcp_store = tmp.path().join("wire-env.store");
+    let mut cmd = clean_augmem_cmd();
+    cmd.args(["--mcp", "--store"])
+        .arg(&mcp_store)
+        .env("AUGMEM_MCP_LOCK_WAIT_MS", "5000")
+        .env("AUGMEM_BM25_K1", "not_a_float")
+        .env("AUGMEM_SIBBRIDGE", "-1.0")
+        .env("AUGMEM_SIBBRIDGE_D", "9")
+        .env("AUGMEM_MMR_POOL", "1")
+        .env("AUGMEM_NS_FAM_CAP", "99")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn augmem --mcp with invalid env");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        writeln!(
+            stdin,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "stderr-env-e2e", "version": "0.3.0"}
+                }
+            })
+        )
+        .expect("write init");
+        writeln!(
+            stdin,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_context",
+                    "arguments": {"query": "diagnostic probe", "k": 2, "render": "v2", "budget_bytes": 1024}
+                }
+            })
+        )
+        .expect("write context");
+        stdin.flush().expect("flush");
+    }
+    let out = child.wait_with_output().expect("wait mcp env child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("AUGMEM_SIBBRIDGE")
+            && stderr.contains("AUGMEM_SIBBRIDGE_D")
+            && stderr.contains("AUGMEM_MMR_POOL")
+            && stderr.contains("AUGMEM_NS_FAM_CAP")
+            && stderr.contains("AUGMEM_BM25_K1"),
+        "expected AUGMEM_* diagnostic env names on stderr: {stderr}"
+    );
+    assert_no_forbidden_cli_terms("mcp env-diag stdout", &stdout);
+    assert_no_forbidden_cli_terms("mcp env-diag stderr", &stderr);
+}

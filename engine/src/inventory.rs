@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 const DEFAULT_LIVE_STORES: &[&str] = &[
-    "/var/lib/substrate/memory.store",
+    "/var/lib/augmem/memory.store",
     "/var/lib/augmem/staging/canonical-store",
     "/var/lib/augmem/data/canonical",
 ];
@@ -216,7 +216,7 @@ pub fn run(args: &[String]) -> i32 {
     let o = match parse_args(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("inventory: {e}\nusage: substrate inventory --store SNAPSHOT --nav navigation.json --projects PROJECTS.json --out manifest.jsonl [--snapshot-id ID] [--engine-rev REV] [--live-store PATH]... [--no-conflicts]");
+            eprintln!("inventory: {e}\nusage: augmem inventory --store SNAPSHOT --nav navigation.json --projects PROJECTS.json --out manifest.jsonl [--snapshot-id ID] [--engine-rev REV] [--live-store PATH]... [--no-conflicts]");
             return 2;
         }
     };
@@ -1108,7 +1108,7 @@ pub fn build_manifest(
         ("manifest", J::s("MC-manifest")),
         ("version", J::U(2)),
         ("mode", J::s("DRY_RUN")),
-        ("generator", J::s("substrate inventory (SD)")),
+        ("generator", J::s("augmem inventory (SD)")),
         (
             "note",
             J::s(

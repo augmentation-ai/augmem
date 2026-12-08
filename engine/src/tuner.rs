@@ -119,10 +119,7 @@ fn state_path() -> Option<std::path::PathBuf> {
         .map(Into::into)
 }
 fn gold_path() -> Option<std::path::PathBuf> {
-    std::env::var("SUBSTRATE_TUNER_GOLD")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(Into::into)
+    crate::encode::env_augmem_or_legacy("TUNER_GOLD").map(Into::into)
 }
 fn env_i64(k: &str, d: i64) -> i64 {
     std::env::var(k)
@@ -320,7 +317,7 @@ pub fn gold_pass(
 }
 
 pub fn load_cases() -> Result<Vec<serde_json::Value>, String> {
-    let p = gold_path().ok_or("SUBSTRATE_TUNER_GOLD unset")?;
+    let p = gold_path().ok_or("AUGMEM_TUNER_GOLD unset")?;
     let v: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?)
             .map_err(|e| e.to_string())?;

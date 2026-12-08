@@ -143,7 +143,7 @@ mod v3;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const DEFAULT_STORE: &str = "/var/lib/substrate/memory.store";
+const DEFAULT_STORE: &str = "/var/lib/augmem/memory.store";
 
 fn usage_text() -> String {
     format!(
@@ -289,8 +289,8 @@ fn store_file_path_for_keychain(raw_path: &Path) -> PathBuf {
     }
 }
 
-/// MB: `backup --quiescent --store S --to D` (env fallbacks: SUBSTRATE_BACKUP_SOURCE/_TO/_ALLOW_ROOT,
-/// SUBSTRATE_PROTECTED_ROOTS). `--quiescent` stays REQUIRED (existing contract, pinned by
+/// MB: `backup --quiescent --store S --to D` (env fallbacks: AUGMEM_BACKUP_SOURCE/_TO/_ALLOW_ROOT,
+/// AUGMEM_PROTECTED_ROOTS). `--quiescent` stays REQUIRED (existing contract, pinned by
 /// tests/native_policy.rs): it is the operator's acknowledgement that the engine is stopped. The
 /// tool does not trust it: it takes the store writer lock itself and refuses a live engine.
 fn backup_cli(args: &[String]) {
@@ -298,13 +298,17 @@ fn backup_cli(args: &[String]) {
         eprintln!("backup requires --quiescent: stop all writers first; native online snapshots are not supported (the tool also refuses a live engine by taking the store writer lock)");
         std::process::exit(2);
     }
-    let Some(src) = arg_value(args, "--store").or_else(|| env_nonempty("SUBSTRATE_BACKUP_SOURCE"))
+    let Some(src) =
+        arg_value(args, "--store").or_else(|| encode::env_augmem_or_legacy("BACKUP_SOURCE"))
     else {
-        eprintln!("backup requires --store PATH or SUBSTRATE_BACKUP_SOURCE (no default store, no lab fence)");
+        eprintln!(
+            "backup requires --store PATH or AUGMEM_BACKUP_SOURCE (no default store, no lab fence)"
+        );
         std::process::exit(2);
     };
-    let Some(to) = arg_value(args, "--to").or_else(|| env_nonempty("SUBSTRATE_BACKUP_TO")) else {
-        eprintln!("backup requires --to PATH or SUBSTRATE_BACKUP_TO");
+    let Some(to) = arg_value(args, "--to").or_else(|| encode::env_augmem_or_legacy("BACKUP_TO"))
+    else {
+        eprintln!("backup requires --to PATH or AUGMEM_BACKUP_TO");
         std::process::exit(2);
     };
     let mut o =
@@ -328,9 +332,10 @@ fn backup_cli(args: &[String]) {
 
 /// MB: read-only `verify-store` (also reached as `verify --store P`; plain `verify` keeps the old battery).
 fn verify_store_cli(args: &[String]) {
-    let Some(store) = arg_value(args, "--store").or_else(|| env_nonempty("SUBSTRATE_VERIFY_STORE"))
+    let Some(store) =
+        arg_value(args, "--store").or_else(|| encode::env_augmem_or_legacy("VERIFY_STORE"))
     else {
-        eprintln!("verify-store requires --store PATH or SUBSTRATE_VERIFY_STORE");
+        eprintln!("verify-store requires --store PATH or AUGMEM_VERIFY_STORE");
         std::process::exit(2);
     };
     let num = |f: &str| {
@@ -2924,7 +2929,7 @@ fn main() {
             }
 
             let Some(spec) = choice.spec() else {
-                eprintln!("SUBSTRATE_ENCODER=none -- nothing to do");
+                eprintln!("AUGMEM_ENCODER=none -- nothing to do");
                 std::process::exit(0);
             };
 
@@ -2964,7 +2969,7 @@ fn main() {
                 return;
             }
 
-            let producer = format!("substrate/{} encode", env!("CARGO_PKG_VERSION"));
+            let producer = format!("augmem/{} encode", env!("CARGO_PKG_VERSION"));
             let mut enc = match encode::open_encoder(choice, &producer, &encode::now_utc()) {
                 Ok(Some(e)) => e,
                 Ok(None) => {
@@ -3236,7 +3241,7 @@ fn main() {
         "twincensus" => {
             let Some(sp) = arg_value(&args, "--store") else {
                 eprintln!("usage: augmem twincensus --store DIR [--top N] [--include-chunks] [--all-states] [--no-hash-store] [--list-undecodable] [--out FILE]");
-                eprintln!("  --store is mandatory (no default: this verb must never default to a live store)");
+                eprintln!("  --store is mandatory (no default: this command must never default to a live store)");
                 std::process::exit(2);
             };
             let mut o = twincensus::Opts::default();
@@ -3274,7 +3279,7 @@ fn main() {
         "twinlink" => {
             let Some(sp) = arg_value(&args, "--store") else {
                 eprintln!("usage: augmem twinlink --store DIR [--apply] [--map FILE]");
-                eprintln!("  --store is mandatory (no default: this verb must never default to a live store)");
+                eprintln!("  --store is mandatory (no default: this command must never default to a live store)");
                 std::process::exit(2);
             };
             let apply = args.iter().any(|a| a == "--apply");
@@ -3476,14 +3481,14 @@ fn main() {
                     }
                 };
                 let choice = encode::choice_for_era(&era);
-                let mut enc =
-                    match encode::open_encoder(choice, "substrate query", &encode::now_utc()) {
-                        Ok(Some(e)) => e,
-                        _ => {
-                            eprintln!("cannot open the encoder this index was built with");
-                            std::process::exit(1)
-                        }
-                    };
+                let mut enc = match encode::open_encoder(choice, "augmem query", &encode::now_utc())
+                {
+                    Ok(Some(e)) => e,
+                    _ => {
+                        eprintln!("cannot open the encoder this index was built with");
+                        std::process::exit(1)
+                    }
+                };
                 if enc.era_id() != era_id {
                     eprintln!(
                         "REFUSING TO QUERY: this index is era {era_id} ({}) but the encoder \
@@ -4230,14 +4235,14 @@ fn main() {
                     }
                 };
                 let choice = encode::choice_for_era(&era);
-                let mut enc =
-                    match encode::open_encoder(choice, "substrate grade", &encode::now_utc()) {
-                        Ok(Some(e)) => e,
-                        _ => {
-                            eprintln!("cannot open the encoder this index was built with");
-                            std::process::exit(1);
-                        }
-                    };
+                let mut enc = match encode::open_encoder(choice, "augmem grade", &encode::now_utc())
+                {
+                    Ok(Some(e)) => e,
+                    _ => {
+                        eprintln!("cannot open the encoder this index was built with");
+                        std::process::exit(1);
+                    }
+                };
                 if enc.era_id() != era_id {
                     eprintln!(
                         "REFUSING TO GRADE: this index is era {era_id} ({}) but the encoder \
@@ -4910,14 +4915,14 @@ fn main() {
                     }
                 };
                 let choice = encode::choice_for_era(&era);
-                let mut enc =
-                    match encode::open_encoder(choice, "substrate bench", &encode::now_utc()) {
-                        Ok(Some(e)) => e,
-                        _ => {
-                            eprintln!("cannot open the encoder this index was built with");
-                            std::process::exit(1);
-                        }
-                    };
+                let mut enc = match encode::open_encoder(choice, "augmem bench", &encode::now_utc())
+                {
+                    Ok(Some(e)) => e,
+                    _ => {
+                        eprintln!("cannot open the encoder this index was built with");
+                        std::process::exit(1);
+                    }
+                };
                 if enc.era_id() != era_id {
                     eprintln!(
                         "REFUSING TO BENCH: index era {era_id} but encoder era {} -- wrong geometry",
@@ -5014,7 +5019,7 @@ fn main() {
 
             // ---- REPORT ---------------------------------------------------
             println!(
-                "substrate bench  suite={suite}  store={}  k={k}  criterion={:?}  mmr={}  b={}  prior={}  dense_rrf={}",
+                "augmem bench  suite={suite}  store={}  k={k}  criterion={:?}  mmr={}  b={}  prior={}  dense_rrf={}",
                 store_path.display(),
                 criterion,
                 w.mmr,
@@ -5343,7 +5348,7 @@ fn selftest() {
         };
     }
 
-    println!("substrate selftest");
+    println!("augmem selftest");
     println!("\n[E1] the orthogonality bound -- the argument for the engine, executable");
 
     // A correlated population, structurally like hologram_v2 = fhrr_embed(MiniLM).
@@ -6543,7 +6548,7 @@ fn ship_now() -> i64 {
 
 fn ship_usage() -> ! {
     eprintln!(
-        "usage: augmem ship <verb> --store DIR ...\n\
+        "usage: augmem ship <subcommand> --store DIR ...\n\
          \x20 primary side (read-only, no writer lock):\n\
          \x20   produce --since LINEAGE.OFF.SEQ [--max-bytes N] [--out F]   sealed commits since the cursor -> frame on stdout\n\
          \x20   head                                                       newest sealed commit of the file (token)\n\
