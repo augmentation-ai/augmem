@@ -95,3 +95,13 @@ jobs:
         run: |
           scripts/build.sh
           scripts/test.sh
+      - name: integration, CLI/MCP e2e, and augvault tests
+        if: matrix.name == 'build-test'
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+          while IFS= read -r v; do
+            [ -n "$v" ] && unset "$v"
+          done < <(env | cut -d= -f1 | grep -E '^(NOMIC|KALM|AUGMEM|AUGVAULT)_[A-Z0-9_]*$' || true)
+          (cd augvault && cargo test --locked --release -- --test-threads=1)
+          (cd engine && cargo test --locked --release --features v3-monolith --test '*' -- --test-threads=1)
