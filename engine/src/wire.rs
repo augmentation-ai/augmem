@@ -365,6 +365,7 @@ impl RetrievalRuntime {
             "query",
             "k",
             "ns",
+            "project_id",
             "exclude_ns",
             "render",
             "budget_bytes",
@@ -386,6 +387,7 @@ impl RetrievalRuntime {
         for (key, target) in [
             ("k", "k"),
             ("ns", "ns"),
+            ("project_id", "project"),
             ("exclude_ns", "exclude_ns"),
             ("render", "render"),
             ("budget_bytes", "budget_bytes"),
@@ -421,6 +423,20 @@ impl RetrievalRuntime {
                 };
                 if key == "render" && !matches!(value.as_str(), "v2" | "v3") {
                     return (400, serde_json::json!({"error":"render must be v2 or v3"}));
+                }
+                if key == "project_id" {
+                    let trimmed = value.trim();
+                    let forwarded = match trimmed.get(..8) {
+                        Some(prefix) if prefix.eq_ignore_ascii_case("project:") => {
+                            trimmed[8..].trim()
+                        }
+                        _ => trimmed,
+                    };
+                    if forwarded.is_empty() || forwarded.eq_ignore_ascii_case("global") {
+                        continue;
+                    }
+                    pairs.push((target, forwarded.to_owned()));
+                    continue;
                 }
                 pairs.push((target, value));
             }
