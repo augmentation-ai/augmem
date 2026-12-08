@@ -23,6 +23,7 @@ mod block_setup;
 mod build_lanes;
 mod channels;
 mod chunk;
+mod client_init;
 mod coherence;
 mod consolidation;
 mod context;
@@ -408,6 +409,47 @@ fn main() {
     let port: u16 = arg_value(&args, "--port")
         .and_then(|p| p.parse().ok())
         .unwrap_or(wire::DEFAULT_PORT);
+
+    // Handle external CLI/IDE bot bootstrap & rule-file sync (`augmem init`, Decision #24640).
+    if verb == "init" {
+        let Some(raw_client) = arg_value(&args, "--client") else {
+            eprintln!("augmem init: requires --client claude|cursor|codex|windsurf");
+            std::process::exit(2);
+        };
+        let client = match client_init::ClientKind::parse(&raw_client) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("augmem init: {e}");
+                std::process::exit(2);
+            }
+        };
+        let root = match arg_value(&args, "--root") {
+            Some(r) => PathBuf::from(r),
+            None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        };
+        let bin_path = arg_value(&args, "--bin").unwrap_or_else(|| "augmem".to_string());
+        let store_str = arg_value(&args, "--store").unwrap_or_else(|| DEFAULT_STORE.to_string());
+        let vault_socket = arg_value(&args, "--vault-socket");
+        let dry_run = args.iter().any(|a| a == "--dry-run");
+        let opts = client_init::InitOptions {
+            client,
+            root,
+            bin_path,
+            store_path: store_str,
+            vault_socket,
+            dry_run,
+        };
+        match client_init::run_client_init(&opts) {
+            Ok(report) => {
+                println!("{}", client_init::report_to_json(&report));
+                return;
+            }
+            Err(e) => {
+                eprintln!("augmem init: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     // Handle offline crypto admin subcommands before loading default process key config.
     if verb == "keygen" {

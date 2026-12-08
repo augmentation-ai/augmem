@@ -19,6 +19,7 @@ pub mod block_setup;
 pub mod build_lanes;
 pub mod channels;
 pub mod chunk;
+pub mod client_init;
 pub mod coherence;
 pub mod consolidation;
 pub mod context;
