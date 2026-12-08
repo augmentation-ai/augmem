@@ -11,7 +11,7 @@
 //!   anomaly threshold, or owner `remote_seal` / `shred_device_key` -- NEVER deleting or
 //!   corrupting `augvault.dbf` on disk.
 //! - Zero-secret `vault_use` broker enforces exact `https://` domain pins, forbids `HTTP_PROXY`
-//!   exfiltration, refuses cross-origin `3xx` redirects, enforces per-credential biometric policy,
+//!   exfiltration, refuses all `3xx` redirects (`follow_redirects = false`), enforces per-credential biometric policy,
 //!   and scrubs any accidental secret echo before returning responses.
 
 pub mod biometric;

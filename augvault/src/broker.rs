@@ -6,8 +6,8 @@
 //!   Dead-Man's Lock violation burst tracking).
 //! - Refuses execution when ANY proxy env var (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
 //!   lowercase variants) is set, eliminating proxy secret exfiltration.
-//! - Refuses cross-origin `3xx` redirects (`follow_redirects = false`; any `3xx` `Location`
-//!   pointing off the pinned origin is blocked).
+//! - Refuses ALL `3xx` redirects (`follow_redirects = false` explicitly passed to
+//!   `HttpTransport`; any `3xx` status on a credential-bearing call is rejected outright).
 //! - Supports `0600` `$file:` ephemeral credential drop inside a verified `0700` non-symlink dir,
 //!   returning only the `$file:<path>` handle (zero secret bytes in JSON output).
 //! - Scrubs any accidental secret echo (raw, URL-encoded, or Base64-encoded) from returned
@@ -39,6 +39,7 @@ const PROXY_ENV_VARS: &[&str] = &[
 ];
 
 const MAX_RESPONSE_BODY_BYTES: usize = 65_536;
+const DROP_DIR_ENV_VAR: &str = "AUGVAULT_DROP_DIR";
 
 /// Requested HTTP execution using a vault-held credential without revealing secret bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +130,7 @@ pub struct OutboundHttpCall {
     pub headers: BTreeMap<String, String>,
     pub body: Option<String>,
     pub timeout_ms: u64,
+    pub follow_redirects: bool,
 }
 
 /// Raw HTTP response returned by `HttpTransport` before secret scrubbing & redirect validation.
@@ -150,6 +152,11 @@ pub struct OfflineRefusingTransport;
 
 impl HttpTransport for OfflineRefusingTransport {
     fn execute(&self, call: &OutboundHttpCall) -> Result<RawHttpReply, VaultError> {
+        if call.follow_redirects {
+            return Err(VaultError::InvalidInput(
+                "follow_redirects must be false on credential-bearing calls".to_string(),
+            ));
+        }
         Err(VaultError::UnsupportedPlatform(format!(
             "no live HTTPS transport configured for {}",
             call.pinned_host
@@ -355,6 +362,7 @@ fn base64_encode(input: &[u8]) -> String {
 pub struct VaultBroker {
     transport: Box<dyn HttpTransport>,
     env_overrides: Option<BTreeMap<String, String>>,
+    drop_root: Option<PathBuf>,
     ephemeral_files: Vec<(PathBuf, u64)>,
 }
 
@@ -363,6 +371,7 @@ impl VaultBroker {
         Self {
             transport,
             env_overrides: None,
+            drop_root: None,
             ephemeral_files: Vec::new(),
         }
     }
@@ -370,6 +379,47 @@ impl VaultBroker {
     pub fn with_env_overrides(mut self, env: BTreeMap<String, String>) -> Self {
         self.env_overrides = Some(env);
         self
+    }
+
+    pub fn with_drop_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.drop_root = Some(root.into());
+        self
+    }
+
+    fn resolve_drop_root(&self) -> Result<Option<PathBuf>, VaultError> {
+        let configured = if let Some(ref p) = self.drop_root {
+            Some(p.clone())
+        } else {
+            let raw = match self.env_overrides.as_ref() {
+                Some(map) => map.get(DROP_DIR_ENV_VAR).cloned(),
+                None => std::env::var(DROP_DIR_ENV_VAR).ok(),
+            };
+            match raw {
+                Some(val) => {
+                    let trimmed = val.trim();
+                    if trimmed.is_empty() {
+                        return Err(VaultError::PermissionDenied(
+                            "AUGVAULT_DROP_DIR is configured but empty".to_string(),
+                        ));
+                    }
+                    Some(PathBuf::from(trimmed))
+                }
+                None => None,
+            }
+        };
+        match configured {
+            Some(root_path) => {
+                verify_dir_0700(&root_path)?;
+                let canon = fs::canonicalize(&root_path).map_err(|e| {
+                    VaultError::PermissionDenied(format!(
+                        "canonicalize AUGVAULT_DROP_DIR {}: {e}",
+                        root_path.display()
+                    ))
+                })?;
+                Ok(Some(canon))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Securely overwrite and unlink all expired ephemeral `$file:` drops.
@@ -454,21 +504,23 @@ impl VaultBroker {
                     headers,
                     body: http_req.body.clone(),
                     timeout_ms: http_req.timeout_ms.clamp(500, 120_000),
+                    follow_redirects: false,
                 };
 
                 let raw_reply = self.transport.execute(&call)?;
 
-                // Refuse cross-origin 3xx redirects so secrets never leak across hosts.
+                // Refuse ALL 3xx redirects on credential-bearing calls (prevents cross-origin
+                // secret exfiltration as well as same-origin POST->GET method/downgrade vectors).
                 if (300..=399).contains(&raw_reply.status) {
-                    if let Some(loc) = find_header_case_insensitive(&raw_reply.headers, "location")
-                    {
-                        if is_cross_origin_redirect(&validated.host, loc) {
-                            return Err(VaultError::CrossOriginRedirect {
-                                from_host: validated.host,
-                                location: scrub_secrets(loc, &[secret.expose()]).0,
-                            });
-                        }
-                    }
+                    let loc = find_header_case_insensitive(&raw_reply.headers, "location")
+                        .map(|raw_loc| scrub_secrets(raw_loc, &[secret.expose()]).0)
+                        .unwrap_or_else(|| {
+                            format!("HTTP {} redirect without Location", raw_reply.status)
+                        });
+                    return Err(VaultError::CrossOriginRedirect {
+                        from_host: validated.host,
+                        location: loc,
+                    });
                 }
 
                 let mut secret_candidates: Vec<String> = vec![secret.expose().to_string()];
@@ -494,11 +546,7 @@ impl VaultBroker {
                     clean_headers.insert(k.clone(), sv);
                 }
 
-                let truncated = if raw_reply.body.len() > MAX_RESPONSE_BODY_BYTES {
-                    &raw_reply.body[..MAX_RESPONSE_BODY_BYTES]
-                } else {
-                    &raw_reply.body
-                };
+                let truncated = truncate_utf8_prefix(&raw_reply.body, MAX_RESPONSE_BODY_BYTES);
                 let (clean_body, body_hits) = scrub_secrets(truncated, &secret_refs);
                 total_redactions = total_redactions.saturating_add(body_hits);
 
@@ -517,13 +565,28 @@ impl VaultBroker {
             VaultUseAction::EphemeralFileDrop(drop_req) => {
                 let target_dir = PathBuf::from(&drop_req.target_dir);
                 verify_dir_0700(&target_dir)?;
+                let canon_target = fs::canonicalize(&target_dir).map_err(|e| {
+                    VaultError::PermissionDenied(format!(
+                        "canonicalize $file drop target_dir {}: {e}",
+                        target_dir.display()
+                    ))
+                })?;
+                if let Some(canon_root) = self.resolve_drop_root()? {
+                    if !canon_target.starts_with(&canon_root) {
+                        return Err(VaultError::PermissionDenied(format!(
+                            "$file drop target_dir {} escapes configured AUGVAULT_DROP_DIR {}",
+                            canon_target.display(),
+                            canon_root.display()
+                        )));
+                    }
+                }
 
                 let verifier = biometric.authorize(
                     &meta.policy,
                     &meta.cred_id,
                     &meta.label,
                     "local-ephemeral-file",
-                    &format!("$file drop into {}", target_dir.display()),
+                    &format!("$file drop into {}", canon_target.display()),
                     caller_uid,
                     now_ms,
                 )?;
@@ -535,7 +598,7 @@ impl VaultBroker {
                 getrandom::fill(&mut rand_id)
                     .map_err(|e| VaultError::CryptoFailure(format!("getrandom drop name: {e}")))?;
                 let drop_path =
-                    target_dir.join(format!("augvault-ephem-{}.sec", hex_encode(&rand_id)));
+                    canon_target.join(format!("augvault-ephem-{}.sec", hex_encode(&rand_id)));
                 refuse_if_symlink(&drop_path)?;
 
                 let mut f = OpenOptions::new()
@@ -631,28 +694,15 @@ fn find_header_case_insensitive<'a>(
         .map(|(_, v)| v.as_str())
 }
 
-fn is_cross_origin_redirect(origin_host: &str, location: &str) -> bool {
-    let trimmed = location.trim();
-    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
-        // Same-origin relative path redirect.
-        return false;
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
     }
-    let Some(rest) = trimmed.strip_prefix("https://") else {
-        // Protocol-relative (`//evil.com`), `http://`, or unknown scheme -> cross-origin!
-        return true;
-    };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    if authority.contains('@') {
-        return true;
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
     }
-    let target_host = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    target_host != origin_host.to_ascii_lowercase()
+    &s[..end]
 }
 
 fn shred_ephemeral_file(path: &Path) {

@@ -3,7 +3,7 @@
 //! Designed for zero-overlap future wiring into `engine/src/mcp.rs` (~40 lines of glue) without
 //! pulling any async runtime or HTTP client into `augmem`.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,9 +71,10 @@ impl VaultIpcClient {
             .and_then(|()| stream.flush())
             .map_err(|e| VaultError::Io(format!("write socket request: {e}")))?;
 
-        let mut reader = BufReader::new(stream);
+        let reader = BufReader::new(stream);
+        let mut limited = reader.take((MAX_IPC_FRAME_BYTES + 1) as u64);
         let mut line = String::new();
-        let n = reader
+        let n = limited
             .read_line(&mut line)
             .map_err(|e| VaultError::Io(format!("read socket response: {e}")))?;
         if n == 0 {

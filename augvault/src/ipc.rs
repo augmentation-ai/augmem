@@ -10,7 +10,7 @@
 //! - Frame size is capped at `256 KiB` to prevent memory exhaustion.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -478,7 +478,8 @@ impl VaultIpcServer {
                 }
             }
         }
-        if let Ok(mut guard) = self.state.lock() {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.deadman.seal(LockReason::ManualSeal, now_unix_ms());
             guard.biometric.invalidate_all();
             guard.broker.shred_all_drops();
@@ -496,11 +497,12 @@ impl VaultIpcServer {
         let expected_uid = self
             .state
             .lock()
-            .map(|g| g.expected_uid)
-            .map_err(|_| VaultError::IpcProtocol("daemon state lock poisoned".to_string()))?;
+            .unwrap_or_else(|e| e.into_inner())
+            .expected_uid;
 
         if actual_uid != expected_uid {
-            if let Ok(mut guard) = self.state.lock() {
+            {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 guard
                     .deadman
                     .record_uid_mismatch(expected_uid, actual_uid, now_unix_ms());
@@ -520,9 +522,10 @@ impl VaultIpcServer {
         let reader_stream = stream
             .try_clone()
             .map_err(|e| VaultError::Io(format!("clone socket stream: {e}")))?;
-        let mut reader = BufReader::new(reader_stream);
+        let reader = BufReader::new(reader_stream);
+        let mut limited = reader.take((MAX_IPC_FRAME_BYTES + 1) as u64);
         let mut line = String::new();
-        let n = reader
+        let n = limited
             .read_line(&mut line)
             .map_err(|e| VaultError::Io(format!("read ipc line: {e}")))?;
         if n == 0 {
@@ -548,11 +551,16 @@ impl VaultIpcServer {
         };
 
         let resp = {
-            let mut guard = self
-                .state
-                .lock()
-                .map_err(|_| VaultError::IpcProtocol("daemon state lock poisoned".to_string()))?;
-            guard.handle_request(&req, actual_uid, now_unix_ms())
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                guard.handle_request(&req, actual_uid, now_unix_ms())
+            })) {
+                Ok(r) => r,
+                Err(_) => err_response(
+                    &req.id,
+                    VaultError::IpcProtocol("daemon request panicked (recovered)".to_string()),
+                ),
+            }
         };
         write_json_line(&mut stream, &resp)
     }
