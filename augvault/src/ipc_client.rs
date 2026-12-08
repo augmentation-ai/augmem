@@ -6,6 +6,8 @@
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
@@ -13,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+#[cfg(unix)]
+use zeroize::Zeroizing;
 
 use crate::broker::{VaultUseRequest, VaultUseResponse};
 use crate::db::CredentialMetadata;
@@ -20,11 +24,45 @@ use crate::db::CredentialMetadata;
 use crate::db::{refuse_if_symlink, verify_parent_dir_0700};
 use crate::ipc::VaultStatusPayload;
 #[cfg(unix)]
-use crate::ipc::{IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES};
+use crate::ipc::{
+    current_effective_uid, verify_peer_uid, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
+};
 use crate::VaultError;
 
 #[cfg(unix)]
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+fn verify_socket_0600_and_owner(socket_path: &Path) -> Result<(), VaultError> {
+    let meta = std::fs::symlink_metadata(socket_path)
+        .map_err(|e| VaultError::Io(format!("stat augvaultd socket: {e}")))?;
+    if meta.file_type().is_symlink() {
+        return Err(VaultError::SymlinkRefused(
+            socket_path.display().to_string(),
+        ));
+    }
+    if !meta.file_type().is_socket() {
+        return Err(VaultError::PermissionDenied(format!(
+            "augvaultd path is not a Unix domain socket: {}",
+            socket_path.display()
+        )));
+    }
+    let expected_uid = current_effective_uid();
+    if meta.uid() != expected_uid {
+        return Err(VaultError::PermissionDenied(format!(
+            "augvaultd socket owner UID mismatch: expected {expected_uid}, got {}",
+            meta.uid()
+        )));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if (mode & 0o077) != 0 {
+        return Err(VaultError::PermissionDenied(format!(
+            "augvaultd socket permissions {:04o} must not be group/world accessible (expected 0600)",
+            mode
+        )));
+    }
+    Ok(())
+}
 
 /// Pure-std client for talking to `augvaultd` over its `0600` Unix Domain Socket.
 #[derive(Debug, Clone)]
@@ -42,7 +80,11 @@ impl VaultIpcClient {
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.timeout = if timeout.is_zero() {
+            Duration::from_millis(1)
+        } else {
+            timeout
+        };
         self
     }
 
@@ -50,7 +92,8 @@ impl VaultIpcClient {
         &self.socket_path
     }
 
-    /// Send one typed JSON-RPC frame to `augvaultd`, verifying non-symlink socket + `0700` dir.
+    /// Send one typed JSON-RPC frame to `augvaultd`, verifying non-symlink `0600` socket,
+    /// `0700` parent dir, and connected server kernel peer UID before transmitting any bytes.
     #[cfg(not(unix))]
     pub fn call_raw(&self, _method: &str, _params: Value) -> Result<Value, VaultError> {
         Err(VaultError::UnsupportedPlatform(
@@ -58,25 +101,34 @@ impl VaultIpcClient {
         ))
     }
 
-    /// Send one typed JSON-RPC frame to `augvaultd`, verifying non-symlink socket + `0700` dir.
+    /// Send one typed JSON-RPC frame to `augvaultd`, verifying non-symlink `0600` socket,
+    /// `0700` parent dir, and connected server kernel peer UID before transmitting any bytes.
     #[cfg(unix)]
     pub fn call_raw(&self, method: &str, params: Value) -> Result<Value, VaultError> {
         verify_parent_dir_0700(&self.socket_path)?;
         refuse_if_symlink(&self.socket_path)?;
+        verify_socket_0600_and_owner(&self.socket_path)?;
 
         let mut stream = UnixStream::connect(&self.socket_path)
             .map_err(|e| VaultError::Io(format!("connect augvaultd socket: {e}")))?;
-        let _ = stream.set_read_timeout(Some(self.timeout));
-        let _ = stream.set_write_timeout(Some(self.timeout));
+        verify_peer_uid(&stream, current_effective_uid())?;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .map_err(|e| VaultError::Io(format!("set socket read timeout: {e}")))?;
+        stream
+            .set_write_timeout(Some(self.timeout))
+            .map_err(|e| VaultError::Io(format!("set socket write timeout: {e}")))?;
 
         let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed).to_string();
         let frame = IpcRequest {
-            id: req_id,
+            id: req_id.clone(),
             method: method.to_string(),
             params,
         };
-        let mut wire = serde_json::to_vec(&frame)
-            .map_err(|e| VaultError::IpcProtocol(format!("serialize request: {e}")))?;
+        let mut wire = Zeroizing::new(
+            serde_json::to_vec(&frame)
+                .map_err(|e| VaultError::IpcProtocol(format!("serialize request: {e}")))?,
+        );
         if wire.len() >= MAX_IPC_FRAME_BYTES {
             return Err(VaultError::IpcProtocol(
                 "request exceeds 256 KiB IPC limit".to_string(),
@@ -87,10 +139,11 @@ impl VaultIpcClient {
             .write_all(&wire)
             .and_then(|()| stream.flush())
             .map_err(|e| VaultError::Io(format!("write socket request: {e}")))?;
+        drop(wire);
 
         let reader = BufReader::new(stream);
         let mut limited = reader.take((MAX_IPC_FRAME_BYTES + 1) as u64);
-        let mut line = String::new();
+        let mut line = Zeroizing::new(String::new());
         let n = limited
             .read_line(&mut line)
             .map_err(|e| VaultError::Io(format!("read socket response: {e}")))?;
@@ -108,13 +161,27 @@ impl VaultIpcClient {
         let resp: IpcResponse = serde_json::from_str(&line)
             .map_err(|e| VaultError::IpcProtocol(format!("parse IPC response: {e}")))?;
         if resp.ok {
+            if resp.id != req_id {
+                return Err(VaultError::IpcProtocol(format!(
+                    "IPC response id mismatch: expected {req_id}, got {}",
+                    resp.id
+                )));
+            }
             Ok(resp.result.unwrap_or(Value::Null))
-        } else if let Some(err) = resp.error {
-            Err(map_ipc_error(&err.code, &err.message))
         } else {
-            Err(VaultError::IpcProtocol(
-                "IPC error response missing body".to_string(),
-            ))
+            if resp.id != req_id && resp.id != "0" {
+                return Err(VaultError::IpcProtocol(format!(
+                    "IPC error response id mismatch: expected {req_id}, got {}",
+                    resp.id
+                )));
+            }
+            if let Some(err) = resp.error {
+                Err(map_ipc_error(&err.code, &err.message))
+            } else {
+                Err(VaultError::IpcProtocol(
+                    "IPC error response missing body".to_string(),
+                ))
+            }
         }
     }
 
