@@ -996,13 +996,47 @@ fn memory_query(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError>
     let st = lock(store);
     let idx = Index::build(&st)
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("index build failed: {e}")))?;
-    // ACL filtering precedes judging and returned hit diagnostics. BM25's
-    // corpus-wide lexical statistics can still depend on hidden rows, so this
-    // does not claim score independence from the rest of the corpus.
+    let ns_scope = p.get("ns").and_then(Value::as_str);
+    let ns_filter = ns_scope
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty());
+    let project_scope = p.get("project_id").and_then(Value::as_str);
+    let project_filter = normalize_query_project_scope(project_scope);
+    // ACL and explicit ns/project_id scope filtering precede truncation,
+    // judging, and returned hit diagnostics. BM25's corpus-wide lexical
+    // statistics can still depend on hidden rows, so this does not claim score
+    // independence from the rest of the corpus.
     let mut hits = crate::acl::retain_hits(
         &st,
         idx.query_parents(&query, MAX_QUERY_LIMIT, Weights::default()),
     );
+    if ns_filter.is_some() || project_filter.is_some() {
+        hits.retain(|(id, _)| {
+            let Ok(Some(node)) = st.get_node(*id) else {
+                return false;
+            };
+            if let Some(prefix) = ns_filter {
+                let ns_ok = node.namespace == prefix
+                    || node
+                        .namespace
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('/'));
+                if !ns_ok {
+                    return false;
+                }
+            }
+            if let Some(scope_key) = project_filter.as_deref() {
+                let proj_ok = match &node.organization {
+                    Some(org) => org.project_id() == scope_key,
+                    None => true,
+                };
+                if !proj_ok {
+                    return false;
+                }
+            }
+            true
+        });
+    }
     hits.truncate(limit);
     let judge = Judge::new();
     let top = hits.first().map(|(_, s)| *s as f32).unwrap_or(0.0);
@@ -1034,8 +1068,6 @@ fn memory_query(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError>
             }));
         }
     }
-    let project_scope = p.get("project_id").and_then(Value::as_str);
-    let ns_scope = p.get("ns").and_then(Value::as_str);
     let skill_hits = crate::skills::match_store_skills(&st, &query, project_scope, ns_scope)
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill match failed: {e}")))?;
     let mut payload = json!({ "lane": "lexical-bm25", "judged": true, "results": results });
@@ -1050,6 +1082,27 @@ fn memory_query(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError>
         }
     }
     Ok(payload)
+}
+
+fn normalize_query_project_scope(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    let stripped = match trimmed.get(..8) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("project:") => trimmed[8..].trim(),
+        _ => trimmed,
+    };
+    if stripped.is_empty() || stripped.eq_ignore_ascii_case("global") {
+        return None;
+    }
+    let slug = if let Some(rest) = stripped.strip_prefix("projects.") {
+        rest.split('.').next().unwrap_or(rest).trim()
+    } else {
+        stripped
+    };
+    if slug.is_empty() {
+        None
+    } else {
+        Some(slug.to_owned())
+    }
 }
 
 // ---- envelope federation ----------
