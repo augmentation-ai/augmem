@@ -1216,7 +1216,7 @@ impl HashEncoder {
             u32::MAX,
             Pooling::Cls,
             Normalisation::L2Only,
-            "substrate selftest",
+            "augmem selftest",
             EncoderEra::TEXT_RECIPE,
             "epoch:0",
         )

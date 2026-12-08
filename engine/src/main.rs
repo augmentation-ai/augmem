@@ -5397,7 +5397,7 @@ fn selftest() {
     println!("\n[E3] the encoder seam and semantic retrieval");
     {
         use encode::Encoder;
-        let dir = std::env::temp_dir().join(format!("substrate-selftest-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("augmem-selftest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = store::Store::open(&dir, 1).expect("temp store");
         let now = 0i64;
@@ -5682,7 +5682,7 @@ fn selftest() {
     );
 
     println!("\n[S3/D8] the write path refuses what it must");
-    let tmp = std::env::temp_dir().join(format!("substrate-selftest-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("augmem-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     match store::Store::open(&tmp, 1) {
         Err(e) => {
@@ -6495,7 +6495,7 @@ fn selftest() {
     }
 
     println!("\n[S5] the store refuses an on-disk format it does not understand");
-    let s5 = std::env::temp_dir().join(format!("substrate-s5-{}", std::process::id()));
+    let s5 = std::env::temp_dir().join(format!("augmem-s5-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&s5);
     let made = store::Store::open(&s5, 1).is_ok();
     check!("a fresh store opens and stamps its header", made);
