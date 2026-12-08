@@ -117,7 +117,19 @@ def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, s
         tmp_profile = meta / f".nomic-profile.{os.getpid()}.tmp"
         tmp_pin = meta / f".nomic-profile.blake3.{os.getpid()}.tmp"
         try:
-            out = _run(binary, ["nomic-profile", "--out", str(tmp_profile)], env).strip().splitlines()
+            try:
+                out = _run(binary, ["nomic-profile", "--out", str(tmp_profile)], env).strip().splitlines()
+            except EngineError as exc:
+                model_path = env.get("AUGMEM_MODEL_PATH", "")
+                tok_path = env.get("AUGMEM_TOKENIZER_PATH", "")
+                missing = [p for p in (model_path, tok_path) if p and not Path(p).is_file()]
+                if missing:
+                    models_root = env.get("AUGMEM_MODELS", "models")
+                    raise EngineError(
+                        f"Embedding models not found in {models_root} (missing: {missing[0]}). "
+                        f"Run scripts/fetch-models.sh or pass models_dir=PATH."
+                    ) from exc
+                raise
             if not out:
                 raise EngineError("nomic-profile produced no BLAKE3 pin")
             pin = out[-1].strip()
@@ -137,6 +149,26 @@ def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, s
     }
 
 
+def _harden_store_perms(path: Path) -> None:
+    """Set 0700 on store directories/subdirs and 0600 on regular files without following symlinks."""
+    if os.name != "posix" or not path.exists() or path.is_symlink():
+        return
+    if path.is_dir():
+        os.chmod(path, 0o700)
+        for root, dirs, files in os.walk(path, followlinks=False):
+            root_p = Path(root)
+            for d in dirs:
+                dp = root_p / d
+                if not dp.is_symlink():
+                    os.chmod(dp, 0o700)
+            for f in files:
+                fp = root_p / f
+                if not fp.is_symlink():
+                    os.chmod(fp, 0o600)
+    else:
+        os.chmod(path, 0o600)
+
+
 def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path) -> None:
     """Atomically seed and encode a brand-new store so an interrupted setup leaves no broken DB."""
     store.parent.mkdir(parents=True, exist_ok=True)
@@ -150,23 +182,28 @@ def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path) 
         }) + "\n",
         encoding="utf-8",
     )
-    # Clean any stale staging files left by a prior hard-killed first setup.
+    # Clean any stale staging files or directories left by a prior hard-killed first setup.
     for stale in store.parent.glob(f".{store.name}.bootstrap*.tmp"):
         try:
-            stale.unlink()
+            if stale.is_dir() and not stale.is_symlink():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
         except OSError:
             pass
     tmp_store = store.parent / f".{store.name}.bootstrap.{os.getpid()}.tmp"
     try:
         _run(binary, ["ingest", "--from", str(seed), "--store", str(tmp_store), "--conf", str(conf)], env)
         _run(binary, ["encode", "--store", str(tmp_store)], env)
-        if os.name == "posix" and tmp_store.exists():
-            os.chmod(tmp_store, 0o600)
+        _harden_store_perms(tmp_store)
         os.replace(tmp_store, store)
     except BaseException:
         try:
             if tmp_store.exists():
-                tmp_store.unlink()
+                if tmp_store.is_dir() and not tmp_store.is_symlink():
+                    shutil.rmtree(tmp_store)
+                else:
+                    tmp_store.unlink()
         except OSError:
             pass
         raise

@@ -13,6 +13,7 @@ COPY rust-toolchain.toml ./
 RUN rustup toolchain install 1.100.1 --profile minimal --no-self-update \
     && rustup default 1.100.1
 
+COPY augvault ./augvault
 COPY engine ./engine
 COPY encoder ./encoder
 COPY models-rs-kalm-ssd ./models-rs-kalm-ssd
@@ -50,4 +51,6 @@ LABEL org.opencontainers.image.title="augmem" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       io.modelcontextprotocol.server.name="io.github.augmentation-ai/augmem"
 
-ENTRYPOINT ["/usr/local/bin/augmem", "--mcp", "--store", "/data/augmem.store"]
+ENV AUGMEM_STORE=/data/memory.store
+
+ENTRYPOINT ["/usr/local/bin/augmem", "--mcp"]

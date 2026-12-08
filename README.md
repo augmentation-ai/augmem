@@ -85,7 +85,7 @@ Verify local hybrid retrieval directly on your own machine (zero proprietary ada
 
 ```bash
 curl -LO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
-PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
+PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --out retrieval-500.jsonl --resume
 ```
 
 ### Standalone public `v0.1.0` clean-machine retrieval check (`$0.00`, public encoder only)
@@ -233,11 +233,11 @@ curl -fLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve
 
 # 4. Run a 1-question smoke check first
 AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
-  python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 1 --k 10
+  python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 1 --k 10 --out retrieval-smoke1.jsonl
 
 # 5. Scale up to 20 questions or the full 500-question run (with resume)
 AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
-  python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
+  python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --out retrieval-500.jsonl --resume
 ```
 
 This builds a fresh store per question from that question's haystack and reports `recall_any@k` (plus `refused_credential_sessions` from the built-in secret guard). It measures standalone open-source retrieval recall, not the end-to-end QA score.

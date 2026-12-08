@@ -215,13 +215,17 @@ class BenchmarkResumeValidation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / "run.jsonl"
             sha = "1" * 64
-            meta = {
-                "schema": mod._META_SCHEMA,
-                "run_id": mod._compute_run_id(sha, 10, 50),
-                "data_sha256": sha,
-                "k": 10,
-                "limit": 50,
-            }
+            bin_sha = "2" * 64
+            model_sha = "3" * 64
+            cfg_sha = "4" * 64
+            meta = mod._build_run_meta(
+                data_sha256=sha,
+                k=10,
+                limit=50,
+                engine_binary_sha256=bin_sha,
+                models_sha256=model_sha,
+                retrieval_config_sha256=cfg_sha,
+            )
             out_path.write_text(
                 _json.dumps({"_meta": meta}) + "\n"
                 + _json.dumps({"question_id": "q1", "hit": True, "refused_credential_sessions": 1}) + "\n"
@@ -235,9 +239,24 @@ class BenchmarkResumeValidation(unittest.TestCase):
             self.assertEqual(len(out_path.read_text(encoding="utf-8").splitlines()), 2)
 
             # Different k or dataset refuses to mix runs.
-            bad_k = dict(meta, k=5, run_id=mod._compute_run_id(sha, 5, 50))
+            bad_k = mod._build_run_meta(sha, 5, 50, bin_sha, model_sha, cfg_sha)
             with self.assertRaises(SystemExit):
                 mod._load_done_qids(out_path, bad_k)
+
+            # Changed engine binary SHA-256 (mixed-build resume) refuses to mix runs.
+            bad_bin = mod._build_run_meta(sha, 10, 50, "9" * 64, model_sha, cfg_sha)
+            with self.assertRaises(SystemExit):
+                mod._load_done_qids(out_path, bad_bin)
+
+            # Changed model assets SHA-256 refuses to mix runs.
+            bad_model = mod._build_run_meta(sha, 10, 50, bin_sha, "8" * 64, cfg_sha)
+            with self.assertRaises(SystemExit):
+                mod._load_done_qids(out_path, bad_model)
+
+            # Changed retrieval config SHA-256 refuses to mix runs.
+            bad_cfg = mod._build_run_meta(sha, 10, 50, bin_sha, model_sha, "7" * 64)
+            with self.assertRaises(SystemExit):
+                mod._load_done_qids(out_path, bad_cfg)
 
             # Untagged legacy file refuses to mix runs.
             untagged = Path(tmp) / "legacy.jsonl"

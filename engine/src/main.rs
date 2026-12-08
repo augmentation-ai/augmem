@@ -154,6 +154,8 @@ USAGE:
                                                 start the local HTTP API (loopback only)
   augmem --mcp   [--store PATH] [--key-file PATH | --passphrase-file PATH]
                                                 run the Model Context Protocol server on stdio
+  augmem init    --client claude|cursor|codex|windsurf [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]
+                                                configure MCP and rule files for supported CLI/IDE clients
   augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)
                                                 migrate unencrypted v1 store to encrypted augmem.dbf v2 (engine stopped)
   augmem rekey   --store PATH (--old-key-file PATH | --old-passphrase-file PATH | --old-keychain | --from-plaintext)
@@ -173,6 +175,7 @@ USAGE:
   augmem health  [--store PATH]              inspect store health and print summary (exit 0 or 1)
   augmem backup  --quiescent --to PATH --store PATH [--allow-root D] [--protect D]   create a locked, verified offline snapshot
   augmem verify-store --store PATH [--against PATH] [--expect-nodes N] [--expect-stamp N] [--expect-digest H]   verify store integrity (read-only)
+  augmem --version | -V                      print engine version (no store access required)
   augmem version [--store PATH]              print engine version and store format details
 
   augmem selftest                            run built-in self-checks
@@ -225,10 +228,21 @@ fn print_top_level_help() -> ! {
 }
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == flag)
-        .and_then(|i| args.get(i + 1))
-        .cloned()
+    // Last occurrence wins so explicit trailing flags (e.g. Docker/OCI `run` args)
+    // override any earlier default. Supports both `--flag VALUE` and `--flag=VALUE`.
+    for i in (0..args.len()).rev() {
+        let a = &args[i];
+        if a == flag {
+            if let Some(val) = args.get(i + 1) {
+                return Some(val.clone());
+            }
+        } else if let Some(rest) = a.strip_prefix(flag) {
+            if let Some(val) = rest.strip_prefix('=') {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn arg_values(args: &[String], flag: &str) -> Vec<String> {
@@ -383,6 +397,10 @@ fn main() {
     // Help must be handled before option parsing, store-path selection, or any
     // command branch that can open a store or load an encoder. In particular,
     // `augmem encode --help` is a documentation request, never an encode.
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        println!("augmem {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         help(&args);
     }
@@ -404,8 +422,11 @@ fn main() {
             backend = Some(value);
         }
     }
-    let store_path =
-        PathBuf::from(arg_value(&args, "--store").unwrap_or_else(|| DEFAULT_STORE.into()));
+    let store_path = PathBuf::from(
+        arg_value(&args, "--store")
+            .or_else(|| env_nonempty("AUGMEM_STORE"))
+            .unwrap_or_else(|| DEFAULT_STORE.into()),
+    );
     let port: u16 = arg_value(&args, "--port")
         .and_then(|p| p.parse().ok())
         .unwrap_or(wire::DEFAULT_PORT);
@@ -428,7 +449,9 @@ fn main() {
             None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         let bin_path = arg_value(&args, "--bin").unwrap_or_else(|| "augmem".to_string());
-        let store_str = arg_value(&args, "--store").unwrap_or_else(|| DEFAULT_STORE.to_string());
+        let store_str = arg_value(&args, "--store")
+            .or_else(|| env_nonempty("AUGMEM_STORE"))
+            .unwrap_or_else(|| DEFAULT_STORE.to_string());
         let vault_socket = arg_value(&args, "--vault-socket");
         let dry_run = args.iter().any(|a| a == "--dry-run");
         let opts = client_init::InitOptions {
