@@ -471,6 +471,30 @@ fn dispatch_legacy(store: &Arc<Mutex<Store>>, method: &str, p: &Value) -> Result
     }
 }
 
+/// MCP tool hints. All four are explicit because clients treat an omitted hint
+/// as the spec default, which does not match these handlers.
+///
+/// `memory_context` is not read-only: `/context` records the session trail
+/// (on unless `SUBSTRATE_SESSION_TRAIL=0`) when `session_id` is set, and when
+/// `SUBSTRATE_RECALL_FEEDBACK=1` it queues a side-ledger fold. Those effects
+/// are additive. The nodes table is not deleted or replaced, and a repeat is
+/// not a no-op (the trail's last-seen time moves, and feedback appends another
+/// delivery). Nothing leaves the local store.
+///
+/// `memory_query` only builds an in-memory index and reads nodes.
+///
+/// `memory_save` allocates new ids and commits a new document. The same
+/// arguments create another record. It does not delete or replace an existing
+/// one, and encoding stays in-process.
+fn tool_hints(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -> Value {
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
+    })
+}
+
 fn tools_list() -> Result<Value, RpcError> {
     if crate::acl::enabled()
         && !matches!(crate::acl::current(), crate::acl::Ctx::Header(ref r) if r.authenticated)
@@ -478,9 +502,9 @@ fn tools_list() -> Result<Value, RpcError> {
         return Ok(json!({"tools":[]}));
     }
     let mut tools = vec![
-        json!({"name":"memory_context","description":"Native context retrieval using the same scoped V2/V3 context pipeline as HTTP /context.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"k":{"type":"integer","minimum":1,"maximum":32},"ns":{"type":"string"},"project_id":{"type":"string"},"exclude_ns":{"type":"string"},"render":{"type":"string","enum":["v2","v3"]},"budget_bytes":{"type":"integer","minimum":512,"maximum":32768},"session_id":{"type":"string"},"brief_id":{"type":"string"},"must_recall":{"type":"string"},"shown":{"type":"string"}},"required":["query"],"additionalProperties":false}}),
-        json!({"name":"memory_query","description":"Legacy lexical BM25 query with judged results. This is not equivalent to memory_context or the V3 context pipeline.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"limit":{"type":"integer","minimum":1,"maximum":100},"p_floor":{"type":"number","minimum":0.0,"maximum":1.0},"ns":{"type":"string"},"project_id":{"type":"string"}},"required":["query"],"additionalProperties":false}}),
-        json!({"name":"memory_save","description":"Save one memory node in the caller's configured ACL space; writes are stamped from trusted transport principal configuration.","inputSchema":{"type":"object","properties":{"namespace":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"mem_type":{"type":"string","description":"Writer classification: episodic, semantic, decision, rule, trait, observation, event, system_status or unknown; unrecognized labels remain unknown."},"type":{"type":"string","description":"Ingest-compatible alias for mem_type; conflicting values are rejected."},"importance":{"type":"number","minimum":0.0,"maximum":1.0},"memory_record":crate::memory_record::input_schema()},"required":["namespace","content"],"additionalProperties":false}}),
+        json!({"name":"memory_context","description":"Native context retrieval using the same scoped V2/V3 context pipeline as HTTP /context.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"k":{"type":"integer","minimum":1,"maximum":32},"ns":{"type":"string"},"project_id":{"type":"string"},"exclude_ns":{"type":"string"},"render":{"type":"string","enum":["v2","v3"]},"budget_bytes":{"type":"integer","minimum":512,"maximum":32768},"session_id":{"type":"string"},"brief_id":{"type":"string"},"must_recall":{"type":"string"},"shown":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":tool_hints(false, false, false, false)}),
+        json!({"name":"memory_query","description":"Legacy lexical BM25 query with judged results. This is not equivalent to memory_context or the V3 context pipeline.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"limit":{"type":"integer","minimum":1,"maximum":100},"p_floor":{"type":"number","minimum":0.0,"maximum":1.0},"ns":{"type":"string"},"project_id":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":tool_hints(true, false, true, false)}),
+        json!({"name":"memory_save","description":"Save one memory node in the caller's configured ACL space; writes are stamped from trusted transport principal configuration.","inputSchema":{"type":"object","properties":{"namespace":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"mem_type":{"type":"string","description":"Writer classification: episodic, semantic, decision, rule, trait, observation, event, system_status or unknown; unrecognized labels remain unknown."},"type":{"type":"string","description":"Ingest-compatible alias for mem_type; conflicting values are rejected."},"importance":{"type":"number","minimum":0.0,"maximum":1.0},"memory_record":crate::memory_record::input_schema()},"required":["namespace","content"],"additionalProperties":false},"annotations":tool_hints(false, false, false, false)}),
     ];
     if configured_augvault_socket().is_some() {
         tools.push(augvault::vault_use_schema());
@@ -1382,6 +1406,54 @@ mod native_tools_tests {
             .unwrap()
             .contains("mcp parity violet heron"));
         assert!(body["v3_delivery"]["rendered_bytes"].as_u64().unwrap() <= 2048);
+        crate::acl::set_test_override(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tools_list_advertises_four_boolean_hints_on_every_tool() {
+        crate::acl::set_test_override(Some(false));
+        crate::acl::reset();
+        let (dir, st) = fixture("tool-hints");
+        let runtime = crate::wire::RetrievalRuntime::new(Arc::clone(&st));
+        let listed = response(
+            &st,
+            &runtime,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        );
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let expect = [
+            ("memory_context", false, false, false, false),
+            ("memory_query", true, false, true, false),
+            ("memory_save", false, false, false, false),
+        ];
+        assert_eq!(tools.len(), expect.len());
+        for (name, read_only, destructive, idempotent, open_world) in expect {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            let hints = &tool["annotations"];
+            for key in [
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ] {
+                assert!(
+                    hints[key].is_boolean(),
+                    "{name}.{key} must be a boolean, got {}",
+                    hints[key]
+                );
+            }
+            assert_eq!(hints["readOnlyHint"], read_only, "{name} readOnlyHint");
+            assert_eq!(
+                hints["destructiveHint"], destructive,
+                "{name} destructiveHint"
+            );
+            assert_eq!(hints["idempotentHint"], idempotent, "{name} idempotentHint");
+            assert_eq!(hints["openWorldHint"], open_world, "{name} openWorldHint");
+        }
         crate::acl::set_test_override(None);
         let _ = std::fs::remove_dir_all(dir);
     }

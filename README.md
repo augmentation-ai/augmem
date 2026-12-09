@@ -268,6 +268,10 @@ scripts/test.sh
 
 Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes for `v0.1.0` are in [RELEASE-NOTES-v0.1.0.md](RELEASE-NOTES-v0.1.0.md) and [CHANGELOG.md](CHANGELOG.md).
 
+## Privacy
+
+augmem keeps your data in one local file and sends nothing anywhere: no telemetry, no analytics, loopback only. Full policy: [PRIVACY.md](PRIVACY.md).
+
 ## Licence
 
 Copyright (C) 2026 2821478 ALBERTA INC. (operating as Augmentation AI).

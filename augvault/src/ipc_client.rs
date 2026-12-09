@@ -325,6 +325,15 @@ pub fn vault_use_schema() -> Value {
                     "maximum": 3600
                 }
             }
+        },
+        // MCP behavior hints: an http_request may change state on the pinned remote
+        // service (POST/PUT/PATCH/DELETE), so this tool is not read-only, may be
+        // destructive, is not idempotent, and reaches an outside system.
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
         }
     })
 }
