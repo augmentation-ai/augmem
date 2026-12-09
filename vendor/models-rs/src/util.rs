@@ -95,8 +95,9 @@ pub fn sha256_file(p: &Path) -> Result<String> {
         }
         h.update(&buf[..n]);
     }
-    Ok(h.finalize()
-        .as_ref()
+    let digest = h.finalize();
+    Ok(digest
+        .as_slice()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())

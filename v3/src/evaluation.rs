@@ -574,8 +574,9 @@ pub fn bind_transformed_excerpt(
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     // sha2 0.11's digest output no longer implements LowerHex; format the bytes.
-    Sha256::digest(bytes)
-        .as_ref()
+    let digest = Sha256::digest(bytes);
+    digest
+        .as_slice()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
