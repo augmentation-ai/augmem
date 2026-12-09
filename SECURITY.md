@@ -12,7 +12,7 @@ We aim to acknowledge reports within 3 business days.
 
 | Version | Supported |
 |---|---|
-| 0.2.x | yes |
+| 0.2.x (code on `main`; no `v0.2.0` GitHub Release tag yet) | yes |
 | 0.1.x | yes |
 
 ## Encryption at rest (`augmem.dbf v2` per-page AEAD)

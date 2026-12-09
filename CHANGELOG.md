@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.2.0 (Unreleased)
+## 0.2.0 (on main, not yet a GitHub Release tag)
+
+The crate version in this tree is still `0.1.0`, and the published GitHub Release is `v0.1.0`. The items below are already on `main`.
 
 ### Encryption at Rest, Atomic Rekey & Key Memory Hygiene
 
@@ -62,8 +64,11 @@ the unmodified official `evaluate_qa.py` and `gpt-4o-2024-08-06`.
 Read the benchmark section of the README before quoting that number. In
 particular: 233 of the 500 questions were used during development (held-out
 267 scored 91.0%); the figure is end-to-end QA, not retrieval-only; the
-deployed encoder adapter is not in this release; and this public build has
-not been measured yet, so its score may differ.
+deployed encoder adapter is not in this release. A later standalone check of
+the public v0.1.0 binary, using only the public nomic-embed-text-v1.5 weights,
+is recorded in the README and in bench/receipts. That check measures retrieval
+recall, not the 94.60% end-to-end QA score, and the public binary does not
+reproduce 94.60% by itself.
 
 ### Security
 
