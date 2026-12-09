@@ -148,8 +148,9 @@ fn usage_text() -> String {
         "augmem {} -- local-first memory engine
 
 USAGE:
-  augmem start   [--store PATH] [--port N] [--key-file PATH | --passphrase-file PATH]
-                                                start the local HTTP API (loopback only)
+  augmem start   [--store PATH] [--port N] [--bind IP] [--key-file PATH | --passphrase-file PATH]
+                 [--auth-token-file PATH] [--generate-auth-token]
+                                                start the local HTTP API (loopback only unless --bind)
   augmem --mcp   [--store PATH] [--key-file PATH | --passphrase-file PATH]
                                                 run the Model Context Protocol server on stdio
   augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)
@@ -191,7 +192,9 @@ Defaults: --port {}  (pass --store PATH to select your local store file)
 
 Store format: native single-file store (default); --native and --backend native are aliases.
 Legacy directories require offline migration; --backend lmdb is refused.
-All network listeners bind strictly to loopback (127.0.0.1).",
+HTTP auth is off unless --auth-token-file, AUGMEM_AUTH_TOKEN_FILE, or AUGMEM_AUTH_TOKEN is set.
+--generate-auth-token writes a 0600 token file (next to the store, or at --auth-token-file) and does not print it.
+--bind requires a numeric IP. The default is 127.0.0.1. A non-loopback --bind is refused unless a token is configured.",
         env!("CARGO_PKG_VERSION"),
         wire::DEFAULT_PORT
     )

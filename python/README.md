@@ -2,7 +2,10 @@
 
 Zero-dependency Python client for the augmem memory engine. The engine is a
 local Rust binary that listens on loopback only; this package starts it (or
-connects to one you already run) and gives you three calls:
+connects to one you already run) and gives you three calls. Pass
+`auth_token=` or `auth_token_file=` (or set `AUGMEM_AUTH_TOKEN` /
+`AUGMEM_AUTH_TOKEN_FILE`) when the engine was started with a bearer token.
+With no token configured, requests stay unauthenticated, as before:
 
 ```python
 from augmem import Memory

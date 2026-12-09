@@ -93,9 +93,13 @@ impl HttpAuthToken {
 
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
+                // Only a directory this call creates is tightened to 0700. An existing
+                // parent (the working directory, a home directory, a store folder) keeps
+                // its mode.
+                let created_parent = !parent.exists();
                 std::fs::create_dir_all(parent)?;
                 #[cfg(unix)]
-                {
+                if created_parent {
                     use std::os::unix::fs::PermissionsExt;
                     let _ =
                         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
@@ -336,6 +340,15 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "generated token file must be 0600");
+            let parent_mode = std::fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                parent_mode, 0o700,
+                "a directory created for the token is 0700"
+            );
         }
 
         let (t2, created2) = HttpAuthToken::load_or_generate_file(&path).unwrap();
@@ -349,6 +362,40 @@ mod tests {
             assert!(HttpAuthToken::from_file(&link).is_err());
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generate_does_not_chmod_an_existing_parent_directory() {
+        let dir = std::env::temp_dir().join(format!(
+            "augmem-http-auth-parent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = dir.join("http.token");
+        let (_tok, created) = HttpAuthToken::load_or_generate_file(&path).unwrap();
+        assert!(created);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let parent_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                parent_mode, 0o755,
+                "existing parent directory mode must be kept"
+            );
+            let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
