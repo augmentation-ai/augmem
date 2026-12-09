@@ -1,12 +1,12 @@
 # augmem
 
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.0)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0)
-[![Companion: VPQN v0.1.0](https://img.shields.io/badge/companion-VPQN%20v0.1.0-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.0)
+[![Companion: VPQN v0.1.1](https://img.shields.io/badge/companion-VPQN%20v0.1.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)
 
 **A local, self-hosted long-term memory engine for AI agents.** Single native Rust binary, zero LLM calls in the memory or retrieval path, loopback-only, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
 
@@ -15,7 +15,7 @@
 **Linux (`x86_64`) — verified prebuilt binary + `nomic-embed-text-v1.5` weights:**
 
 ```bash
-mkdir -p ~/.augmem && cd ~/.augmem && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-x86_64-unknown-linux-gnu.tar.gz && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS && tar -xzf augmem-v0.1.0-x86_64-unknown-linux-gnu.tar.gz && ./scripts/fetch-models.sh
+mkdir -p ~/.augmem && cd ~/.augmem && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.0/augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.0/SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS && tar -xzf augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz && ./scripts/fetch-models.sh
 ```
 
 **Connect your coding agent in 1 line (zero env vars — auto-discovers `./models` or `~/.augmem/models`):**
@@ -62,7 +62,7 @@ This repository is the **memory engine**: the native Rust core, MCP `stdio` serv
 - One local store file, loopback-only, zero telemetry, zero LLM calls in the retrieval path, and `0 MB` idle RAM between sessions.
 - The engine core from the build that posted `94.60%` on LongMemEval-S (see the open-core benchmark disclosure below; the in-house encoder adapter is not part of this release).
 
-It does **not** include the hosted platform suite we run at [augmentationai.com](https://augmentationai.com): cross-assistant hosted memory, deterministic scripted tools, zero-knowledge Vault, wiki and knowledge-base generation, multi-agent orchestration, and **VPQN (Virtual Post-Quantum Network)** — our post-quantum private network linking your PC, phone, and workspaces (standalone open-source release now live at [augmentation-ai/VPQN](https://github.com/augmentation-ai/VPQN) — [v0.1.0 Release](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.0)). The `augmem` engine is open under `AGPL-3.0-or-later` and runs fully standalone; the hosted suite is offered separately under a commercial licence. (The engine itself can also be licensed commercially; see Licence below.)
+It does **not** include the hosted platform suite we run at [augmentationai.com](https://augmentationai.com): cross-assistant hosted memory, deterministic scripted tools, zero-knowledge Vault, wiki and knowledge-base generation, multi-agent orchestration, and **VPQN (Virtual Post-Quantum Network)** — our post-quantum private network linking your PC, phone, and workspaces (standalone open-source release now live at [augmentation-ai/VPQN](https://github.com/augmentation-ai/VPQN) — [v0.1.1 Release](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)). The `augmem` engine is open under `AGPL-3.0-or-later` and runs fully standalone; the hosted suite is offered separately under a commercial licence. (The engine itself can also be licensed commercially; see Licence below.)
 
 ## Benchmark: LongMemEval-S, 94.60%, and exactly what that number means
 
@@ -106,16 +106,16 @@ Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only t
 
 ## Quickstart & Python Client
 
-### Option A: Prebuilt Linux `x86_64` Release Archive (only prebuilt download attached for `v0.1.0`, ~1 minute)
+### Option A: Prebuilt Release Archive (~1 minute)
 
-Currently, **Linux `x86_64`** is the only prebuilt `v0.1.0` archive attached to the GitHub Release (Windows and macOS users should use Option B below until those prebuilt archives are attached). Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`). Note: this open-source `augmem` build runs deterministic lexical and graph retrieval (so fetched model weights are unused unless using the closed-core encoder adapter; see [MODELS.md](MODELS.md)).
+The `v0.3.0` GitHub Release has prebuilt archives for Linux `x86_64` (`augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`), Windows `x86_64` (`augmem-v0.3.0-x86_64-pc-windows-msvc.zip`), macOS Apple silicon (`augmem-v0.3.0-aarch64-apple-darwin.tar.gz`) and macOS Intel (`augmem-v0.3.0-x86_64-apple-darwin.tar.gz`). The commands below are for Linux; on other platforms download the matching archive. Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`). Note: this open-source `augmem` build runs deterministic lexical and graph retrieval (so fetched model weights are unused unless using the closed-core encoder adapter; see [MODELS.md](MODELS.md)).
 
 ```bash
-mkdir -p augmem-v0.1.0 && cd augmem-v0.1.0
-curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/SHA256SUMS
+mkdir -p augmem-v0.3.0 && cd augmem-v0.3.0
+curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.0/augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.0/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf augmem-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
 export AUGMEM_BIN="$PWD/augmem"
 ./augmem --help
 ./scripts/fetch-models.sh        # nomic-embed-text-v1.5 from Hugging Face, SHA-256 checked
@@ -176,7 +176,7 @@ augmem --mcp --store ~/.augmem/memory.store
 
 **Zero-config dense retrieval:** After running `scripts/fetch-models.sh` (or `scripts/fetch-models.ps1` on Windows), `augmem --mcp --store ~/.augmem/memory.store` automatically finds `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <exe_dir>/models, ./models, ~/.augmem/models]` and runs full hybrid dense + BM25 search with zero environment variables. Optional overrides use `AUGMEM_*` (`AUGMEM_MODELS`, `AUGMEM_ENCODER`, `AUGMEM_MODEL_PATH`, `AUGMEM_TOKENIZER_PATH`, `AUGMEM_DIM`).
 
-## At-Rest Encryption & Atomic Key Rotation (`v0.2.0`)
+## At-Rest Encryption & Atomic Key Rotation (since `v0.2.0`)
 
 `augmem` supports opt-in per-page authenticated encryption at rest (`augmem.dbf v2`, `XChaCha20-Poly1305` + `Argon2id` or 256-bit key files / OS Keychain) while staying 100% compatible with existing unencrypted `v1` stores. All key material implements `ZeroizeOnDrop` with dedicated page-aligned best-effort `mlock`/`munlock` (and Linux `MADV_DONTDUMP`) and never leaves the local engine process.
 
@@ -223,7 +223,7 @@ No API keys, nothing leaves the machine. Download the pinned LongMemEval-S clean
 # 1. Download the pinned LongMemEval-S cleaned dataset
 curl -fLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
 
-# 2. Build from source (or point AUGMEM_BIN at a downloaded v0.1.0 release binary)
+# 2. Build from source (or point AUGMEM_BIN at a downloaded v0.3.0 release binary)
 ./scripts/build.sh
 # Equivalent direct cargo build:
 #   CARGO_TARGET_DIR=./target cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem
