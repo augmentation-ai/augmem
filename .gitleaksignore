@@ -1,0 +1,7 @@
+# Synthetic test fixtures on the v0.3.0 release branch history, not credentials.
+# Each line is one exact gitleaks fingerprint (commit:path:rule:line), so a new
+# finding anywhere else still fails the full-history scan. History is never
+# rewritten on this repo, so these commits stay and are listed here instead.
+2a6f277553f59379f72b3f873acad59e1e9e7a12:engine/tests/mcp_vault_use_glue.rs:generic-api-key:186
+85b365855dd51fd4a3246b1214b8e08aeea5b61a:augvault/tests/augvault_harden_v1_v2_v4_v5.rs:generic-api-key:136
+c253375b1c65c970747a8c885c966fb5dfe82633:augvault/tests/augvault_integration.rs:generic-api-key:599
