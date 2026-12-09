@@ -572,8 +572,13 @@ pub fn bind_transformed_excerpt(
     Ok(None)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    // sha2 0.11's digest output no longer implements LowerHex; format the bytes.
+    Sha256::digest(bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn capture_blocks(document: &str) -> Result<(Vec<u64>, BTreeMap<u64, String>), String> {
