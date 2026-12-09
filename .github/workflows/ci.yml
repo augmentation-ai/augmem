@@ -32,9 +32,7 @@ jobs:
           tar -xzf gitleaks.tgz gitleaks
       - name: Scan history and working tree
         run: |
-          # fetch-depth 0 also downloads every remote branch. Scan only the
-          # checked-out history so another branch's fixtures cannot fail this job.
-          ./gitleaks git --no-banner -c .gitleaks.toml --log-opts="HEAD" .
+          ./gitleaks git --no-banner -c .gitleaks.toml .
           ./gitleaks dir --no-banner -c .gitleaks.toml .
 
   dco:
