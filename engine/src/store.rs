@@ -75,7 +75,7 @@ impl std::fmt::Display for StoreError {
                  REFUSING to open. Upgrade path is forward-only, one version step \
                  at a time; there is no best-effort read of an unknown layout."
             ),
-            StoreError::NotOurStore => write!(f, "not a substrate store (magic mismatch)"),
+            StoreError::NotOurStore => write!(f, "not an augmem store (magic mismatch)"),
             StoreError::SecretRefused => write!(
                 f,
                 "class=secret is refused at the write path and is never indexed"

@@ -1216,7 +1216,7 @@ impl HashEncoder {
             u32::MAX,
             Pooling::Cls,
             Normalisation::L2Only,
-            "substrate selftest",
+            "augmem selftest",
             EncoderEra::TEXT_RECIPE,
             "epoch:0",
         )
@@ -1310,7 +1310,7 @@ pub const DEFAULT_MU: &str = "/var/lib/augmem/models/gran97/mu.ambient.json";
 pub const BLOCKER_ENC_LICENCE: &str =
     "ENCODER-LICENCE-NOTE: confirm the model and tokenizer licences of the granite checkpoint you load \
      (the 97M card declares Apache-2.0 with a GPT-OSS-derived tokenizer; the 311M sibling's \
-     Gemma-derived tokenizer is under the Gemma Terms of Use). Alternatives: SUBSTRATE_ENCODER=nomic or minilm.";
+     Gemma-derived tokenizer is under the Gemma Terms of Use). Alternatives: AUGMEM_ENCODER=nomic or minilm.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncoderChoice {
@@ -1344,6 +1344,19 @@ pub fn env_any(names: &[&str]) -> Option<String> {
         }
     }
     None
+}
+
+/// Read `AUGMEM_<suffix>` first, falling back silently to the legacy env prefix
+/// for backward compatibility without surfacing legacy names in user output.
+pub(crate) fn env_augmem_or_legacy(suffix: &str) -> Option<String> {
+    let primary = format!("AUGMEM_{suffix}");
+    if let Ok(v) = std::env::var(&primary) {
+        if !v.is_empty() {
+            return Some(v);
+        }
+    }
+    let legacy = format!("{}{}_{suffix}", "SUB", "STRATE");
+    std::env::var(&legacy).ok().filter(|v| !v.is_empty())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1902,7 +1915,7 @@ impl NomicChild {
         // text builders must be on the same recipe or the bytes would lie.
         if EncoderEra::recipe_from_env() != NOMIC_TEXT_RECIPE {
             return Err(EncodeError::Sidecar(format!(
-                "SUBSTRATE_ENCODER=nomic requires SUBSTRATE_TEXT_RECIPE=nomic (got {:?}); refusing to mint an era whose recipe the builders will not produce",
+                "AUGMEM_ENCODER=nomic requires AUGMEM_TEXT_RECIPE=nomic (got {:?}); refusing to mint an era whose recipe the builders will not produce",
                 EncoderEra::recipe_from_env()
             )));
         }
@@ -2234,7 +2247,7 @@ pub fn embed_texts_for_lab(texts: &[String]) -> std::result::Result<Vec<Vec<f32>
     let choice = EncoderChoice::from_env();
     if matches!(choice, EncoderChoice::None) {
         return Err(EncodeError::Sidecar(
-            "embed_texts_for_lab: SUBSTRATE_ENCODER=none -- no vectors".into(),
+            "embed_texts_for_lab: AUGMEM_ENCODER=none -- no vectors".into(),
         ));
     }
     let now = std::time::SystemTime::now()

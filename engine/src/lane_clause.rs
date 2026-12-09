@@ -89,10 +89,10 @@ impl Knobs {
         static K: OnceLock<Knobs> = OnceLock::new();
         *K.get_or_init(|| {
             Knobs::parse(
-                std::env::var(MODE_ENV).ok().as_deref(),
-                std::env::var(TAU_ENV).ok().as_deref(),
-                std::env::var(CAP_ENV).ok().as_deref(),
-                std::env::var(PROTECT_ENV).ok().as_deref(),
+                crate::encode::env_augmem_or_legacy("CLAUSE_REPR").as_deref(),
+                crate::encode::env_augmem_or_legacy("CLAUSE_TAU").as_deref(),
+                crate::encode::env_augmem_or_legacy("CLAUSE_CAP").as_deref(),
+                crate::encode::env_augmem_or_legacy("CLAUSE_PROTECT").as_deref(),
             )
         })
     }
@@ -392,7 +392,7 @@ impl Sidecar {
 pub fn global_sidecar() -> Option<&'static Sidecar> {
     static S: OnceLock<Option<Sidecar>> = OnceLock::new();
     S.get_or_init(|| {
-        let p = std::env::var(SIDECAR_ENV).ok()?;
+        let p = crate::encode::env_augmem_or_legacy("CLAUSE_SIDECAR")?;
         match std::fs::read_to_string(&p)
             .map_err(|e| e.to_string())
             .and_then(|t| Sidecar::from_jsonl(&t))
@@ -634,7 +634,7 @@ impl Plan {
             "items": self.items.iter().map(|i| serde_json::json!({"id": i.id, "namespace": i.namespace, "chars": i.chars, "content_hash": i.content_hash,
                 "spans": i.spans.iter().map(|s| [s.start, s.end]).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "writes_store": false,
-            "rollback": "unset SUBSTRATE_CLAUSE_REPR and delete the sidecar file; the store and node representations are never modified",
+            "rollback": "unset AUGMEM_CLAUSE_REPR and delete the sidecar file; the store and node representations are never modified",
         })
     }
 }
@@ -679,7 +679,7 @@ pub fn build_sidecar(
     }
     if store_id.trim().is_empty() {
         return Err(
-            "store id required (the label the engine will run with in SUBSTRATE_CLAUSE_STORE_ID)"
+            "store id required (the label the engine will run with in AUGMEM_CLAUSE_STORE_ID)"
                 .into(),
         );
     }

@@ -84,11 +84,11 @@ the public weights (`scripts/fetch-models.sh`), and installing the Python client
 ```bash
 curl -LO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
 echo "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442  longmemeval_s_cleaned.json" | sha256sum -c -
-python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 10 --k 10
+python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 10 --k 10 --out retrieval-10q.jsonl
 ```
 
 For a longer resumable run across all 500 questions:
 
 ```bash
-python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
+python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --out retrieval-500.jsonl --resume
 ```

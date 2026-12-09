@@ -526,12 +526,11 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
     // The provenance URI must anchor to a CONFIGURED console origin (set by
     // Root's owner process); absent origin = fail closed rather than an
     // invented or circular (node:self) reference.
-    let origin = std::env::var("SUBSTRATE_BLOCK_SETUP_ORIGIN")
-        .ok()
+    let origin = crate::encode::env_augmem_or_legacy("BLOCK_SETUP_ORIGIN")
         .filter(|o| o.starts_with("https://") && !o.trim().is_empty());
     let Some(origin) = origin else {
         let _ = s.discard_staged();
-        return err(422, "setup_origin_required: configure SUBSTRATE_BLOCK_SETUP_ORIGIN (https) so the owner request receipt has a real anchor");
+        return err(422, "setup_origin_required: configure AUGMEM_BLOCK_SETUP_ORIGIN (https) so the owner request receipt has a real anchor");
     };
     let memory_record = json!({
         "schema": crate::memory_record::SCHEMA,

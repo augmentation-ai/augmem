@@ -78,6 +78,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "augvault"
+version = "0.3.0"
+dependencies = [
+ "argon2",
+ "blake3",
+ "chacha20poly1305",
+ "getrandom 0.3.4",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1914,11 +1928,12 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "substrate"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "argon2",
  "augmem-nomic",
+ "augvault",
  "blake3",
  "chacha20poly1305",
  "ed25519-dalek",

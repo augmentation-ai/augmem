@@ -47,7 +47,7 @@ fn err(code: u16, e: &str) -> Reply {
 }
 
 pub fn enabled() -> bool {
-    std::env::var("SUBSTRATE_BLOCKS").as_deref() == Ok("1")
+    crate::encode::env_augmem_or_legacy("BLOCKS").as_deref() == Some("1")
 }
 
 fn now_secs() -> i64 {
@@ -129,7 +129,7 @@ pub struct Sources {
 
 impl Sources {
     pub fn from_env() -> Option<Self> {
-        let p = std::env::var(SOURCES_ENV).ok()?;
+        let p = crate::encode::env_augmem_or_legacy("BLOCK_SOURCES")?;
         Self::load(&p).ok()
     }
     pub fn load(path: &str) -> Result<Self, String> {
@@ -1318,8 +1318,7 @@ pub fn spawn_refresher(store: Arc<Mutex<Store>>) {
     if !enabled() {
         return;
     }
-    let secs = std::env::var("SUBSTRATE_BLOCK_REFRESH_SECS")
-        .ok()
+    let secs = crate::encode::env_augmem_or_legacy("BLOCK_REFRESH_SECS")
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| (1..=60).contains(v))
         .unwrap_or(30);
@@ -1327,7 +1326,7 @@ pub fn spawn_refresher(store: Arc<Mutex<Store>>) {
         if let Some(src) = Sources::from_env() {
             refresh_all(&store, &src);
         } else {
-            eprintln!("augmem: SUBSTRATE_BLOCKS=1 but {SOURCES_ENV} unset/unreadable; blocks are served as stored");
+            eprintln!("augmem: AUGMEM_BLOCKS=1 but AUGMEM_BLOCK_SOURCES unset/unreadable; blocks are served as stored");
         }
         std::thread::sleep(std::time::Duration::from_secs(secs));
     });

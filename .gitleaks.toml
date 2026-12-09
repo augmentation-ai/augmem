@@ -1,14 +1,16 @@
 # Extends the default gitleaks rules. The only allowlisted values are the
-# obviously synthetic credential shapes used by the redaction unit tests in
-# engine/src/memory_record.rs and engine/src/vault_export.rs.
+# obviously synthetic credential shapes used by the redaction and vault
+# unit/integration tests.
 [extend]
 useDefault = true
 
 [allowlist]
-description = "synthetic redaction-test fixtures (not real credentials)"
+description = "synthetic redaction and vault test fixtures (not real credentials)"
 condition = "AND"
 paths = [
   '''^engine/src/(memory_record|vault_export)\.rs$''',
+  '''^augvault/tests/(augvault_harden_v1_v2_v4_v5|augvault_integration)\.rs$''',
+  '''^engine/tests/mcp_vault_use_glue\.rs$''',
 ]
 regexTarget = "match"
 regexes = [
@@ -20,4 +22,7 @@ regexes = [
   '''prod\.live_9f8e7d6c5b''',
   '''-----BEGIN (RSA|OPENSSH) PRIVATE KEY-----\\n(MIIEowIBAAKCAQEA|abc)''',
   '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.''',
+  '''tok-v1-secret-998877''',
+  '''vault-fixture-ephem-5544''',
+  '''vault-glue-fixture-918273''',
 ]

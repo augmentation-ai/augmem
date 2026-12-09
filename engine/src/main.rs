@@ -23,6 +23,7 @@ mod block_setup;
 mod build_lanes;
 mod channels;
 mod chunk;
+mod client_init;
 mod coherence;
 mod consolidation;
 mod context;
@@ -33,6 +34,7 @@ mod envelope;
 mod eureka;
 mod evidence;
 mod fresh;
+mod http_auth;
 mod hv;
 mod ident_split;
 mod index;
@@ -98,6 +100,7 @@ mod rm2_diag;
 mod rm3_ctx;
 mod shadow;
 mod ship;
+mod skills;
 mod sleep;
 mod srs;
 mod srs_weld;
@@ -140,7 +143,7 @@ mod v3;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const DEFAULT_STORE: &str = "/var/lib/substrate/memory.store";
+const DEFAULT_STORE: &str = "/var/lib/augmem/memory.store";
 
 fn usage_text() -> String {
     format!(
@@ -151,6 +154,8 @@ USAGE:
                                                 start the local HTTP API (loopback only)
   augmem --mcp   [--store PATH] [--key-file PATH | --passphrase-file PATH]
                                                 run the Model Context Protocol server on stdio
+  augmem init    --client claude|cursor|codex|windsurf [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]
+                                                configure MCP and rule files for supported CLI/IDE clients
   augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)
                                                 migrate unencrypted v1 store to encrypted augmem.dbf v2 (engine stopped)
   augmem rekey   --store PATH (--old-key-file PATH | --old-passphrase-file PATH | --old-keychain | --from-plaintext)
@@ -170,6 +175,7 @@ USAGE:
   augmem health  [--store PATH]              inspect store health and print summary (exit 0 or 1)
   augmem backup  --quiescent --to PATH --store PATH [--allow-root D] [--protect D]   create a locked, verified offline snapshot
   augmem verify-store --store PATH [--against PATH] [--expect-nodes N] [--expect-stamp N] [--expect-digest H]   verify store integrity (read-only)
+  augmem --version | -V                      print engine version (no store access required)
   augmem version [--store PATH]              print engine version and store format details
 
   augmem selftest                            run built-in self-checks
@@ -222,10 +228,21 @@ fn print_top_level_help() -> ! {
 }
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == flag)
-        .and_then(|i| args.get(i + 1))
-        .cloned()
+    // Last occurrence wins so explicit trailing flags (e.g. Docker/OCI `run` args)
+    // override any earlier default. Supports both `--flag VALUE` and `--flag=VALUE`.
+    for i in (0..args.len()).rev() {
+        let a = &args[i];
+        if a == flag {
+            if let Some(val) = args.get(i + 1) {
+                return Some(val.clone());
+            }
+        } else if let Some(rest) = a.strip_prefix(flag) {
+            if let Some(val) = rest.strip_prefix('=') {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn arg_values(args: &[String], flag: &str) -> Vec<String> {
@@ -272,8 +289,8 @@ fn store_file_path_for_keychain(raw_path: &Path) -> PathBuf {
     }
 }
 
-/// MB: `backup --quiescent --store S --to D` (env fallbacks: SUBSTRATE_BACKUP_SOURCE/_TO/_ALLOW_ROOT,
-/// SUBSTRATE_PROTECTED_ROOTS). `--quiescent` stays REQUIRED (existing contract, pinned by
+/// MB: `backup --quiescent --store S --to D` (env fallbacks: AUGMEM_BACKUP_SOURCE/_TO/_ALLOW_ROOT,
+/// AUGMEM_PROTECTED_ROOTS). `--quiescent` stays REQUIRED (existing contract, pinned by
 /// tests/native_policy.rs): it is the operator's acknowledgement that the engine is stopped. The
 /// tool does not trust it: it takes the store writer lock itself and refuses a live engine.
 fn backup_cli(args: &[String]) {
@@ -281,13 +298,17 @@ fn backup_cli(args: &[String]) {
         eprintln!("backup requires --quiescent: stop all writers first; native online snapshots are not supported (the tool also refuses a live engine by taking the store writer lock)");
         std::process::exit(2);
     }
-    let Some(src) = arg_value(args, "--store").or_else(|| env_nonempty("SUBSTRATE_BACKUP_SOURCE"))
+    let Some(src) =
+        arg_value(args, "--store").or_else(|| encode::env_augmem_or_legacy("BACKUP_SOURCE"))
     else {
-        eprintln!("backup requires --store PATH or SUBSTRATE_BACKUP_SOURCE (no default store, no lab fence)");
+        eprintln!(
+            "backup requires --store PATH or AUGMEM_BACKUP_SOURCE (no default store, no lab fence)"
+        );
         std::process::exit(2);
     };
-    let Some(to) = arg_value(args, "--to").or_else(|| env_nonempty("SUBSTRATE_BACKUP_TO")) else {
-        eprintln!("backup requires --to PATH or SUBSTRATE_BACKUP_TO");
+    let Some(to) = arg_value(args, "--to").or_else(|| encode::env_augmem_or_legacy("BACKUP_TO"))
+    else {
+        eprintln!("backup requires --to PATH or AUGMEM_BACKUP_TO");
         std::process::exit(2);
     };
     let mut o =
@@ -311,9 +332,10 @@ fn backup_cli(args: &[String]) {
 
 /// MB: read-only `verify-store` (also reached as `verify --store P`; plain `verify` keeps the old battery).
 fn verify_store_cli(args: &[String]) {
-    let Some(store) = arg_value(args, "--store").or_else(|| env_nonempty("SUBSTRATE_VERIFY_STORE"))
+    let Some(store) =
+        arg_value(args, "--store").or_else(|| encode::env_augmem_or_legacy("VERIFY_STORE"))
     else {
-        eprintln!("verify-store requires --store PATH or SUBSTRATE_VERIFY_STORE");
+        eprintln!("verify-store requires --store PATH or AUGMEM_VERIFY_STORE");
         std::process::exit(2);
     };
     let num = |f: &str| {
@@ -380,6 +402,10 @@ fn main() {
     // Help must be handled before option parsing, store-path selection, or any
     // command branch that can open a store or load an encoder. In particular,
     // `augmem encode --help` is a documentation request, never an encode.
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        println!("augmem {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         help(&args);
     }
@@ -401,11 +427,57 @@ fn main() {
             backend = Some(value);
         }
     }
-    let store_path =
-        PathBuf::from(arg_value(&args, "--store").unwrap_or_else(|| DEFAULT_STORE.into()));
+    let store_path = PathBuf::from(
+        arg_value(&args, "--store")
+            .or_else(|| env_nonempty("AUGMEM_STORE"))
+            .unwrap_or_else(|| DEFAULT_STORE.into()),
+    );
     let port: u16 = arg_value(&args, "--port")
         .and_then(|p| p.parse().ok())
         .unwrap_or(wire::DEFAULT_PORT);
+
+    // Handle external CLI/IDE bot bootstrap & rule-file sync (`augmem init`, Decision #24640).
+    if verb == "init" {
+        let Some(raw_client) = arg_value(&args, "--client") else {
+            eprintln!("augmem init: requires --client claude|cursor|codex|windsurf");
+            std::process::exit(2);
+        };
+        let client = match client_init::ClientKind::parse(&raw_client) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("augmem init: {e}");
+                std::process::exit(2);
+            }
+        };
+        let root = match arg_value(&args, "--root") {
+            Some(r) => PathBuf::from(r),
+            None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        };
+        let bin_path = arg_value(&args, "--bin").unwrap_or_else(|| "augmem".to_string());
+        let store_str = arg_value(&args, "--store")
+            .or_else(|| env_nonempty("AUGMEM_STORE"))
+            .unwrap_or_else(|| DEFAULT_STORE.to_string());
+        let vault_socket = arg_value(&args, "--vault-socket");
+        let dry_run = args.iter().any(|a| a == "--dry-run");
+        let opts = client_init::InitOptions {
+            client,
+            root,
+            bin_path,
+            store_path: store_str,
+            vault_socket,
+            dry_run,
+        };
+        match client_init::run_client_init(&opts) {
+            Ok(report) => {
+                println!("{}", client_init::report_to_json(&report));
+                return;
+            }
+            Err(e) => {
+                eprintln!("augmem init: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     // Handle offline crypto admin subcommands before loading default process key config.
     if verb == "keygen" {
@@ -1333,6 +1405,75 @@ fn main() {
         }
 
         "start" => {
+            let bind_raw = arg_value(&args, "--bind")
+                .or_else(|| std::env::var("AUGMEM_BIND").ok())
+                .unwrap_or_else(|| "127.0.0.1".to_string());
+            let bind_ip = http_auth::parse_bind_ip(&bind_raw).unwrap_or_else(|e| {
+                eprintln!("augmem start: {e}");
+                std::process::exit(2);
+            });
+            let generate_auth = args.iter().any(|a| a == "--generate-auth-token")
+                || matches!(
+                    std::env::var("AUGMEM_AUTH_TOKEN_AUTO").ok().as_deref(),
+                    Some("1" | "true" | "TRUE" | "yes")
+                );
+            let token_file_opt = arg_value(&args, "--auth-token-file")
+                .or_else(|| std::env::var("AUGMEM_AUTH_TOKEN_FILE").ok())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    if generate_auth {
+                        Some(PathBuf::from(format!(
+                            "{}.auth-token",
+                            store_path.display()
+                        )))
+                    } else {
+                        None
+                    }
+                });
+            let auth_token: Option<Arc<http_auth::HttpAuthToken>> = if let Some(tf) = token_file_opt
+            {
+                let res = if generate_auth {
+                    http_auth::HttpAuthToken::load_or_generate_file(&tf).map(|(tok, created)| {
+                        eprintln!(
+                            "augmem: HTTP bearer auth ENABLED (token_file={}, generated={})",
+                            tf.display(),
+                            created
+                        );
+                        tok
+                    })
+                } else {
+                    http_auth::HttpAuthToken::from_file(&tf).inspect(|_| {
+                        eprintln!(
+                            "augmem: HTTP bearer auth ENABLED (token_file={})",
+                            tf.display()
+                        );
+                    })
+                };
+                match res {
+                    Ok(tok) => Some(Arc::new(tok)),
+                    Err(e) => {
+                        eprintln!("augmem start: auth token error: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            } else if let Ok(raw) = std::env::var("AUGMEM_AUTH_TOKEN") {
+                match http_auth::HttpAuthToken::from_raw(&raw) {
+                    Ok(tok) => {
+                        eprintln!("augmem: HTTP bearer auth ENABLED (source=AUGMEM_AUTH_TOKEN)");
+                        Some(Arc::new(tok))
+                    }
+                    Err(e) => {
+                        eprintln!("augmem start: invalid AUGMEM_AUTH_TOKEN: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                None
+            };
+            let policy = http_auth::BindPolicy::new(bind_ip, auth_token).unwrap_or_else(|e| {
+                eprintln!("augmem start: {e}");
+                std::process::exit(2);
+            });
             let mut st = open_or_die(&store_path);
             eprintln!(
                 "augmem: store {} opened, format v{}",
@@ -1353,7 +1494,7 @@ fn main() {
             kalm_wire::start_background_warmer_blocks(Some(Arc::clone(&shared)), port);
             #[cfg(feature = "kalm")]
             kalm_wire::recall_init_background(); // LAB: KaLM explicit-recall seat (SUBSTRATE_KALM_RERANK=1 only)
-            if let Err(e) = wire::serve(shared, port) {
+            if let Err(e) = wire::serve_with_policy(shared, port, policy) {
                 eprintln!("augmem: serve failed: {e}");
                 std::process::exit(1);
             }
@@ -2788,7 +2929,7 @@ fn main() {
             }
 
             let Some(spec) = choice.spec() else {
-                eprintln!("SUBSTRATE_ENCODER=none -- nothing to do");
+                eprintln!("AUGMEM_ENCODER=none -- nothing to do");
                 std::process::exit(0);
             };
 
@@ -2828,7 +2969,7 @@ fn main() {
                 return;
             }
 
-            let producer = format!("substrate/{} encode", env!("CARGO_PKG_VERSION"));
+            let producer = format!("augmem/{} encode", env!("CARGO_PKG_VERSION"));
             let mut enc = match encode::open_encoder(choice, &producer, &encode::now_utc()) {
                 Ok(Some(e)) => e,
                 Ok(None) => {
@@ -3100,7 +3241,7 @@ fn main() {
         "twincensus" => {
             let Some(sp) = arg_value(&args, "--store") else {
                 eprintln!("usage: augmem twincensus --store DIR [--top N] [--include-chunks] [--all-states] [--no-hash-store] [--list-undecodable] [--out FILE]");
-                eprintln!("  --store is mandatory (no default: this verb must never default to a live store)");
+                eprintln!("  --store is mandatory (no default: this command must never default to a live store)");
                 std::process::exit(2);
             };
             let mut o = twincensus::Opts::default();
@@ -3138,7 +3279,7 @@ fn main() {
         "twinlink" => {
             let Some(sp) = arg_value(&args, "--store") else {
                 eprintln!("usage: augmem twinlink --store DIR [--apply] [--map FILE]");
-                eprintln!("  --store is mandatory (no default: this verb must never default to a live store)");
+                eprintln!("  --store is mandatory (no default: this command must never default to a live store)");
                 std::process::exit(2);
             };
             let apply = args.iter().any(|a| a == "--apply");
@@ -3340,14 +3481,14 @@ fn main() {
                     }
                 };
                 let choice = encode::choice_for_era(&era);
-                let mut enc =
-                    match encode::open_encoder(choice, "substrate query", &encode::now_utc()) {
-                        Ok(Some(e)) => e,
-                        _ => {
-                            eprintln!("cannot open the encoder this index was built with");
-                            std::process::exit(1)
-                        }
-                    };
+                let mut enc = match encode::open_encoder(choice, "augmem query", &encode::now_utc())
+                {
+                    Ok(Some(e)) => e,
+                    _ => {
+                        eprintln!("cannot open the encoder this index was built with");
+                        std::process::exit(1)
+                    }
+                };
                 if enc.era_id() != era_id {
                     eprintln!(
                         "REFUSING TO QUERY: this index is era {era_id} ({}) but the encoder \
@@ -4094,14 +4235,14 @@ fn main() {
                     }
                 };
                 let choice = encode::choice_for_era(&era);
-                let mut enc =
-                    match encode::open_encoder(choice, "substrate grade", &encode::now_utc()) {
-                        Ok(Some(e)) => e,
-                        _ => {
-                            eprintln!("cannot open the encoder this index was built with");
-                            std::process::exit(1);
-                        }
-                    };
+                let mut enc = match encode::open_encoder(choice, "augmem grade", &encode::now_utc())
+                {
+                    Ok(Some(e)) => e,
+                    _ => {
+                        eprintln!("cannot open the encoder this index was built with");
+                        std::process::exit(1);
+                    }
+                };
                 if enc.era_id() != era_id {
                     eprintln!(
                         "REFUSING TO GRADE: this index is era {era_id} ({}) but the encoder \
@@ -4774,14 +4915,14 @@ fn main() {
                     }
                 };
                 let choice = encode::choice_for_era(&era);
-                let mut enc =
-                    match encode::open_encoder(choice, "substrate bench", &encode::now_utc()) {
-                        Ok(Some(e)) => e,
-                        _ => {
-                            eprintln!("cannot open the encoder this index was built with");
-                            std::process::exit(1);
-                        }
-                    };
+                let mut enc = match encode::open_encoder(choice, "augmem bench", &encode::now_utc())
+                {
+                    Ok(Some(e)) => e,
+                    _ => {
+                        eprintln!("cannot open the encoder this index was built with");
+                        std::process::exit(1);
+                    }
+                };
                 if enc.era_id() != era_id {
                     eprintln!(
                         "REFUSING TO BENCH: index era {era_id} but encoder era {} -- wrong geometry",
@@ -4878,7 +5019,7 @@ fn main() {
 
             // ---- REPORT ---------------------------------------------------
             println!(
-                "substrate bench  suite={suite}  store={}  k={k}  criterion={:?}  mmr={}  b={}  prior={}  dense_rrf={}",
+                "augmem bench  suite={suite}  store={}  k={k}  criterion={:?}  mmr={}  b={}  prior={}  dense_rrf={}",
                 store_path.display(),
                 criterion,
                 w.mmr,
@@ -5207,7 +5348,7 @@ fn selftest() {
         };
     }
 
-    println!("substrate selftest");
+    println!("augmem selftest");
     println!("\n[E1] the orthogonality bound -- the argument for the engine, executable");
 
     // A correlated population, structurally like hologram_v2 = fhrr_embed(MiniLM).
@@ -5256,7 +5397,7 @@ fn selftest() {
     println!("\n[E3] the encoder seam and semantic retrieval");
     {
         use encode::Encoder;
-        let dir = std::env::temp_dir().join(format!("substrate-selftest-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("augmem-selftest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = store::Store::open(&dir, 1).expect("temp store");
         let now = 0i64;
@@ -5541,7 +5682,7 @@ fn selftest() {
     );
 
     println!("\n[S3/D8] the write path refuses what it must");
-    let tmp = std::env::temp_dir().join(format!("substrate-selftest-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("augmem-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     match store::Store::open(&tmp, 1) {
         Err(e) => {
@@ -6354,7 +6495,7 @@ fn selftest() {
     }
 
     println!("\n[S5] the store refuses an on-disk format it does not understand");
-    let s5 = std::env::temp_dir().join(format!("substrate-s5-{}", std::process::id()));
+    let s5 = std::env::temp_dir().join(format!("augmem-s5-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&s5);
     let made = store::Store::open(&s5, 1).is_ok();
     check!("a fresh store opens and stamps its header", made);
@@ -6407,7 +6548,7 @@ fn ship_now() -> i64 {
 
 fn ship_usage() -> ! {
     eprintln!(
-        "usage: augmem ship <verb> --store DIR ...\n\
+        "usage: augmem ship <subcommand> --store DIR ...\n\
          \x20 primary side (read-only, no writer lock):\n\
          \x20   produce --since LINEAGE.OFF.SEQ [--max-bytes N] [--out F]   sealed commits since the cursor -> frame on stdout\n\
          \x20   head                                                       newest sealed commit of the file (token)\n\

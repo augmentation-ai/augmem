@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.2.0 (Unreleased)
+## 0.3.0 - 2026-12-08
+
+### Native Skills, Client Bootstrap, Sibling Secret Vault & Clean-Room Hardening
+
+- **Native Memory-Backed Skills & MCP Prompts (`prompts/list`, `prompts/get`):** Deterministic, zero-LLM skill indexing and MCP prompt serving from local memory namespaces, keeping `tools/list` unchanged when no sibling vault socket is configured.
+- **Zero-Friction Client Bootstrap (`augmem init`):** Deterministic `--client claude|cursor|codex|windsurf [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]` command with non-destructive JSON/TOML merging, delimited rule-block updates, symlink component refusal (`O_NOFOLLOW`), and atomic `0600` writes.
+- **Sibling Encrypted Secret Vault (`augvault` / `augvaultd`):** Opt-in local Unix-socket secret vault (`XChaCha20-Poly1305` + `Argon2id`, `mlock` RAM master key, dead-man's lock, domain-pinned HTTPS broker with zero redirect following and secret-echo scrubbing, `$file:` ephemeral `0600` drops confined to `AUGVAULT_DROP_DIR`, salted Argon2id emergency seal token, exponential unlock backoff, bounded concurrent IPC workers, and off-mutex Argon2id unlock). Exposes `vault_use` over MCP only when `AUGVAULT_SOCKET` is explicitly configured.
+- **Clean-Room First-Run & Docker/OCI Hardening:** Preserves `0700` on native store directories/subdirectories and `0600` on regular files during Python bootstrap (fixing directory chmod lockout), adds actionable missing-model diagnostics, unifies Docker/OCI store configuration on `ENV AUGMEM_STORE=/data/memory.store` with last-flag-wins CLI parsing (`--flag VALUE` and `--flag=VALUE`), adds `augmem --version` / `-V` (exit `0` without store access), and binds resumable benchmark checkpoints strictly to dataset, engine binary, model assets, and retrieval configuration SHA-256 hashes.
+
+## 0.2.0 - 2026-12-07
 
 ### Encryption at Rest, Atomic Rekey & Key Memory Hygiene
 
@@ -9,6 +18,7 @@
 - **Key zeroization & best-effort memory locking:** `KeyBytes`, `KeySource`, and `PageCipher` implement `ZeroizeOnDrop` with volatile zeroing across all key structs and intermediate buffers, plus page-isolated best-effort `mlock`/`munlock` (and Linux `MADV_DONTDUMP`) on Unix without requiring elevated privileges or breaking cross-platform Linux/macOS/Windows builds.
 - **OS Keychain & Android Keystore custody:** Opt-in `--keychain` / `--old-keychain` / `--new-keychain` local custody (Linux Secret Service / `keyctl`, macOS Keychain via stdin-only `/usr/bin/security -i`, Windows current-user DPAPI, Android Keystore zeroizing bridge) with two-phase `:pending` crash recovery.
 - **Concurrent multi-client stdio MCP:** Multiple local IDE/agent MCP clients can share the same store path cleanly via per-call lock acquisition with bounded jittered backoff (`AUGMEM_MCP_LOCK_WAIT_MS`, default `5000ms`), warm in-process embedding encoders, and lock-free `initialize`/`tools/list`/`ping`.
+- **Opt-in loopback HTTP Bearer authentication:** Loopback HTTP server supports `--auth-token-file`, `AUGMEM_AUTH_TOKEN_FILE`, and `AUGMEM_AUTH_TOKEN` with constant-time verification, `Cache-Control: no-store` headers, and matching Python client support (`Memory(auth_token=..., auth_token_file=...)` plus strict loopback host resolution checks).
 
 ## 0.1.0
 

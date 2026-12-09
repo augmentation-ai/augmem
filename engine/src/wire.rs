@@ -177,67 +177,79 @@ fn served_weights() -> crate::index::Weights {
         let mut w = crate::index::Weights::default();
         let mut applied: Vec<String> = Vec::new();
         macro_rules! ov_f64 {
-            ($env:literal, $field:ident) => {
-                if let Ok(v) = std::env::var($env) {
+            ($suffix:literal, $field:ident) => {
+                if let Some(v) = crate::encode::env_augmem_or_legacy($suffix) {
                     match v.trim().parse::<f64>() {
                         Ok(x) if x.is_finite() => {
                             w.$field = x;
-                            applied.push(format!("{}={}", $env, v.trim()));
+                            applied.push(format!("AUGMEM_{}={}", $suffix, v.trim()));
                         }
                         _ => eprintln!(
-                            "augmem: ignoring unparseable {}={:?} (keeping default)",
-                            $env, v
+                            "augmem: ignoring unparseable AUGMEM_{}={:?} (keeping default)",
+                            $suffix, v
                         ),
                     }
                 }
             };
         }
-        ov_f64!("SUBSTRATE_BM25_K1", k1);
-        ov_f64!("SUBSTRATE_BM25_B", b);
-        if let Ok(v) = std::env::var("SUBSTRATE_SIBBRIDGE") {
+        ov_f64!("BM25_K1", k1);
+        ov_f64!("BM25_B", b);
+        if let Some(v) = crate::encode::env_augmem_or_legacy("SIBBRIDGE") {
             match v.trim().parse::<f64>() {
                 Ok(x) if x.is_finite() && x >= 0.0 => {
                     w.sibbridge = x;
-                    applied.push(format!("SUBSTRATE_SIBBRIDGE={}", v.trim()));
+                    applied.push(format!("AUGMEM_SIBBRIDGE={}", v.trim()));
                 }
                 Ok(_) => {
-                    eprintln!("augmem: REFUSING SUBSTRATE_SIBBRIDGE={:?} — negative W is vote displacement", v)
+                    eprintln!(
+                        "augmem: REFUSING AUGMEM_SIBBRIDGE={:?} -- negative W is vote displacement",
+                        v
+                    )
                 }
-                Err(_) => eprintln!("augmem: ignoring unparseable SUBSTRATE_SIBBRIDGE={:?}", v),
+                Err(_) => eprintln!("augmem: ignoring unparseable AUGMEM_SIBBRIDGE={:?}", v),
             }
         }
-        if let Ok(v) = std::env::var("SUBSTRATE_SIBBRIDGE_D") {
+        if let Some(v) = crate::encode::env_augmem_or_legacy("SIBBRIDGE_D") {
             match v.trim().parse::<u32>() {
                 Ok(x) if (1..=2).contains(&x) => {
                     w.sibbridge_d = x;
-                    applied.push(format!("SUBSTRATE_SIBBRIDGE_D={}", v.trim()));
+                    applied.push(format!("AUGMEM_SIBBRIDGE_D={}", v.trim()));
                 }
-                _ => eprintln!("augmem: ignoring SUBSTRATE_SIBBRIDGE_D={:?} (d must be 1 or 2)", v),
+                _ => eprintln!(
+                    "augmem: ignoring AUGMEM_SIBBRIDGE_D={:?} (d must be 1 or 2)",
+                    v
+                ),
             }
         }
         // ranker knobs for corpus crowding.
-        if let Ok(v) = std::env::var("SUBSTRATE_MMR_POOL") {
+        if let Some(v) = crate::encode::env_augmem_or_legacy("MMR_POOL") {
             match v.trim().parse::<usize>() {
                 Ok(x) if (3..=512).contains(&x) => {
                     w.mmr_pool = x;
-                    applied.push(format!("SUBSTRATE_MMR_POOL={}", v.trim()));
+                    applied.push(format!("AUGMEM_MMR_POOL={}", v.trim()));
                 }
-                _ => eprintln!("augmem: ignoring SUBSTRATE_MMR_POOL={:?} (must be 3..=512)", v),
+                _ => eprintln!("augmem: ignoring AUGMEM_MMR_POOL={:?} (must be 3..=512)", v),
             }
         }
-        if let Ok(v) = std::env::var("SUBSTRATE_NS_FAM_CAP") {
+        if let Some(v) = crate::encode::env_augmem_or_legacy("NS_FAM_CAP") {
             match v.trim().parse::<usize>() {
                 Ok(x) if x == 0 || (1..=16).contains(&x) => {
                     w.ns_fam_cap = x;
-                    applied.push(format!("SUBSTRATE_NS_FAM_CAP={}", v.trim()));
+                    applied.push(format!("AUGMEM_NS_FAM_CAP={}", v.trim()));
                 }
-                _ => eprintln!("augmem: ignoring SUBSTRATE_NS_FAM_CAP={:?} (must be 0..=16)", v),
+                _ => eprintln!(
+                    "augmem: ignoring AUGMEM_NS_FAM_CAP={:?} (must be 0..=16)",
+                    v
+                ),
             }
         }
         if applied.is_empty() {
             eprintln!("augmem: serving weights = defaults (no override env set)");
         } else {
-            eprintln!("augmem: serving-weight overrides ACTIVE: {}", applied.join(", "));
+            eprintln!(
+                "augmem: serving-weight overrides ACTIVE: {}",
+                applied.join(", ")
+            );
         }
         w
     })
@@ -353,6 +365,7 @@ impl RetrievalRuntime {
             "query",
             "k",
             "ns",
+            "project_id",
             "exclude_ns",
             "render",
             "budget_bytes",
@@ -374,6 +387,7 @@ impl RetrievalRuntime {
         for (key, target) in [
             ("k", "k"),
             ("ns", "ns"),
+            ("project_id", "project"),
             ("exclude_ns", "exclude_ns"),
             ("render", "render"),
             ("budget_bytes", "budget_bytes"),
@@ -409,6 +423,20 @@ impl RetrievalRuntime {
                 };
                 if key == "render" && !matches!(value.as_str(), "v2" | "v3") {
                     return (400, serde_json::json!({"error":"render must be v2 or v3"}));
+                }
+                if key == "project_id" {
+                    let trimmed = value.trim();
+                    let forwarded = match trimmed.get(..8) {
+                        Some(prefix) if prefix.eq_ignore_ascii_case("project:") => {
+                            trimmed[8..].trim()
+                        }
+                        _ => trimmed,
+                    };
+                    if forwarded.is_empty() || forwarded.eq_ignore_ascii_case("global") {
+                        continue;
+                    }
+                    pairs.push((target, forwarded.to_owned()));
+                    continue;
                 }
                 pairs.push((target, value));
             }
@@ -697,13 +725,29 @@ fn effective_config_json() -> serde_json::Value {
 }
 
 pub fn serve(store: Arc<Mutex<Store>>, port: u16) -> std::io::Result<()> {
+    serve_with_policy(
+        store,
+        port,
+        crate::http_auth::BindPolicy::loopback_default(),
+    )
+}
+
+pub fn serve_with_policy(
+    store: Arc<Mutex<Store>>,
+    port: u16,
+    policy: crate::http_auth::BindPolicy,
+) -> std::io::Result<()> {
+    let policy = Arc::new(crate::http_auth::BindPolicy::new(
+        policy.bind_ip,
+        policy.auth.clone(),
+    )?);
     let _ = crate::ann::process_started();
     if crate::ann::enabled() {
         let sp = store.lock().ok().and_then(|s| s.snapshot_path());
         let _ = ANN_DIR.set(crate::ann::sidecar_dir(sp.as_deref()));
     }
     let source_api = Arc::new(crate::evidence::source_api::Api::from_env()?);
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let listener = TcpListener::bind((policy.bind_ip, port))?;
     // engine-r16 W3-P1: live paths tree (write-path hook + background warm).
     // Installed before any other thread can write. Flag off: nothing.
     if crate::paths::enabled() {
@@ -767,12 +811,20 @@ pub fn serve(store: Arc<Mutex<Store>>, port: u16) -> std::io::Result<()> {
                 let idx = std::sync::Arc::clone(&idx);
                 let source_api = Arc::clone(&source_api);
                 let rebuilding = std::sync::Arc::clone(&rebuilding);
+                let policy = Arc::clone(&policy);
                 // HARDENING admission cap: thread-per-connection had no
                 // ceiling, so a local flood (or the private network proxy) could spawn
                 // unbounded threads. Over the cap -> immediate 503, no thread.
                 // hangup: spawn_conn owns the slot, the thread and the socket lifetime.
                 spawn_conn(s, move |s| {
-                    handle(&store, &idx, s, source_api.as_ref().as_ref(), &rebuilding)
+                    handle_with_policy(
+                        &store,
+                        &idx,
+                        s,
+                        source_api.as_ref().as_ref(),
+                        &rebuilding,
+                        &policy,
+                    )
                 });
             }
             Err(e) => eprintln!("augmem: accept error: {e}"),
@@ -2432,9 +2484,18 @@ fn drain_headers<R: BufRead>(reader: &mut R) -> Result<(), HeaderError> {
 /// NATIVE-SAVE: the same bounded drain, but capture a Content-Length (0 when absent). Duplicate
 /// content-length headers or a non-numeric value are rejected exactly like source_api's POST path.
 fn drain_headers_with_length<R: BufRead>(reader: &mut R) -> Result<Option<usize>, HeaderError> {
+    drain_headers_with_length_and_auth(reader, None).map(|(l, _)| l)
+}
+
+fn drain_headers_with_length_and_auth<R: BufRead>(
+    reader: &mut R,
+    auth: Option<&crate::http_auth::HttpAuthToken>,
+) -> Result<(Option<usize>, bool), HeaderError> {
     let mut used = 0usize;
     let mut count = 0usize;
     let mut length: Option<usize> = None;
+    let mut auth_seen = false;
+    let mut auth_ok = auth.is_none();
     loop {
         let mut line = String::new();
         let n = (&mut *reader)
@@ -2451,13 +2512,23 @@ fn drain_headers_with_length<R: BufRead>(reader: &mut R) -> Result<Option<usize>
         }
         used += n;
         if line == "\r\n" || line == "\n" {
-            return Ok(length);
+            return Ok((length, auth_ok));
         }
         if let Some((name, value)) = line.trim_end().split_once(':') {
             if name.eq_ignore_ascii_case("x-augmem-actor") {
                 context_deadline::set_actor(value);
             }
             crate::acl::note_header(name, value);
+            if let Some(tok) = auth {
+                if name.eq_ignore_ascii_case("authorization") {
+                    if auth_seen {
+                        auth_ok = false; // duplicate Authorization header always rejected
+                    } else {
+                        auth_seen = true;
+                        auth_ok = tok.verify_bearer_header(value);
+                    }
+                }
+            }
             if name.eq_ignore_ascii_case("content-length") {
                 if length.is_some() {
                     return Err(HeaderError::Incomplete); // duplicate
@@ -2493,9 +2564,21 @@ fn parse_request_line(line: &str) -> Option<(&str, &str)> {
 fn handle(
     store: &Arc<Mutex<Store>>,
     idx: &Arc<std::sync::RwLock<Option<Served>>>,
+    stream: TcpStream,
+    source_api: Option<&crate::evidence::source_api::Api>,
+    rebuilding: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::io::Result<()> {
+    let policy = crate::http_auth::BindPolicy::loopback_default();
+    handle_with_policy(store, idx, stream, source_api, rebuilding, &policy)
+}
+
+fn handle_with_policy(
+    store: &Arc<Mutex<Store>>,
+    idx: &Arc<std::sync::RwLock<Option<Served>>>,
     mut stream: TcpStream,
     source_api: Option<&crate::evidence::source_api::Api>,
     rebuilding: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    policy: &crate::http_auth::BindPolicy,
 ) -> std::io::Result<()> {
     let rebuilding = std::sync::Arc::clone(rebuilding);
     // W6-P1: per-request principal starts as the header-less default.
@@ -2506,16 +2589,14 @@ fn handle(
     // register that Peer with the connection watchdog (conn_guard.rs). Declared after _hangup_scope so it drops
     // first; it deregisters on every return path.
     let _conn_watch = conn_guard::register_current();
-    // Loopback only, defence in depth: refuse anything that somehow arrives
-    // from off-box even if the bind were changed.
-    if let Some(p) = peer {
-        if !p.ip().is_loopback() {
-            return respond(
-                &mut stream,
-                403,
-                &serde_json::json!({"error": "loopback only"}),
-            );
-        }
+    // Loopback only by default, defence in depth: refuse any non-loopback peer unless
+    // explicitly bound non-loopback with a mandatory HTTP auth token.
+    if !policy.peer_allowed(peer) {
+        return respond(
+            &mut stream,
+            403,
+            &serde_json::json!({"error": "loopback only"}),
+        );
     }
 
     // Bound framing before we can identify the route; legitimate legacy routes
@@ -2577,8 +2658,35 @@ fn handle(
     }
 
     if path.starts_with("/sources/") || (method == "POST" && path == "/context") {
-        let (code, body) =
-            crate::evidence::source_api::handle(source_api, store, method, path, &mut reader);
+        let (code, body) = if let Some(tok) = policy.auth.as_deref() {
+            let headers = match drain_headers_keep(&mut reader) {
+                Ok(h) => h,
+                Err(e) => {
+                    let (code, msg) = match e {
+                        HeaderError::Io(io) => return Err(io),
+                        HeaderError::Incomplete => (400, "incomplete request headers"),
+                        HeaderError::TooLarge => (431, "request headers too large"),
+                        HeaderError::TooMany => (431, "too many request headers"),
+                    };
+                    return respond(&mut stream, code, &serde_json::json!({ "error": msg }));
+                }
+            };
+            if !tok.verify_headers_block(&headers) {
+                return respond(
+                    &mut stream,
+                    401,
+                    &serde_json::json!({"error": "unauthorized"}),
+                );
+            }
+            let mut replay = String::with_capacity(headers.len() + 2);
+            replay.push_str(&headers);
+            replay.push_str("\r\n");
+            let mut chained =
+                BufReader::new(std::io::Cursor::new(replay.into_bytes()).chain(&mut reader));
+            crate::evidence::source_api::handle(source_api, store, method, path, &mut chained)
+        } else {
+            crate::evidence::source_api::handle(source_api, store, method, path, &mut reader)
+        };
         // RST-SHIELD: rejections here close with the client's request body possibly still unread in
         // our receive buffer; the kernel then answers the peer's next packet with RST and can
         // destroy the response the client has not read yet (close-with-unread-data). Best-effort
@@ -2633,6 +2741,15 @@ fn handle(
                 )
             }
         };
+        if let Some(tok) = policy.auth.as_deref() {
+            if !tok.verify_headers_block(&headers) {
+                return respond(
+                    &mut stream,
+                    401,
+                    &serde_json::json!({"error": "unauthorized"}),
+                );
+            }
+        }
         crate::acl::note_headers_block(&headers);
         if let Some((code, body)) = crate::acl::operator_gate(bare_path) {
             return respond(&mut stream, code, &body);
@@ -2685,6 +2802,15 @@ fn handle(
                 )
             }
         };
+        if let Some(tok) = policy.auth.as_deref() {
+            if !tok.verify_headers_block(&headers) {
+                return respond(
+                    &mut stream,
+                    401,
+                    &serde_json::json!({"error": "unauthorized"}),
+                );
+            }
+        }
         crate::acl::note_headers_block(&headers);
         if let Some((code, body)) = crate::acl::operator_gate(bare_path) {
             return respond(&mut stream, code, &body);
@@ -2726,6 +2852,15 @@ fn handle(
                 )
             }
         };
+        if let Some(tok) = policy.auth.as_deref() {
+            if !tok.verify_headers_block(&headers) {
+                return respond(
+                    &mut stream,
+                    401,
+                    &serde_json::json!({"error": "unauthorized"}),
+                );
+            }
+        }
         crate::acl::note_headers_block(&headers);
         if let Some((code, body)) = crate::acl::operator_gate(bare_path) {
             return respond(&mut stream, code, &body);
@@ -2770,18 +2905,26 @@ fn handle(
 
     // HEADER-FRAME: bounded drain; EOF, an unterminated line or a missing blank-line terminator are
     // explicit 400s, over-limit blocks are 431 — never a silent fall-through to dispatch.
-    let content_length = match drain_headers_with_length(&mut reader) {
-        Ok(l) => l,
-        Err(e) => {
-            let (code, msg) = match e {
-                HeaderError::Io(io) => return Err(io),
-                HeaderError::Incomplete => (400, "incomplete request headers"),
-                HeaderError::TooLarge => (431, "request headers too large"),
-                HeaderError::TooMany => (431, "too many request headers"),
-            };
-            return respond(&mut stream, code, &serde_json::json!({ "error": msg }));
-        }
-    };
+    let (content_length, auth_ok) =
+        match drain_headers_with_length_and_auth(&mut reader, policy.auth.as_deref()) {
+            Ok(pair) => pair,
+            Err(e) => {
+                let (code, msg) = match e {
+                    HeaderError::Io(io) => return Err(io),
+                    HeaderError::Incomplete => (400, "incomplete request headers"),
+                    HeaderError::TooLarge => (431, "request headers too large"),
+                    HeaderError::TooMany => (431, "too many request headers"),
+                };
+                return respond(&mut stream, code, &serde_json::json!({ "error": msg }));
+            }
+        };
+    if !auth_ok {
+        return respond(
+            &mut stream,
+            401,
+            &serde_json::json!({"error": "unauthorized"}),
+        );
+    }
 
     let bare_path = path.split('?').next().unwrap_or(path);
     let is_relations_load = bare_path == "/relations-load";
@@ -8333,6 +8476,7 @@ fn respond(stream: &mut TcpStream, code: u16, body: &serde_json::Value) -> std::
     let reason = match code {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -12129,5 +12273,238 @@ mod native_mcp_context_parity_tests {
         drop(idx);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod http_auth_wire_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    fn roundtrip(policy: crate::http_auth::BindPolicy, raw_req: &str) -> String {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "augmem-wire-auth-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Mutex::new(Store::open(&dir, 1).unwrap()));
+        let idx = Arc::new(std::sync::RwLock::new(None));
+        let rb = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let th = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let _ = handle_with_policy(&store, &idx, s, None, &rb, &policy);
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(raw_req.as_bytes()).unwrap();
+        let _ = c.shutdown(std::net::Shutdown::Write);
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out);
+        th.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    fn wire_enforces_bearer_token_when_enabled_and_allows_default_when_off() {
+        let secret = "deadbeefcafebabe0123456789abcdef";
+        let tok = Arc::new(crate::http_auth::HttpAuthToken::from_raw(secret).unwrap());
+        let policy_on =
+            crate::http_auth::BindPolicy::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(tok)).unwrap();
+
+        // Missing header -> 401 with WWW-Authenticate
+        let r1 = roundtrip(
+            policy_on.clone(),
+            "GET /alive HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(r1.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r1}");
+        assert!(r1.contains("WWW-Authenticate: Bearer realm=\"augmem\""));
+
+        // Wrong token -> 401
+        let wrong = "wrong-secret-0000";
+        let r2 = roundtrip(
+            policy_on.clone(),
+            &format!(
+                "GET /alive HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {wrong}\r\n\r\n"
+            ),
+        );
+        assert!(r2.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r2}");
+
+        // Duplicate Authorization headers -> 401
+        let r3 = roundtrip(
+            policy_on.clone(),
+            &format!(
+                "GET /alive HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {secret}\r\nAuthorization: Bearer {secret}\r\n\r\n"
+            ),
+        );
+        assert!(r3.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r3}");
+
+        // /ingest without token -> 401
+        let r4 = roundtrip(
+            policy_on.clone(),
+            "POST /ingest HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+        );
+        assert!(r4.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r4}");
+
+        // /channels without token -> 401
+        let r5 = roundtrip(
+            policy_on.clone(),
+            "GET /channels HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(r5.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r5}");
+
+        // /sources/status without token (when source_api disabled) -> 401
+        let r6 = roundtrip(
+            policy_on.clone(),
+            "POST /sources/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(r6.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r6}");
+
+        // Valid Bearer token -> 200 OK
+        let r7 = roundtrip(
+            policy_on,
+            &format!(
+                "GET /alive HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {secret}\r\n\r\n"
+            ),
+        );
+        assert!(r7.starts_with("HTTP/1.1 200 OK"), "got: {r7}");
+        assert!(r7.contains("\"alive\": true"));
+
+        // Default policy (auth off) keeps legacy unauthenticated loopback behavior
+        let r8 = roundtrip(
+            crate::http_auth::BindPolicy::loopback_default(),
+            "GET /alive HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(r8.starts_with("HTTP/1.1 200 OK"), "got: {r8}");
+    }
+
+    fn roundtrip_with_source_api(
+        policy: crate::http_auth::BindPolicy,
+        source_api: Option<Arc<crate::evidence::source_api::Api>>,
+        raw_req: &str,
+    ) -> String {
+        static NEXT_SA: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "augmem-wire-sa-auth-{}-{}",
+            std::process::id(),
+            NEXT_SA.fetch_add(1, SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Mutex::new(Store::open(&dir, 1).unwrap()));
+        let idx = Arc::new(std::sync::RwLock::new(None));
+        let rb = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let th = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let _ = handle_with_policy(&store, &idx, s, source_api.as_deref(), &rb, &policy);
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(raw_req.as_bytes()).unwrap();
+        let _ = c.shutdown(std::net::Shutdown::Write);
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out);
+        th.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    fn wire_enforces_bearer_token_on_sources_and_context_when_source_api_enabled() {
+        let http_secret = "http-bearer-secret-0123456789abcdef";
+        let principal_only = "source-principal-only-9876543210fedcba";
+        let dir = std::env::temp_dir().join(format!("augmem-sa-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("source-api.json");
+        let cfg = serde_json::json!({
+            "roots": [dir.to_string_lossy()],
+            "resources": [],
+            "principals": [
+                {
+                    "id": "p-http",
+                    "token_blake3": blake3::hash(http_secret.as_bytes()).to_hex().to_string(),
+                    "grants": []
+                },
+                {
+                    "id": "p-only",
+                    "token_blake3": blake3::hash(principal_only.as_bytes()).to_hex().to_string(),
+                    "grants": []
+                }
+            ],
+            "max_observation_age_secs": 300
+        });
+        std::fs::write(&cfg_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let api =
+            Arc::new(crate::evidence::source_api::Api::load_config_for_test(&cfg_path).unwrap());
+        let tok = Arc::new(crate::http_auth::HttpAuthToken::from_raw(http_secret).unwrap());
+        let policy_on =
+            crate::http_auth::BindPolicy::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(tok)).unwrap();
+
+        for route in ["/sources/status", "/context"] {
+            let r_missing = roundtrip_with_source_api(
+                policy_on.clone(),
+                Some(Arc::clone(&api)),
+                &format!(
+                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{{}}"
+                ),
+            );
+            assert!(
+                r_missing.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{route} missing auth got: {r_missing}"
+            );
+            assert!(r_missing.contains("WWW-Authenticate: Bearer realm=\"augmem\""));
+
+            let r_principal_only = roundtrip_with_source_api(
+                policy_on.clone(),
+                Some(Arc::clone(&api)),
+                &format!(
+                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {principal_only}\r\nContent-Length: 2\r\n\r\n{{}}"
+                ),
+            );
+            assert!(
+                r_principal_only.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{route} principal-only token got: {r_principal_only}"
+            );
+
+            let r_valid = roundtrip_with_source_api(
+                policy_on.clone(),
+                Some(Arc::clone(&api)),
+                &format!(
+                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {http_secret}\r\nContent-Length: 2\r\n\r\n{{}}"
+                ),
+            );
+            assert!(
+                r_valid.starts_with("HTTP/1.1 400 Bad Request")
+                    && r_valid.contains("invalid source request"),
+                "{route} valid bearer should pass both HTTP auth and source_api principal and reach JSON decode, got: {r_valid}"
+            );
+        }
+
+        let other_http_secret = "other-http-bearer-secret-0123456789abcd";
+        let other_tok =
+            Arc::new(crate::http_auth::HttpAuthToken::from_raw(other_http_secret).unwrap());
+        let policy_other =
+            crate::http_auth::BindPolicy::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(other_tok))
+                .unwrap();
+        let r_non_principal = roundtrip_with_source_api(
+            policy_other,
+            Some(Arc::clone(&api)),
+            &format!(
+                "POST /context HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {other_http_secret}\r\nContent-Length: 2\r\n\r\n{{}}"
+            ),
+        );
+        assert!(
+            r_non_principal.starts_with("HTTP/1.1 403 Forbidden")
+                && r_non_principal.contains("authentication required"),
+            "non-principal HTTP bearer must still be rejected by source_api, got: {r_non_principal}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

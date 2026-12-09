@@ -167,7 +167,8 @@ fn try_handle_lock_free(line: &str) -> LockFreeOutcome {
             Ok(json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {
-                    "tools": { "listChanged": false }
+                    "tools": { "listChanged": false },
+                    "prompts": { "listChanged": false }
                 },
                 "serverInfo": { "name": "augmem", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": "Recall relevant project memory before saving. Follow the tool schema; cite authoritative sources, preserve history and owner locks, and never save credentials or unsupported claims. The server assigns registered agent and record IDs and timestamps. Confidence is null when unknown. Require a positive native save receipt."
@@ -177,6 +178,8 @@ fn try_handle_lock_free(line: &str) -> LockFreeOutcome {
         "tools/list" => LockFreeOutcome::Done(finish(id, tools_list())),
         m if m.starts_with("notifications/") => LockFreeOutcome::Done(None),
         "tools/call"
+        | "prompts/list"
+        | "prompts/get"
         | "memory_save"
         | "memory_query"
         | "memory_export_envelope"
@@ -342,7 +345,8 @@ fn handle_line_inner(
         "initialize" => Ok(json!({
             "protocolVersion": "2025-06-18",
             "capabilities": {
-                "tools": { "listChanged": false }
+                "tools": { "listChanged": false },
+                "prompts": { "listChanged": false }
             },
             "serverInfo": { "name": "augmem", "version": env!("CARGO_PKG_VERSION") }
             ,"instructions": "Recall relevant project memory before saving. Follow the tool schema; cite authoritative sources, preserve history and owner locks, and never save credentials or unsupported claims. The server assigns registered agent and record IDs and timestamps. Confidence is null when unknown. Require a positive native save receipt."
@@ -350,6 +354,8 @@ fn handle_line_inner(
         "ping" => Ok(json!({})),
         "tools/list" => tools_list(),
         "tools/call" => tools_call(store, runtime, &params),
+        "prompts/list" => prompts_list(store, &params),
+        "prompts/get" => prompts_get(store, &params),
         "memory_save"
         | "memory_query"
         | "memory_export_envelope"
@@ -416,7 +422,15 @@ fn authorize_method(method: &str, p: &Value) -> Result<(), RpcError> {
     match crate::acl::current() {
         crate::acl::Ctx::Header(r) if r.authenticated => {
             if r.is_operator()
-                || matches!(method, "memory_context" | "memory_query" | "memory_save")
+                || matches!(
+                    method,
+                    "memory_context"
+                        | "memory_query"
+                        | "memory_save"
+                        | "prompts/list"
+                        | "prompts/get"
+                        | "vault_use"
+                )
             {
                 Ok(())
             } else {
@@ -487,27 +501,22 @@ fn tools_list() -> Result<Value, RpcError> {
     {
         return Ok(json!({"tools":[]}));
     }
-    let tools = vec![
-        json!({
-            "name":"memory_context",
-            "description":"Native context retrieval using the same scoped V2/V3 context pipeline as HTTP /context.",
-            "inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"k":{"type":"integer","minimum":1,"maximum":32},"ns":{"type":"string"},"exclude_ns":{"type":"string"},"render":{"type":"string","enum":["v2","v3"]},"budget_bytes":{"type":"integer","minimum":512,"maximum":32768},"session_id":{"type":"string"},"brief_id":{"type":"string"},"must_recall":{"type":"string"},"shown":{"type":"string"}},"required":["query"],"additionalProperties":false},
-            "annotations": tool_hints(false, false, false, false),
-        }),
-        json!({
-            "name":"memory_query",
-            "description":"Legacy lexical BM25 query with judged results. This is not equivalent to memory_context or the V3 context pipeline.",
-            "inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"limit":{"type":"integer","minimum":1,"maximum":100},"p_floor":{"type":"number","minimum":0.0,"maximum":1.0}},"required":["query"],"additionalProperties":false},
-            "annotations": tool_hints(true, false, true, false),
-        }),
-        json!({
-            "name":"memory_save",
-            "description":"Save one memory node in the caller's configured ACL space; writes are stamped from trusted transport principal configuration.",
-            "inputSchema":{"type":"object","properties":{"namespace":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"mem_type":{"type":"string","description":"Writer classification: episodic, semantic, decision, rule, trait, observation, event, system_status or unknown; unrecognized labels remain unknown."},"type":{"type":"string","description":"Ingest-compatible alias for mem_type; conflicting values are rejected."},"importance":{"type":"number","minimum":0.0,"maximum":1.0},"memory_record":crate::memory_record::input_schema()},"required":["namespace","content"],"additionalProperties":false},
-            "annotations": tool_hints(false, false, false, false),
-        }),
+    let mut tools = vec![
+        json!({"name":"memory_context","description":"Native context retrieval using the same scoped V2/V3 context pipeline as HTTP /context.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"k":{"type":"integer","minimum":1,"maximum":32},"ns":{"type":"string"},"project_id":{"type":"string"},"exclude_ns":{"type":"string"},"render":{"type":"string","enum":["v2","v3"]},"budget_bytes":{"type":"integer","minimum":512,"maximum":32768},"session_id":{"type":"string"},"brief_id":{"type":"string"},"must_recall":{"type":"string"},"shown":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":tool_hints(false, false, false, false)}),
+        json!({"name":"memory_query","description":"Legacy lexical BM25 query with judged results. This is not equivalent to memory_context or the V3 context pipeline.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"limit":{"type":"integer","minimum":1,"maximum":100},"p_floor":{"type":"number","minimum":0.0,"maximum":1.0},"ns":{"type":"string"},"project_id":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":tool_hints(true, false, true, false)}),
+        json!({"name":"memory_save","description":"Save one memory node in the caller's configured ACL space; writes are stamped from trusted transport principal configuration.","inputSchema":{"type":"object","properties":{"namespace":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"mem_type":{"type":"string","description":"Writer classification: episodic, semantic, decision, rule, trait, observation, event, system_status or unknown; unrecognized labels remain unknown."},"type":{"type":"string","description":"Ingest-compatible alias for mem_type; conflicting values are rejected."},"importance":{"type":"number","minimum":0.0,"maximum":1.0},"memory_record":crate::memory_record::input_schema()},"required":["namespace","content"],"additionalProperties":false},"annotations":tool_hints(false, false, false, false)}),
     ];
+    if configured_augvault_socket().is_some() {
+        tools.push(augvault::vault_use_schema());
+    }
     Ok(json!({"tools":tools}))
+}
+
+fn configured_augvault_socket() -> Option<String> {
+    std::env::var("AUGVAULT_SOCKET")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
 }
 
 fn tools_call(
@@ -527,22 +536,58 @@ fn tools_call(
         ));
     }
     validate_tool_arguments(name, &args)?;
+    let mut skill_notice: Option<String> = None;
     let result = match name {
         "memory_context" => {
             authorize_method(name, &args)?;
             let runtime = runtime
                 .ok_or_else(|| rpc_error(-32000, "native retrieval runtime is unavailable"))?;
-            let (status, body) = runtime.context(&args);
+            let (status, mut body) = runtime.context(&args);
             if status != 200 {
                 return Ok(tool_result(body, true));
             }
+            skill_notice = attach_skill_hints(store, &args, &mut body)?;
             body
         }
-        "memory_query" => dispatch_legacy(store, name, &args)?,
+        "memory_query" => {
+            let mut body = dispatch_legacy(store, name, &args)?;
+            skill_notice = body
+                .get("skill_notice")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if skill_notice.is_none() {
+                skill_notice = attach_skill_hints(store, &args, &mut body)?;
+            }
+            body
+        }
         "memory_save" => dispatch_legacy(store, name, &args)?,
+        "vault_use" => {
+            authorize_method(name, &args)?;
+            let sock = configured_augvault_socket()
+                .ok_or_else(|| rpc_error(INVALID_PARAMS, "unknown tool: vault_use"))?;
+            let client = augvault::VaultIpcClient::new(sock);
+            match augvault::handle_vault_use_jsonrpc(&client, &args) {
+                Ok(val) => val,
+                Err(err) => {
+                    return Ok(tool_result(
+                        json!({
+                            "ok": false,
+                            "status": err.status_code(),
+                            "code": err.code_str(),
+                            "error": err.to_string(),
+                        }),
+                        true,
+                    ));
+                }
+            }
+        }
         _ => return Err(rpc_error(INVALID_PARAMS, format!("unknown tool: {name}"))),
     };
-    Ok(tool_result(result, false))
+    Ok(tool_result_with_notice(
+        result,
+        false,
+        skill_notice.as_deref(),
+    ))
 }
 
 fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
@@ -555,6 +600,7 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
                 "query",
                 "k",
                 "ns",
+                "project_id",
                 "exclude_ns",
                 "render",
                 "budget_bytes",
@@ -565,7 +611,10 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
             ],
             &["query"],
         ),
-        "memory_query" => (&["query", "limit", "p_floor"], &["query"]),
+        "memory_query" => (
+            &["query", "limit", "p_floor", "ns", "project_id"],
+            &["query"],
+        ),
         "memory_save" => (
             &[
                 "namespace",
@@ -577,6 +626,25 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
             ],
             &["namespace", "content"],
         ),
+        "vault_use" => {
+            if configured_augvault_socket().is_none() {
+                return Err(rpc_error(INVALID_PARAMS, "unknown tool: vault_use"));
+            }
+            (
+                &[
+                    "cred_id",
+                    "action",
+                    "method",
+                    "url",
+                    "headers",
+                    "body",
+                    "timeout_ms",
+                    "target_dir",
+                    "ttl_secs",
+                ],
+                &["cred_id", "action"],
+            )
+        }
         _ => return Err(rpc_error(INVALID_PARAMS, format!("unknown tool: {name}"))),
     };
     if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
@@ -595,6 +663,7 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
         "namespace",
         "content",
         "ns",
+        "project_id",
         "exclude_ns",
         "render",
         "session_id",
@@ -664,8 +733,122 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
 }
 
 fn tool_result(value: Value, is_error: bool) -> Value {
+    tool_result_with_notice(value, is_error, None)
+}
+
+fn tool_result_with_notice(value: Value, is_error: bool, notice: Option<&str>) -> Value {
     let text = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_owned());
-    json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":is_error})
+    let mut content = vec![json!({"type":"text","text":text})];
+    if let Some(extra) = notice.filter(|s| !s.is_empty()) {
+        content.push(json!({"type":"text","text":extra}));
+    }
+    json!({"content":content,"structuredContent":value,"isError":is_error})
+}
+
+fn attach_skill_hints(
+    store: &Arc<Mutex<Store>>,
+    args: &Value,
+    body: &mut Value,
+) -> Result<Option<String>, RpcError> {
+    let Some(query) = args.get("query").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let project_scope = args.get("project_id").and_then(Value::as_str);
+    let ns_scope = args.get("ns").and_then(Value::as_str);
+    let st = lock(store);
+    let hits = crate::skills::match_store_skills(&st, query, project_scope, ns_scope)
+        .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill match failed: {e}")))?;
+    let Some(notice) = crate::skills::format_skill_hints(&hits) else {
+        return Ok(None);
+    };
+    let hint_lines: Vec<String> = hits
+        .iter()
+        .map(crate::skills::SkillHit::format_hint)
+        .collect();
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("skill_hints".to_owned(), json!(hint_lines));
+        obj.insert("skill_notice".to_owned(), json!(notice));
+    }
+    Ok(Some(notice))
+}
+
+fn prompts_list(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> {
+    authorize_method("prompts/list", p)?;
+    let st = lock(store);
+    let skills = crate::skills::list_skills(&st)
+        .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill list failed: {e}")))?;
+    let prompts: Vec<Value> = skills
+        .into_iter()
+        .map(|s| {
+            json!({
+                "name": s.prompt_name(),
+                "description": s.description,
+                "arguments": [
+                    {
+                        "name": "task",
+                        "description": "Optional task context to pair with this skill.",
+                        "required": false
+                    }
+                ]
+            })
+        })
+        .collect();
+    Ok(json!({ "prompts": prompts }))
+}
+
+fn prompts_get(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> {
+    authorize_method("prompts/get", p)?;
+    let prompt_name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| rpc_error(INVALID_PARAMS, "prompts/get requires a prompt name"))?;
+    let slug = crate::skills::parse_prompt_slug(prompt_name).ok_or_else(|| {
+        rpc_error(
+            INVALID_PARAMS,
+            format!("unknown skill prompt: {prompt_name}"),
+        )
+    })?;
+    let task_arg = match p.get("arguments") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => match map.get("task") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => {
+                return Err(rpc_error(
+                    INVALID_PARAMS,
+                    "prompts/get argument task must be a string",
+                ))
+            }
+        },
+        Some(_) => {
+            return Err(rpc_error(
+                INVALID_PARAMS,
+                "prompts/get arguments must be an object",
+            ))
+        }
+    };
+    let st = lock(store);
+    let skill = crate::skills::get_skill_by_slug(&st, &slug)
+        .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill lookup failed: {e}")))?
+        .ok_or_else(|| {
+            rpc_error(
+                INVALID_PARAMS,
+                format!("skill prompt not found: {prompt_name}"),
+            )
+        })?;
+    let rendered = crate::skills::render_skill_prompt_text(&skill, task_arg);
+    Ok(json!({
+        "description": skill.description,
+        "messages": [
+            {
+                "role": "user",
+                "content": {
+                    "type": "text",
+                    "text": rendered
+                }
+            }
+        ]
+    }))
 }
 
 /// `memory_save {namespace, content, importance?, mem_type?, type?} -> {id}`.
@@ -837,13 +1020,47 @@ fn memory_query(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError>
     let st = lock(store);
     let idx = Index::build(&st)
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("index build failed: {e}")))?;
-    // ACL filtering precedes judging and returned hit diagnostics. BM25's
-    // corpus-wide lexical statistics can still depend on hidden rows, so this
-    // does not claim score independence from the rest of the corpus.
+    let ns_scope = p.get("ns").and_then(Value::as_str);
+    let ns_filter = ns_scope
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty());
+    let project_scope = p.get("project_id").and_then(Value::as_str);
+    let project_filter = normalize_query_project_scope(project_scope);
+    // ACL and explicit ns/project_id scope filtering precede truncation,
+    // judging, and returned hit diagnostics. BM25's corpus-wide lexical
+    // statistics can still depend on hidden rows, so this does not claim score
+    // independence from the rest of the corpus.
     let mut hits = crate::acl::retain_hits(
         &st,
         idx.query_parents(&query, MAX_QUERY_LIMIT, Weights::default()),
     );
+    if ns_filter.is_some() || project_filter.is_some() {
+        hits.retain(|(id, _)| {
+            let Ok(Some(node)) = st.get_node(*id) else {
+                return false;
+            };
+            if let Some(prefix) = ns_filter {
+                let ns_ok = node.namespace == prefix
+                    || node
+                        .namespace
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('/'));
+                if !ns_ok {
+                    return false;
+                }
+            }
+            if let Some(scope_key) = project_filter.as_deref() {
+                let proj_ok = match &node.organization {
+                    Some(org) => org.project_id() == scope_key,
+                    None => true,
+                };
+                if !proj_ok {
+                    return false;
+                }
+            }
+            true
+        });
+    }
     hits.truncate(limit);
     let judge = Judge::new();
     let top = hits.first().map(|(_, s)| *s as f32).unwrap_or(0.0);
@@ -875,7 +1092,41 @@ fn memory_query(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError>
             }));
         }
     }
-    Ok(json!({ "lane": "lexical-bm25", "judged": true, "results": results }))
+    let skill_hits = crate::skills::match_store_skills(&st, &query, project_scope, ns_scope)
+        .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill match failed: {e}")))?;
+    let mut payload = json!({ "lane": "lexical-bm25", "judged": true, "results": results });
+    if let Some(notice) = crate::skills::format_skill_hints(&skill_hits) {
+        let hint_lines: Vec<String> = skill_hits
+            .iter()
+            .map(crate::skills::SkillHit::format_hint)
+            .collect();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("skill_hints".to_owned(), json!(hint_lines));
+            obj.insert("skill_notice".to_owned(), json!(notice));
+        }
+    }
+    Ok(payload)
+}
+
+fn normalize_query_project_scope(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    let stripped = match trimmed.get(..8) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("project:") => trimmed[8..].trim(),
+        _ => trimmed,
+    };
+    if stripped.is_empty() || stripped.eq_ignore_ascii_case("global") {
+        return None;
+    }
+    let slug = if let Some(rest) = stripped.strip_prefix("projects.") {
+        rest.split('.').next().unwrap_or(rest).trim()
+    } else {
+        stripped
+    };
+    if slug.is_empty() {
+        None
+    } else {
+        Some(slug.to_owned())
+    }
 }
 
 // ---- envelope federation ----------

@@ -576,7 +576,7 @@ pub fn run(conf_path: &Path, once: bool) -> i32 {
         }
     };
     let Some(era_id) = idx.era() else {
-        eprintln!("store has no vectors — run `substrate encode` first");
+        eprintln!("store has no vectors -- run `augmem encode` first");
         return 1;
     };
     let era = match encode::load_era(&st, era_id) {
@@ -591,7 +591,7 @@ pub fn run(conf_path: &Path, once: bool) -> i32 {
     } else {
         encode::EncoderChoice::MiniLm
     };
-    let mut enc = match encode::open_encoder(choice, "substrate shadow", &encode::now_utc()) {
+    let mut enc = match encode::open_encoder(choice, "augmem shadow", &encode::now_utc()) {
         Ok(Some(e)) => e,
         _ => {
             eprintln!("cannot open the encoder this index was built with");

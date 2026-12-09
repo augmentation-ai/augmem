@@ -4,6 +4,7 @@ The engine binds 127.0.0.1 only. This client never talks to any other host.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
@@ -116,7 +117,19 @@ def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, s
         tmp_profile = meta / f".nomic-profile.{os.getpid()}.tmp"
         tmp_pin = meta / f".nomic-profile.blake3.{os.getpid()}.tmp"
         try:
-            out = _run(binary, ["nomic-profile", "--out", str(tmp_profile)], env).strip().splitlines()
+            try:
+                out = _run(binary, ["nomic-profile", "--out", str(tmp_profile)], env).strip().splitlines()
+            except EngineError as exc:
+                model_path = env.get("AUGMEM_MODEL_PATH", "")
+                tok_path = env.get("AUGMEM_TOKENIZER_PATH", "")
+                missing = [p for p in (model_path, tok_path) if p and not Path(p).is_file()]
+                if missing:
+                    models_root = env.get("AUGMEM_MODELS", "models")
+                    raise EngineError(
+                        f"Embedding models not found in {models_root} (missing: {missing[0]}). "
+                        f"Run scripts/fetch-models.sh or pass models_dir=PATH."
+                    ) from exc
+                raise
             if not out:
                 raise EngineError("nomic-profile produced no BLAKE3 pin")
             pin = out[-1].strip()
@@ -136,6 +149,26 @@ def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, s
     }
 
 
+def _harden_store_perms(path: Path) -> None:
+    """Set 0700 on store directories/subdirs and 0600 on regular files without following symlinks."""
+    if os.name != "posix" or not path.exists() or path.is_symlink():
+        return
+    if path.is_dir():
+        os.chmod(path, 0o700)
+        for root, dirs, files in os.walk(path, followlinks=False):
+            root_p = Path(root)
+            for d in dirs:
+                dp = root_p / d
+                if not dp.is_symlink():
+                    os.chmod(dp, 0o700)
+            for f in files:
+                fp = root_p / f
+                if not fp.is_symlink():
+                    os.chmod(fp, 0o600)
+    else:
+        os.chmod(path, 0o600)
+
+
 def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path) -> None:
     """Atomically seed and encode a brand-new store so an interrupted setup leaves no broken DB."""
     store.parent.mkdir(parents=True, exist_ok=True)
@@ -149,26 +182,90 @@ def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path) 
         }) + "\n",
         encoding="utf-8",
     )
-    # Clean any stale staging files left by a prior hard-killed first setup.
+    # Clean any stale staging files or directories left by a prior hard-killed first setup.
     for stale in store.parent.glob(f".{store.name}.bootstrap*.tmp"):
         try:
-            stale.unlink()
+            if stale.is_dir() and not stale.is_symlink():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
         except OSError:
             pass
     tmp_store = store.parent / f".{store.name}.bootstrap.{os.getpid()}.tmp"
     try:
         _run(binary, ["ingest", "--from", str(seed), "--store", str(tmp_store), "--conf", str(conf)], env)
         _run(binary, ["encode", "--store", str(tmp_store)], env)
-        if os.name == "posix" and tmp_store.exists():
-            os.chmod(tmp_store, 0o600)
+        _harden_store_perms(tmp_store)
         os.replace(tmp_store, store)
     except BaseException:
         try:
             if tmp_store.exists():
-                tmp_store.unlink()
+                if tmp_store.is_dir() and not tmp_store.is_symlink():
+                    shutil.rmtree(tmp_store)
+                else:
+                    tmp_store.unlink()
         except OSError:
             pass
         raise
+
+
+def _assert_loopback_host(hostname: Optional[str], port: Optional[int]) -> None:
+    """Verify hostname is a numeric loopback IP, or 'localhost' resolving exclusively to loopback."""
+    if not hostname:
+        raise EngineError("augmem only talks to a loopback engine")
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        if hostname.lower() != "localhost":
+            raise EngineError("augmem only talks to a loopback engine")
+        try:
+            infos = socket.getaddrinfo(hostname, port or 80, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise EngineError(f"augmem failed to resolve localhost: {exc}") from None
+        if not infos:
+            raise EngineError("augmem localhost resolved to no addresses")
+        for info in infos:
+            addr = info[4][0].split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                raise EngineError("augmem localhost resolved to invalid IP") from None
+            if not resolved_ip.is_loopback:
+                raise EngineError("augmem refused non-loopback address resolved for localhost")
+        return
+    if not ip.is_loopback:
+        raise EngineError("augmem only talks to a loopback engine")
+
+
+def _load_auth_token(
+    auth_token: Optional[str],
+    auth_token_file: Optional[str],
+) -> Optional[str]:
+    """Load optional HTTP bearer token from explicit arg, file, or environment."""
+    if auth_token is not None:
+        tok = auth_token.rstrip("\r\n")
+        if not tok:
+            raise EngineError("augmem auth_token must not be empty")
+        return tok
+    token_path = auth_token_file or os.environ.get("AUGMEM_AUTH_TOKEN_FILE")
+    if token_path:
+        p = Path(token_path)
+        if p.is_symlink():
+            raise EngineError("augmem refuses to read auth_token_file from a symlink")
+        try:
+            tok = p.read_text(encoding="utf-8").rstrip("\r\n")
+        except OSError as exc:
+            raise EngineError(f"augmem failed to read auth_token_file: {exc}") from None
+        if not tok:
+            raise EngineError("augmem auth_token_file is empty")
+        return tok
+    env_tok = os.environ.get("AUGMEM_AUTH_TOKEN")
+    if env_tok is not None:
+        tok = env_tok.rstrip("\r\n")
+        if not tok:
+            raise EngineError("AUGMEM_AUTH_TOKEN is set but empty")
+        return tok
+    return None
 
 
 class Memory:
@@ -176,6 +273,8 @@ class Memory:
 
     Memory(store=PATH) starts a private engine process on a free loopback port.
     Memory(url="http://127.0.0.1:7500") connects to an engine you already run.
+    Pass auth_token=... or auth_token_file=... (or set AUGMEM_AUTH_TOKEN /
+    AUGMEM_AUTH_TOKEN_FILE) to send an HTTP Authorization: Bearer token.
     """
 
     def __init__(
@@ -186,15 +285,17 @@ class Memory:
         binary: Optional[str] = None,
         startup_timeout: float = 120.0,
         extra_env: Optional[Dict[str, str]] = None,
+        auth_token: Optional[str] = None,
+        auth_token_file: Optional[str] = None,
     ) -> None:
         self._proc: Optional[subprocess.Popen] = None
         self._stderr = None
+        self._auth_token: Optional[str] = _load_auth_token(auth_token, auth_token_file)
         if url:
             parsed = urllib.parse.urlparse(url)
             if parsed.scheme not in ("http", "https"):
                 raise EngineError("augmem only talks to an http(s) engine URL")
-            if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
-                raise EngineError("augmem only talks to a loopback engine")
+            _assert_loopback_host(parsed.hostname, parsed.port)
             self.url = url.rstrip("/")
         else:
             if not store:
@@ -212,8 +313,13 @@ class Memory:
             port = _free_port()
             # stderr goes to a temp file, not a pipe, so a chatty engine can never block on a full pipe
             self._stderr = tempfile.TemporaryFile()
+            cmd = [binary, "start", "--store", str(store_path), "--port", str(port)]
+            if auth_token_file:
+                cmd.extend(["--auth-token-file", str(auth_token_file)])
+            elif self._auth_token is not None and not env.get("AUGMEM_AUTH_TOKEN_FILE"):
+                env["AUGMEM_AUTH_TOKEN"] = self._auth_token
             self._proc = subprocess.Popen(
-                [binary, "start", "--store", str(store_path), "--port", str(port)],
+                cmd,
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr,
@@ -252,6 +358,8 @@ class Memory:
         req = urllib.request.Request(self.url + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", "application/json")
+        if self._auth_token is not None:
+            req.add_header("Authorization", f"Bearer {self._auth_token}")
         try:
             with _OPENER.open(req, timeout=timeout) as resp:
                 raw = resp.read()

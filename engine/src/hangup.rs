@@ -211,15 +211,15 @@ impl Peer {
     /// (client shut its write side and still reads): keep serving it. RST / socket errors always cancel; a half-closed client is served
     /// for at most `half_max_ms()` (a later plain close() sends no second FIN, so EOF alone can no longer tell).
     pub(super) fn gone(&self) -> bool {
-        if self.gone.load(Ordering::Acquire) {
-            return true;
-        }
         #[cfg(not(unix))]
         {
-            return false;
+            self.gone.load(Ordering::Acquire)
         }
         #[cfg(unix)]
         {
+            if self.gone.load(Ordering::Acquire) {
+                return true;
+            }
             let fd = self.sock.as_raw_fd();
             match probe(fd) {
                 Probe::Alive => return false,

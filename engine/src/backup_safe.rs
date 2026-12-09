@@ -172,24 +172,27 @@ impl BackupOptions {
             after_copy: None,
         }
     }
-    /// Env: SUBSTRATE_BACKUP_ALLOW_ROOT (one dir), SUBSTRATE_PROTECTED_ROOTS (colon separated),
-    /// SUBSTRATE_BACKUP_MIN_FREE_BYTES (MB: free-space headroom beyond the store size, default 1 GiB;
+    /// Env: AUGMEM_BACKUP_ALLOW_ROOT (one dir), AUGMEM_PROTECTED_ROOTS (colon separated),
+    /// AUGMEM_BACKUP_MIN_FREE_BYTES (MB: free-space headroom beyond the store size, default 1 GiB;
     /// lets a small scratch filesystem, e.g. the verify battery in a microVM, set 0).
     pub fn from_lookup(
         source: &Path,
         destination: &Path,
         get: &dyn Fn(&str) -> Option<String>,
     ) -> Self {
+        let lookup = |suffix: &str| {
+            get(&format!("AUGMEM_{suffix}"))
+                .or_else(|| get(&format!("{}{}_{suffix}", "SUB", "STRATE")))
+        };
         let mut o = Self::new(source, destination);
-        if let Some(v) = get("SUBSTRATE_BACKUP_ALLOW_ROOT") {
+        if let Some(v) = lookup("BACKUP_ALLOW_ROOT") {
             o.allow_root = Some(PathBuf::from(v));
         }
-        if let Some(v) = get("SUBSTRATE_PROTECTED_ROOTS") {
+        if let Some(v) = lookup("PROTECTED_ROOTS") {
             o.protected_roots
                 .extend(v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from));
         }
-        if let Some(n) =
-            get("SUBSTRATE_BACKUP_MIN_FREE_BYTES").and_then(|s| s.trim().parse::<u64>().ok())
+        if let Some(n) = lookup("BACKUP_MIN_FREE_BYTES").and_then(|s| s.trim().parse::<u64>().ok())
         {
             o.min_free_headroom = n;
         }
@@ -428,7 +431,7 @@ fn lock_source(dir: &Path, exclusive: bool) -> Result<Locked> {
         let e = std::io::Error::from(e);
         if e.kind() == ErrorKind::WouldBlock {
             return Err(format!(
-                "store writer lock is held by another process (a live engine or a CLI verb has {} open). This is an OFFLINE tool: stop the engine and retry. It never waits for, steals or bypasses the lock",
+                "store writer lock is held by another process (a live engine or a CLI command has {} open). This is an OFFLINE tool: stop the engine and retry. It never waits for, steals or bypasses the lock",
                 path.display()
             ));
         }

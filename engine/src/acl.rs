@@ -52,7 +52,7 @@ pub fn enabled() -> bool {
         return v;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var(FLAG).map(|v| v == "1").unwrap_or(false))
+    *ON.get_or_init(|| crate::encode::env_augmem_or_legacy("ACL").as_deref() == Some("1"))
 }
 
 pub fn set_test_override(v: Option<bool>) {
@@ -412,7 +412,7 @@ pub fn route_gate(bare: &str) -> Option<Reply> {
         Ctx::Header(_) => Some((
             403,
             json!({"error": "acl_route_not_permitted", "route": bare,
-            "why": "engine-wide route; only the owner-space operator may use it under SUBSTRATE_ACL=1"}),
+            "why": "engine-wide route; only the owner-space operator may use it under AUGMEM_ACL=1"}),
         )),
     }
 }

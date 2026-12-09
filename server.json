@@ -3,7 +3,7 @@
   "name": "io.github.augmentation-ai/augmem",
   "title": "augmem",
   "description": "Local-first native Rust long-term memory engine for AI agents (BM25 + local vectors, 0 MB idle RAM).",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "websiteUrl": "https://augmentationai.com",
   "icons": [
     {
@@ -21,7 +21,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/augmentation-ai/augmem:0.1.0",
+      "identifier": "ghcr.io/augmentation-ai/augmem:0.3.0",
       "runtimeHint": "docker",
       "transport": {
         "type": "stdio"

@@ -32,15 +32,15 @@ Measures standalone open-source retrieval (`recall_any@k`) on LongMemEval-S with
 4. **Run a fast 1-question smoke check first** (verifies binary discovery, model loading, and JSONL output before committing CPU time):
    ```bash
    AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
-     python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 1 --k 10
+     python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 1 --k 10 --out retrieval-smoke1.jsonl
    ```
 5. **Run a 20-question sample or the full 500-question retrieval pass (resumable):**
    ```bash
    AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
-     python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 20 --k 10
+     python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 20 --k 10 --out retrieval-sample20.jsonl
 
    AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
-     python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --resume
+     python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --out retrieval-500.jsonl --resume
    ```
 
 Each question builds a fresh isolated store from its haystack sessions and records whether a gold evidence session appears in the top-`k` results (`recall_any@k`), along with `refused_credential_sessions` from the built-in secret guard.
