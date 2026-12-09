@@ -246,5 +246,76 @@ class BenchmarkResumeValidation(unittest.TestCase):
                 mod._load_done_qids(untagged, meta)
 
 
+class HttpAuthAndLoopbackHardening(unittest.TestCase):
+    def test_bearer_token_header_from_arg_and_file(self):
+        expected = "0123456789abcdef0123456789abcdef"
+
+        class AuthEngine(http.server.BaseHTTPRequestHandler):
+            seen_auth: list = []
+
+            def do_GET(self):  # noqa: N802
+                hdr = self.headers.get("Authorization", "")
+                type(self).seen_auth.append(hdr)
+                if hdr != f"Bearer {expected}":
+                    body = b'{"error": "unauthorized"}'
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Bearer realm="augmem"')
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                body = b'{"alive": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        srv = _serve(AuthEngine)
+        try:
+            url = f"http://127.0.0.1:{srv.server_port}"
+            mem = Memory(url=url, auth_token=expected, startup_timeout=3.0)
+            self.assertEqual(mem.health(), {"alive": True})
+            self.assertTrue(all(h == f"Bearer {expected}" for h in AuthEngine.seen_auth))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tf = Path(tmp) / "http.token"
+                tf.write_text(expected + "\n", encoding="utf-8")
+                mem2 = Memory(url=url, auth_token_file=str(tf), startup_timeout=3.0)
+                self.assertEqual(mem2.health(), {"alive": True})
+
+                # Wrong token fails with EngineError and never leaks the presented secret
+                wrong = "wrong-token-value-999999999999"
+                with self.assertRaises(EngineError) as ctx:
+                    Memory(url=url, auth_token=wrong, startup_timeout=0.4)
+                self.assertNotIn(wrong, str(ctx.exception))
+        finally:
+            _stop(srv)
+
+    def test_localhost_poisoned_resolution_is_refused(self):
+        from unittest import mock
+        from augmem.client import _assert_loopback_host
+
+        # Literal non-loopback and ambiguous hostnames are refused
+        for bad in ("0.0.0.0", "169.254.169.254", "127.0.0.1.evil.com", "example.com"):
+            with self.assertRaises(EngineError):
+                _assert_loopback_host(bad, 7500)
+
+        # Simulated poisoned /etc/hosts or DNS returning a non-loopback IP for "localhost"
+        fake_non_loopback = [(2, 1, 6, "", ("203.0.113.5", 7500))]
+        with mock.patch("socket.getaddrinfo", return_value=fake_non_loopback):
+            with self.assertRaises(EngineError):
+                _assert_loopback_host("localhost", 7500)
+
+        # Clean loopback resolution for "localhost" succeeds
+        fake_loopback = [(2, 1, 6, "", ("127.0.0.1", 7500))]
+        with mock.patch("socket.getaddrinfo", return_value=fake_loopback):
+            _assert_loopback_host("localhost", 7500)
+
+
 if __name__ == "__main__":
     unittest.main()

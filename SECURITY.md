@@ -91,9 +91,23 @@ augmem rekey --store ~/.augmem/memory.store --old-keychain --new-keychain
 - The `vault-export` path redacts common credential shapes (cloud keys,
   tokens, private-key blocks). Test fixtures for that redactor are synthetic
   strings, not real credentials.
-- The loopback HTTP interface has **no authentication**, and does not validate
-  the `Host` or `Origin` headers. Any process running as any local user, and
+- The loopback HTTP interface has **no authentication by default**, and does not validate
+  the `Host` or `Origin` headers on the server. Any process running as any local user, and
   in principle a web page in a browser on the same machine (DNS rebinding),
-  can reach it. Do not run it on a shared or multi-user host, and do not
-  expose the port through a proxy or tunnel without adding authentication in
-  front of it.
+  can reach it when authentication is disabled. Do not run it unauthenticated on a
+  shared or multi-user host, and do not expose the port through a proxy or tunnel
+  without authentication.
+- **Optional HTTP bearer token hardening:** Pass `--auth-token-file PATH` (optionally with
+  `--generate-auth-token` to auto-generate a 256-bit `0600` hex token file on first run
+  without printing the secret), or set `AUGMEM_AUTH_TOKEN_FILE` / `AUGMEM_AUTH_TOKEN`.
+  When enabled, every HTTP route (including `/sources/*` and `/context`, even when the
+  source API is active) requires `Authorization: Bearer <token>` verified in constant time
+  (via BLAKE3-256 digests), rejecting missing, malformed, wrong, or duplicate
+  `Authorization` headers with `401 Unauthorized` (`WWW-Authenticate: Bearer`).
+  Binding a non-loopback IP via `--bind` / `AUGMEM_BIND` is refused fail-closed unless an
+  HTTP auth token is configured; numeric IP literals are required (hostnames such as
+  `localhost` are rejected at bind time). DNS-rebinding mitigation relies on this opt-in
+  bearer token plus client-side loopback resolution checks (there is no server-side
+  `Host`/`Origin` allowlist). The Python client accepts `auth_token=...` or
+  `auth_token_file=...` (or `AUGMEM_AUTH_TOKEN` / `AUGMEM_AUTH_TOKEN_FILE`) and verifies
+  that `localhost` resolves exclusively to loopback addresses before connecting.

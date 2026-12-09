@@ -154,7 +154,7 @@ with Memory(store="./my.store") as mem:        # starts a loopback engine on a f
     record = mem.retrieve(hits[0].id)           # full record with provenance fields
 ```
 
-`Memory(url="http://127.0.0.1:7500")` connects to an engine you run yourself (`target/release/augmem start --store PATH --port 7500`). The client refuses non-loopback URLs and does not follow redirects or use proxy settings. The engine's HTTP interface is unauthenticated: loopback is not a per-user boundary, so do not run it on a shared host (see [SECURITY.md](SECURITY.md)).
+`Memory(url="http://127.0.0.1:7500")` connects to an engine you run yourself (`target/release/augmem start --store PATH --port 7500`). The client refuses non-loopback URLs and does not follow redirects or use proxy settings. The HTTP interface does not require a token unless you set one (`--auth-token-file`, `AUGMEM_AUTH_TOKEN_FILE`, or `AUGMEM_AUTH_TOKEN`; the client accepts `auth_token=` or `auth_token_file=`). Loopback is not a per-user boundary, so do not run it on a shared host without a token. A non-loopback `--bind` is refused unless a token is configured (see [SECURITY.md](SECURITY.md)).
 
 ## MCP & IDE Integrations
 
