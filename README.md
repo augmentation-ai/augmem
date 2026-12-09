@@ -6,7 +6,7 @@
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0)
-[![Companion: VPQN v0.1.0](https://img.shields.io/badge/companion-VPQN%20v0.1.0-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN)
+[![Companion: VPQN v0.1.1](https://img.shields.io/badge/companion-VPQN%20v0.1.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)
 
 **A local, self-hosted long-term memory engine for AI agents.** Single native Rust binary, zero LLM calls in the memory or retrieval path, loopback-only, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
 
@@ -62,7 +62,7 @@ This repository is the **memory engine**: the native Rust core, MCP `stdio` serv
 - One local store file, loopback-only, zero telemetry, zero LLM calls in the retrieval path, and `0 MB` idle RAM between sessions.
 - The engine core from the build that posted `94.60%` on LongMemEval-S (see the open-core benchmark disclosure below; the in-house encoder adapter is not part of this release).
 
-It does **not** include the hosted platform suite we run at [augmentationai.com](https://augmentationai.com): cross-assistant hosted memory, deterministic scripted tools, zero-knowledge Vault, wiki and knowledge-base generation, multi-agent orchestration, and **VPQN (Virtual Post-Quantum Network)** — our post-quantum private network linking your PC, phone, and workspaces (standalone open-source release now live at [augmentation-ai/VPQN](https://github.com/augmentation-ai/VPQN) — [v0.1.0 Release](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.0)). The `augmem` engine is open under `AGPL-3.0-or-later` and runs fully standalone; the hosted suite is offered separately under a commercial licence. (The engine itself can also be licensed commercially; see Licence below.)
+It does **not** include the hosted platform suite we run at [augmentationai.com](https://augmentationai.com): cross-assistant hosted memory, deterministic scripted tools, zero-knowledge Vault, wiki and knowledge-base generation, multi-agent orchestration, and **VPQN (Virtual Post-Quantum Network)** — our post-quantum private network linking your PC, phone, and workspaces (standalone open-source release now live at [augmentation-ai/VPQN](https://github.com/augmentation-ai/VPQN) — [v0.1.1 Release](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)). The `augmem` engine is open under `AGPL-3.0-or-later` and runs fully standalone; the hosted suite is offered separately under a commercial licence. (The engine itself can also be licensed commercially; see Licence below.)
 
 ## Benchmark: LongMemEval-S, 94.60%, and exactly what that number means
 
@@ -176,7 +176,9 @@ augmem --mcp --store ~/.augmem/memory.store
 
 **Zero-config dense retrieval:** After running `scripts/fetch-models.sh` (or `scripts/fetch-models.ps1` on Windows), `augmem --mcp --store ~/.augmem/memory.store` automatically finds `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <exe_dir>/models, ./models, ~/.augmem/models]` and runs full hybrid dense + BM25 search with zero environment variables. Optional overrides use `AUGMEM_*` (`AUGMEM_MODELS`, `AUGMEM_ENCODER`, `AUGMEM_MODEL_PATH`, `AUGMEM_TOKENIZER_PATH`, `AUGMEM_DIM`).
 
-## At-Rest Encryption & Atomic Key Rotation (`v0.2.0`)
+## At-Rest Encryption & Atomic Key Rotation (`v0.2.0`, unreleased)
+
+> **Not in the `v0.1.0` release binary.** These commands ship with the next release (see [CHANGELOG.md](CHANGELOG.md)). Until then, build from source on `main` (Option B) to use them.
 
 `augmem` supports opt-in per-page authenticated encryption at rest (`augmem.dbf v2`, `XChaCha20-Poly1305` + `Argon2id` or 256-bit key files / OS Keychain) while staying 100% compatible with existing unencrypted `v1` stores. All key material implements `ZeroizeOnDrop` with dedicated page-aligned best-effort `mlock`/`munlock` (and Linux `MADV_DONTDUMP`) and never leaves the local engine process.
 
