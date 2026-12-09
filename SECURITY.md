@@ -4,7 +4,7 @@
 
 Please do not open a public issue for security problems. Report them only
 through this project's public channels: GitHub's "Report a vulnerability"
-(private security advisory) on this repository, or hello@augmentationai.com.
+(private security advisory) on this repository, or admin@augmentationai.com.
 Do not contact individual maintainers.
 We aim to acknowledge reports within 3 business days.
 

@@ -72,4 +72,4 @@ Loopback HTTP mode binds to loopback only and now supports opt-in Bearer token a
 
 Copyright (C) 2026 2821478 ALBERTA INC. (operating as Augmentation AI).
 
-Project-authored `augmem` code is licensed under GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`). A separate commercial agreement is available where 2821478 ALBERTA INC. is authorised to license on different terms (see `LICENSING.md` or email `hello@augmentationai.com`).
+Project-authored `augmem` code is licensed under GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`). A separate commercial agreement is available where 2821478 ALBERTA INC. is authorised to license on different terms (see `LICENSING.md` or email `admin@augmentationai.com`).
