@@ -42,4 +42,4 @@ augmem is a developer tool and does not knowingly process children's data.
 
 ## Changes and contact
 
-Changes to this policy are made in this file and are visible in its git history. Questions: `hello@augmentationai.com`. Security issues: see [SECURITY.md](SECURITY.md).
+Changes to this policy are made in this file and are visible in its git history. Questions: `admin@augmentationai.com`. Security issues: see [SECURITY.md](SECURITY.md).

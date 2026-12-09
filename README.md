@@ -276,6 +276,6 @@ augmem keeps your data in one local file and sends nothing anywhere: no telemetr
 
 Copyright (C) 2026 2821478 ALBERTA INC. (operating as Augmentation AI).
 
-Unless marked otherwise, project-authored `augmem` code is available under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`), which permits commercial use under its terms. A separate commercial agreement is available for the portions 2821478 ALBERTA INC. is authorized to license on different terms — see [LICENSING.md](LICENSING.md) or email `hello@augmentationai.com`. Third-party components and model artifacts remain under their identified licences.
+Unless marked otherwise, project-authored `augmem` code is available under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`), which permits commercial use under its terms. A separate commercial agreement is available for the portions 2821478 ALBERTA INC. is authorized to license on different terms — see [LICENSING.md](LICENSING.md) or email `admin@augmentationai.com`. Third-party components and model artifacts remain under their identified licences.
 
 Model weights are third-party and are **not** included. See [MODELS.md](MODELS.md) for each one's licence, especially the note on the optional KaLM reranker.

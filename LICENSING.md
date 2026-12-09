@@ -16,7 +16,7 @@ us, issue a proprietary licence for code they do not own.
 
 A separate commercial agreement is available for the portions of augmem that
 2821478 ALBERTA INC. is authorized to license on different terms. For
-commercial licensing, contact **hello@augmentationai.com**.
+commercial licensing, contact **admin@augmentationai.com**.
 
 Third-party components and model artifacts remain under their identified
 licences; see [MODELS.md](MODELS.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `vendor/models-rs/licences/`.
