@@ -20,7 +20,7 @@ The published GitHub Releases are [`v0.3.0`](https://github.com/augmentation-ai/
 
 ## Encryption at rest (`augmem.dbf v2` per-page AEAD)
 
-Starting in `v0.2.0`, `augmem` supports opt-in native per-page authenticated encryption at rest for `store.mdbx` (`augmem.dbf v2`, page magic `MST2`), while remaining 100% backwards-compatible with existing unencrypted `v0`/`v1` stores.
+Introduced in the `v0.3.0` release, `augmem` supports opt-in native per-page authenticated encryption at rest for `store.mdbx` (`augmem.dbf v2`, page magic `MST2`), while remaining 100% backwards-compatible with existing unencrypted `v0`/`v1` stores.
 
 ### Cryptographic design
 - **Audited RustCrypto primitives only** (zero hand-rolled ciphers or KDFs):
