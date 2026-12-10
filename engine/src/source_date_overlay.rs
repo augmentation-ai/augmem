@@ -62,7 +62,13 @@ pub struct OverlayReport {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    // sha2 0.11's digest output no longer implements LowerHex; format the bytes.
+    let digest = Sha256::digest(bytes);
+    digest
+        .as_slice()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn source_id(node: &Node) -> Option<u64> {

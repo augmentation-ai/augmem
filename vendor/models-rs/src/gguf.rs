@@ -419,19 +419,10 @@ pub fn tokenizer_from_gguf_with(path: &Path, parse_control: bool) -> Result<Toke
         .filter(|(_, &ty)| (parse_control && ty == 3) || ty == 4)
         .map(|(t, &ty)| AddedToken::from(t.clone(), ty == 3))
         .collect();
-    tk.add_special_tokens(
-        &specials
-            .iter()
-            .filter(|a| a.special)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    tk.add_tokens(
-        &specials
-            .iter()
-            .filter(|a| !a.special)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
+    // tokenizers 0.23 takes owned AddedToken values and returns a Result.
+    tk.add_special_tokens(specials.iter().filter(|a| a.special).cloned())
+        .map_err(|e| anyhow!("add special tokens: {e}"))?;
+    tk.add_tokens(specials.iter().filter(|a| !a.special).cloned())
+        .map_err(|e| anyhow!("add tokens: {e}"))?;
     Ok(tk)
 }

@@ -748,7 +748,6 @@ pub fn run(args: &[String]) -> Result<Value, String> {
 mod tests {
     use super::super::evaluation::{Case, CorpusSource, Outcome, RuntimeIdentity, Source, Split};
     use super::*;
-    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -833,7 +832,7 @@ mod tests {
             "rendered_excerpt_bytes":excerpt.len(), "rendered_excerpt_blake3":blake3::hash(excerpt.as_bytes()).to_hex().to_string()
         }]});
         let receipt_bytes = serde_json::to_vec(&receipt).unwrap();
-        let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let sha = evaluation::sha256_hex;
         let capture = evaluation::BindCapture {
             schema: "augmentation-ai.v3-delivery-capture/1".into(),
             namespace: "fixture/project".into(),

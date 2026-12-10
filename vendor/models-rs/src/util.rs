@@ -95,7 +95,12 @@ pub fn sha256_file(p: &Path) -> Result<String> {
         }
         h.update(&buf[..n]);
     }
-    Ok(format!("{:x}", h.finalize()))
+    let digest = h.finalize();
+    Ok(digest
+        .as_slice()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 pub fn softmax(xs: &[f32]) -> Vec<f32> {
