@@ -14,7 +14,13 @@ with Memory(store="./my.store") as mem:          # starts a local engine
     node = mem.retrieve(hit.id)                   # full record by id
 ```
 
-Install from a checkout (not on PyPI yet):
+Install from PyPI:
+
+```bash
+pip install augmem
+```
+
+Or install from a source checkout:
 
 ```bash
 pip install ./python
