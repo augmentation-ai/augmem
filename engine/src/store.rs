@@ -237,12 +237,12 @@ pub trait Backend: Send {
 pub mod lmdb {
     use super::*;
     use heed::types::Bytes;
-    use heed::{Database, Env, EnvOpenOptions};
+    use heed::{CommitOrAbort, Database, Env, EnvOpenOptions};
     use std::collections::HashMap;
 
     pub struct Lmdb {
         env: Env,
-        dbs: HashMap<String, Database<Bytes, Bytes>>,
+        dbs: HashMap<String, Database<'static, Bytes, Bytes>>,
         pending: Vec<(String, Vec<u8>, Vec<u8>)>,
         /// staged tombstone deletes (TFP-03): applied in the same group
         /// commit as pending puts, deletes FIRST so a put of the same key
@@ -285,16 +285,20 @@ pub mod lmdb {
             if self.dbs.contains_key(name) {
                 return Ok(());
             }
-            let mut wtxn = self
+            let wtxn = self
                 .env
                 .write_txn()
                 .map_err(|e| StoreError::Backend(e.to_string()))?;
-            let db: Database<Bytes, Bytes> = self
+            // heed 0.23: databases are created inside create_databases_and_commit
+            // and only become 'static handles once that transaction commits.
+            let db: Database<'static, Bytes, Bytes> = self
                 .env
-                .create_database(&mut wtxn, Some(name))
-                .map_err(|e| StoreError::Backend(e.to_string()))?;
-            wtxn.commit()
-                .map_err(|e| StoreError::Backend(e.to_string()))?;
+                .create_databases_and_commit(wtxn, |wdo, wtxn| {
+                    wdo.create_database::<Bytes, Bytes>(wtxn, Some(name))
+                        .map(CommitOrAbort::<_, ()>::Commit)
+                })
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .unwrap_commit();
             self.dbs.insert(name.to_string(), db);
             Ok(())
         }
