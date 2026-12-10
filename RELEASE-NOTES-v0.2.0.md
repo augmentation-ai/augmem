@@ -36,23 +36,11 @@ augmem rekey --store ~/.augmem/memory.store \
   --to-plaintext
 ```
 
-## Prebuilt Archive & `SHA256SUMS` Verification
+## Prebuilt archive
 
-Verify downloaded `v0.2.0` release archives against `SHA256SUMS` before unpacking:
+There is no `v0.2.0` GitHub Release. The tag page and `releases/download/v0.2.0/` both return 404. The engine changes in this note shipped in the published [`v0.3.0` release](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.0). Download and checksum those archives as described in [RELEASE-NOTES-v0.3.0.md](RELEASE-NOTES-v0.3.0.md).
 
-```bash
-mkdir -p augmem-v0.2.0 && cd augmem-v0.2.0
-curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.2.0/augmem-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
-curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.2.0/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf augmem-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
-export AUGMEM_BIN="$PWD/augmem"
-./augmem --help
-./scripts/fetch-models.sh
-python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
-```
-
-Building from source remains supported on Rust `1.100.1+` via `scripts/build.sh` (Windows model fetch: `.\scripts\fetch-models.ps1`). Model weights are third-party and are not bundled in release archives; read `MODELS.md` before enabling optional rerankers.
+Building this tree from source remains supported on Rust `1.100.1+` via `scripts/build.sh` (Windows model fetch: `.\scripts\fetch-models.ps1`). Model weights are third-party and are not bundled in release archives; read `MODELS.md` before enabling optional rerankers.
 
 ## Benchmark & Open-Core Boundary
 

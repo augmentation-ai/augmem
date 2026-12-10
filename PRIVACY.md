@@ -17,7 +17,7 @@ augmem runs on your machine. The project and its maintainers receive none of you
 ## What augmem sends over the network
 
 - **Nothing during normal operation.** The engine has no telemetry, no analytics, no crash reporting and no update check.
-- The engine and its MCP server listen on `127.0.0.1` only. They have no remote listener.
+- The HTTP engine listens on `127.0.0.1` only. MCP mode speaks stdin/stdout and does not open a port. Neither has a remote listener.
 - The Python client refuses to connect to a non-loopback engine.
 - Model weights are downloaded only when **you** run `scripts/fetch-models.sh` (or `.ps1`). That script fetches from Hugging Face (`huggingface.co`) and checks SHA-256 sums. Hugging Face's own privacy policy applies to that download.
 - The `mods` developer subcommand connects to the URL you give it. Nothing else connects out.

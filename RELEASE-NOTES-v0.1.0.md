@@ -9,10 +9,10 @@ First public release of **augmem**, a local-first, self-hosted long-term memory 
 
 ## Production Efficiency (Live Measured)
 
-- **Single stripped native Rust binary (`~13.9 MB`)** + one local store file.
+- **Single stripped native Rust binary (`14,183,064 bytes`, `14.18 MB`)** + one local store file. The `v0.1.0` Linux `x86_64` archive's `augmem` is that size.
 - **`1 ms` lazy record opens**, **`8–25 MiB` active RAM (measured across a five-account sample)**, **`0 MB` idle RAM** when closed, and **`~37 ms` exact cosine scan at `1.03M x 384` vectors**.
 - **Zero per-user Python runtimes, zero external vector-DB daemons, zero telemetry, and zero LLM calls** in the memory or retrieval path.
-- **Cross-platform:** prebuilt Linux `x86_64` archive attached to the release; build natively on Windows and macOS from source (`scripts/build.sh`, `scripts/fetch-models.sh`, `scripts/fetch-models.ps1`) or trigger automated multi-platform archives via `.github/workflows/release.yml` on `main`.
+- **Cross-platform:** prebuilt Linux `x86_64` archive attached to this release; build natively on Windows and macOS from source (`scripts/build.sh`, `scripts/fetch-models.sh`, `scripts/fetch-models.ps1`). `.github/workflows/release.yml` builds the multi-platform archives when a `v*` tag is pushed, not on ordinary pushes to `main`.
 
 ## Prebuilt Archive & SHA-256 Verification
 
