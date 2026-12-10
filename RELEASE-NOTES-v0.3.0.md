@@ -2,9 +2,9 @@
 
 **Native Skills & MCP Prompts, `augmem init` Client Bootstrap, Opt-In Sibling Secret Vault (`augvaultd`), & Clean-Room First-Run Hardening**
 
-`augmem v0.3.0` builds on `v0.2.0` (single stripped native Rust binary, `0 MB` idle RAM, per-page `XChaCha20-Poly1305` encryption at rest, atomic `rekey`, concurrent multi-client stdio MCP, and opt-in loopback HTTP Bearer auth) with deterministic memory-backed skills, one-command IDE/CLI setup (`augmem init`), an opt-in local sibling secret vault (`augvaultd`), and clean-room first-run, Docker/OCI, and benchmark-resume hardening.
+`augmem v0.3.0` builds on engine changes that were not published as a `v0.2.0` release (single stripped native Rust binary, `0 MB` idle RAM, per-page `XChaCha20-Poly1305` encryption at rest, atomic `rekey`, concurrent multi-client stdio MCP, and opt-in loopback HTTP Bearer auth) with deterministic memory-backed skills, one-command IDE/CLI setup (`augmem init`), an opt-in local sibling secret vault (`augvaultd`), and clean-room first-run, Docker/OCI, and benchmark-resume hardening.
 
-## Highlights Since `v0.2.0`
+## Highlights Since the unpublished `v0.2.0` engine changes
 
 - **Native Memory-Backed Skills & MCP Prompts:** Deterministic, zero-LLM skill indexing and MCP `prompts/list` / `prompts/get` serving from local memory namespaces.
 - **One-Command Client Setup (`augmem init`):** Configure `claude`, `cursor`, `codex`, or `windsurf` with `--dry-run` preview, non-destructive config merging, delimited rule sync, `O_NOFOLLOW` symlink checks, and atomic `0600` writes.
