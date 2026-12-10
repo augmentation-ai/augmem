@@ -1,0 +1,271 @@
+name: Publish to MCP Registry
+
+# Manual only. This workflow has no push, tag, or pull_request trigger.
+# It builds the released v0.3.0 commit, not the branch the dispatch was started from.
+# The publish job does not run unless the image push and the public-read check succeed.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-mcp-augmem-0.3.0
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/augmentation-ai/augmem:0.3.0
+  RELEASE_TAG: v0.3.0
+  RELEASE_SHA: 1d868b1b9607c4edfb5e52a71b05700f0a28bf28
+  SERVER_NAME: io.github.augmentation-ai/augmem
+
+jobs:
+  image:
+    name: Push ghcr.io image
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout the released v0.3.0 tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v0.3.0
+          persist-credentials: false
+
+      - name: Require the released v0.3.0 commit and manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$RELEASE_SHA" ]; then
+            echo "::error::${RELEASE_TAG} resolved to ${actual}, expected ${RELEASE_SHA}. Refusing to build a moved tag."
+            exit 1
+          fi
+          jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
+            .name == $name
+            and .version == "0.3.0"
+            and .packages[0].registryType == "oci"
+            and .packages[0].identifier == $image
+          ' server.json >/dev/null
+          if ! grep -F -q "io.modelcontextprotocol.server.name=\"${SERVER_NAME}\"" Dockerfile; then
+            echo "::error::Dockerfile is missing the MCP server-name label"
+            exit 1
+          fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the v0.3.0 image
+        shell: bash
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: |
+          set -euo pipefail
+          docker build --tag "$IMAGE" .
+          built="$(docker inspect --format '{{ index .Config.Labels "io.modelcontextprotocol.server.name" }}' "$IMAGE")"
+          if [ "$built" != "$SERVER_NAME" ]; then
+            echo "::error::built image label is '${built}', expected '${SERVER_NAME}'. The image was not pushed."
+            exit 1
+          fi
+          docker push "$IMAGE"
+
+      - name: Make the package public
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          api_note="visibility API was not attempted"
+          api_public=0
+          for attempt in $(seq 1 12); do
+            set +e
+            api_out="$(gh api --method PATCH \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              /orgs/augmentation-ai/packages/container/augmem \
+              -f visibility=public \
+              --jq '.visibility' 2>&1)"
+            api_rc=$?
+            set -e
+            api_note="$api_out"
+            if [ "$api_rc" -eq 0 ] && [ "$api_out" = "public" ]; then
+              api_public=1
+              echo "package visibility API returned public"
+              break
+            fi
+            echo "visibility API attempt ${attempt} did not return public"
+            if printf '%s' "$api_out" | grep -qi '404\|not found'; then
+              sleep 10
+              continue
+            fi
+            break
+          done
+
+          # Anonymous read is the visibility check. A fresh token from the
+          # unauthenticated token endpoint cannot pull a private package.
+          name="augmentation-ai/augmem"
+          body="$(mktemp)"
+          trap 'rm -f "$body"' EXIT
+          code="000"
+          tries=6
+          if [ "$api_public" -eq 1 ]; then
+            tries=18
+          fi
+          for attempt in $(seq 1 "$tries"); do
+            token="$(curl --fail --silent --show-error \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:${name}:pull" \
+              | jq -er '.token')"
+            code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
+              -H "Authorization: Bearer ${token}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/${name}/manifests/0.3.0")"
+            if [ "$code" = "200" ] && jq -e '.schemaVersion == 2' "$body" >/dev/null; then
+              echo "anonymous manifest read returned HTTP 200"
+              exit 0
+            fi
+            echo "anonymous manifest attempt ${attempt} returned HTTP ${code}"
+            sleep 10
+          done
+          echo "::error::${IMAGE} is not anonymously readable (last HTTP ${code}). New GHCR packages are private, and visibility is not inherited from the public repository. The visibility API said: ${api_note}. An organization owner may need to allow public package creation and set this package to public, then re-run this workflow. The registry publish job will not run."
+          exit 1
+
+      - name: Confirm the server-name label on the pushed image
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="augmentation-ai/augmem"
+          token="$(curl --fail --silent --show-error \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${name}:pull" \
+            | jq -er '.token')"
+          body="$(mktemp)"
+          child=""
+          cfg_body=""
+          cleanup() {
+            rm -f "$body"
+            if [ -n "$child" ]; then rm -f "$child"; fi
+            if [ -n "$cfg_body" ]; then rm -f "$cfg_body"; fi
+          }
+          trap cleanup EXIT
+          code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
+            -H "Authorization: Bearer ${token}" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/${name}/manifests/0.3.0")"
+          if [ "$code" != "200" ]; then
+            echo "::error::anonymous manifest for ${IMAGE} returned HTTP ${code}. Publish will not run."
+            exit 1
+          fi
+          media="$(jq -r '.mediaType // empty' "$body")"
+          manifest="$body"
+          if [ "$media" = "application/vnd.oci.image.index.v1+json" ] || [ "$media" = "application/vnd.docker.distribution.manifest.list.v2+json" ] || jq -e '.manifests' "$body" >/dev/null; then
+            digest="$(jq -r '
+              [.manifests[]
+                | select((.annotations["vnd.docker.reference.type"] // "") != "attestation")
+                | select(.platform.os == "linux" and .platform.architecture == "amd64")
+                | .digest] | first // empty
+            ' "$body")"
+            if [ -z "$digest" ] || [ "$digest" = "null" ]; then
+              echo "::error::pushed image index has no linux/amd64 manifest"
+              exit 1
+            fi
+            child="$(mktemp)"
+            code="$(curl --silent --show-error --output "$child" --write-out '%{http_code}' \
+              -H "Authorization: Bearer ${token}" \
+              -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/${name}/manifests/${digest}")"
+            if [ "$code" != "200" ]; then
+              echo "::error::anonymous image manifest returned HTTP ${code}"
+              exit 1
+            fi
+            manifest="$child"
+          fi
+          cfg="$(jq -r '.config.digest // empty' "$manifest")"
+          if [ -z "$cfg" ]; then
+            echo "::error::pushed manifest has no image config digest"
+            exit 1
+          fi
+          cfg_body="$(mktemp)"
+          code="$(curl --silent --show-error --location --output "$cfg_body" --write-out '%{http_code}' \
+            -H "Authorization: Bearer ${token}" \
+            -H "Accept: application/vnd.oci.image.config.v1+json" \
+            "https://ghcr.io/v2/${name}/blobs/${cfg}")"
+          if [ "$code" != "200" ]; then
+            echo "::error::anonymous image config returned HTTP ${code}"
+            exit 1
+          fi
+          label="$(jq -r '.config.Labels["io.modelcontextprotocol.server.name"] // empty' "$cfg_body")"
+          if [ "$label" != "$SERVER_NAME" ]; then
+            echo "::error::pushed image label io.modelcontextprotocol.server.name is '${label}', expected '${SERVER_NAME}'. Publish will not run."
+            exit 1
+          fi
+          echo "confirmed ${label} on ${IMAGE}"
+
+  publish:
+    name: Publish server.json
+    needs: image
+    if: ${{ needs.image.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      id-token: write # required for mcp-publisher login github-oidc
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.23
+    steps:
+      - name: Checkout the released v0.3.0 tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v0.3.0
+          persist-credentials: false
+
+      - name: Require the released server.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$RELEASE_SHA" ]; then
+            echo "::error::${RELEASE_TAG} resolved to ${actual}, expected ${RELEASE_SHA}. Refusing to publish a moved tag."
+            exit 1
+          fi
+          jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
+            .name == $name
+            and .version == "0.3.0"
+            and .packages[0].registryType == "oci"
+            and .packages[0].identifier == $image
+          ' server.json >/dev/null
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Authenticate to MCP Registry
+        shell: bash
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server to MCP Registry
+        shell: bash
+        run: ./mcp-publisher publish
