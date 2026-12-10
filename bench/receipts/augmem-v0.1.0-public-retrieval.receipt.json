@@ -4,7 +4,7 @@
   "scope": "standalone-public-binary-retrieval",
   "release": {
     "version": "v0.1.0",
-    "binary_size_mb": 13.9,
+    "binary_size_mb": 14.18,
     "idle_ram_mb": 0,
     "encoder": "nomic-embed-text-v1.5",
     "encoder_upstream": "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5",
@@ -91,6 +91,6 @@
   "open_core_disclosure": {
     "public_v010_reproduces_this_score": true,
     "is_retrieval_only": true,
-    "summary": "All results in this receipt were produced by the standalone public augmem v0.1.0 binary (~13.9 MB, 0 MB idle RAM) using only the public nomic-embed-text-v1.5 weights ($0.00 API cost, zero LLM calls, zero proprietary adapter). This measures retrieval recall, not end-to-end QA accuracy."
+    "summary": "All results in this receipt were produced by the standalone public augmem v0.1.0 binary (14,183,064 bytes, 14.18 MB, 0 MB idle RAM) using only the public nomic-embed-text-v1.5 weights ($0.00 API cost, zero LLM calls, zero proprietary adapter). This measures retrieval recall, not end-to-end QA accuracy."
   }
 }

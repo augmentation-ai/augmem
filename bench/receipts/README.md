@@ -56,7 +56,7 @@ generated answers, or judge transcripts.
 
 ### 2. `augmem-v0.1.0-public-retrieval.receipt.json` — Standalone Public `v0.1.0` Retrieval
 
-- **Scope:** Standalone public `augmem v0.1.0` binary (`~13.9 MB`, `0 MB` idle RAM) with only
+- **Scope:** Standalone public `augmem v0.1.0` binary (`14,183,064 bytes`, `14.18 MB`, `0 MB` idle RAM) with only
   the public `nomic-embed-text-v1.5` weights (`$0.00` API cost, zero LLM calls, zero
   proprietary adapter).
 - **Verified checks:**

@@ -13,7 +13,7 @@ We aim to acknowledge reports within 3 business days.
 | Version | Supported |
 |---|---|
 | 0.3.x | yes |
-| 0.2.x | yes (no `v0.2.0` GitHub Release; these changes shipped in `v0.3.0`) |
+| 0.2.x | no (never released; the 0.2.0 changes shipped in `v0.3.0`) |
 | 0.1.x | yes |
 
 The published GitHub Releases are [`v0.3.0`](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.0) and [`v0.1.0`](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0).
