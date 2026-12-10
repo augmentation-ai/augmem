@@ -45,11 +45,11 @@ Building this tree from source remains supported on Rust `1.100.1+` via `scripts
 ## Benchmark & Open-Core Boundary
 
 - **Deployed system end-to-end QA score (`https://augmentationai.com/benchmarks/`):** On the official LongMemEval-S 500-question set, our deployed open-core system scored **94.60% (473/500, self-reported, unmodified official grader)** overall and **91.01% (243/267)** on the held-out split.
-- **Open-core boundary:** This repository and `v0.2.0` release ship the standalone Rust memory engine, encryption, deterministic retrieval rules, and Python client under `AGPL-3.0-or-later`; the proprietary encoder adapter used in our deployed benchmark system remains closed. We explicitly do not claim this standalone public download alone reproduces `94.60%`.
+- **Open-core boundary:** This repository ships the standalone Rust memory engine, encryption, deterministic retrieval rules, and Python client under `AGPL-3.0-or-later`; those engine changes are in the published `v0.3.0` release. The proprietary encoder adapter used in our deployed benchmark system remains closed. We explicitly do not claim this standalone public download alone reproduces `94.60%`.
 
 ## Companion Project & Optional Hosted Console
 
-- **VPQN `v0.1.0` (`https://github.com/augmentation-ai/VPQN`):** Self-hosted post-quantum overlay mesh written in Go `1.27.4` using user-space `tsnet`, stock `headscale`, fail-closed `derper`/`vpqn-admit` relays, hybrid `ML-KEM-768 + X25519` WireGuard PQ, and `X25519MLKEM768` PQ TLS (`--pq require`), licensed `AGPL-3.0`, explicitly **pre-external-audit**.
+- **VPQN `v0.1.1` (`https://github.com/augmentation-ai/VPQN`):** Self-hosted post-quantum overlay mesh written in Go `1.27.4` using user-space `tsnet`, stock `headscale`, fail-closed `derper`/`vpqn-admit` relays, hybrid `ML-KEM-768 + X25519` WireGuard PQ, and `X25519MLKEM768` PQ TLS (`--pq require`), licensed `AGPL-3.0`, explicitly **pre-external-audit**.
 - **Optional Hosted Augmentation AI Console (`https://augmentationai.com/pricing/`):** Self-hosted `augmem` and `VPQN` are free and open source (`AGPL-3.0`). Optional hosted Console plans (open public sign-up): Starter `CAD $9.99/mo`, Pro `CAD $19.99/mo`, Unlimited `CAD $49.99/mo`, plus a Prepaid Usage Wallet from `CAD $10`.
 
 ## Security
