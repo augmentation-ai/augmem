@@ -45,7 +45,7 @@ Building this tree from source remains supported on Rust `1.100.1+` via `scripts
 ## Benchmark & Open-Core Boundary
 
 - **Deployed system end-to-end QA score (`https://augmentationai.com/benchmarks/`):** On the official LongMemEval-S 500-question set, our deployed open-core system scored **94.60% (473/500, self-reported, unmodified official grader)** overall and **91.01% (243/267)** on the held-out split.
-- **Open-core boundary:** This repository and `v0.2.0` release ship the standalone Rust memory engine, encryption, deterministic retrieval rules, and Python client under `AGPL-3.0-or-later`; the proprietary encoder adapter used in our deployed benchmark system remains closed. We explicitly do not claim this standalone public download alone reproduces `94.60%`.
+- **Open-core boundary:** This repository ships the standalone Rust memory engine, encryption, deterministic retrieval rules, and Python client under `AGPL-3.0-or-later`; those engine changes are in the published `v0.3.0` release. The proprietary encoder adapter used in our deployed benchmark system remains closed. We explicitly do not claim this standalone public download alone reproduces `94.60%`.
 
 ## Companion Project & Optional Hosted Console
 
