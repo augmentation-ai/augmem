@@ -80,4 +80,4 @@ The loopback HTTP interface has no authentication; do not run it on a shared hos
 
 Copyright (C) 2026 2821478 ALBERTA INC. (operating as Augmentation AI).
 
-Project-authored `augmem` code is licensed under [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](https://github.com/augmentation-ai/augmem/blob/main/LICENSE). A separate commercial agreement is available where 2821478 ALBERTA INC. is authorised to license on different terms (see `LICENSING.md` or email `hello@augmentationai.com`). Third-party components and model weights retain their respective licences.
+Project-authored `augmem` code is licensed under [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](https://github.com/augmentation-ai/augmem/blob/main/LICENSE). A separate commercial agreement is available where 2821478 ALBERTA INC. is authorised to license on different terms (see `LICENSING.md` or email `admin@augmentationai.com`). Third-party components and model weights retain their respective licences.

@@ -32,7 +32,7 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 ```
 
 - **Cursor / Windsurf / Claude Desktop / Cline / Zed:** paste the 4-line JSON config from [INTEGRATIONS.md](INTEGRATIONS.md) or [`templates/`](templates/).
-- **macOS & Windows:** `scripts/fetch-models.sh` works natively on macOS (`shasum -a 256` / `python3` fallback), and `scripts/fetch-models.ps1` (`Get-FileHash -Algorithm SHA256`) supports Windows PowerShell. Build natively on macOS/Windows from source with `scripts/build.sh` (or `cargo build --release --features v3-monolith`), or trigger automated multi-platform archives via [`.github/workflows/release.yml`](.github/workflows/release.yml) on `main`.
+- **macOS & Windows:** `scripts/fetch-models.sh` works natively on macOS (`shasum -a 256` / `python3` fallback), and `scripts/fetch-models.ps1` (`Get-FileHash -Algorithm SHA256`) supports Windows PowerShell. Build natively on macOS/Windows from source with `scripts/build.sh` (or `cargo build --release --features v3-monolith`). Multi-platform archives are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed.
 
 ## Production Scale Efficiency (Measured)
 
@@ -108,7 +108,7 @@ Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only t
 
 ### Option A: Prebuilt Release Archive (~1 minute)
 
-The `v0.3.0` GitHub Release has prebuilt archives for Linux `x86_64` (`augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`), Windows `x86_64` (`augmem-v0.3.0-x86_64-pc-windows-msvc.zip`), macOS Apple silicon (`augmem-v0.3.0-aarch64-apple-darwin.tar.gz`) and macOS Intel (`augmem-v0.3.0-x86_64-apple-darwin.tar.gz`). The commands below are for Linux; on other platforms download the matching archive. Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`). Note: this open-source `augmem` build runs deterministic lexical and graph retrieval (so fetched model weights are unused unless using the closed-core encoder adapter; see [MODELS.md](MODELS.md)).
+The `v0.3.0` GitHub Release has prebuilt archives for Linux `x86_64` (`augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`), Windows `x86_64` (`augmem-v0.3.0-x86_64-pc-windows-msvc.zip`), macOS Apple silicon (`augmem-v0.3.0-aarch64-apple-darwin.tar.gz`) and macOS Intel (`augmem-v0.3.0-x86_64-apple-darwin.tar.gz`). The commands below are for Linux; on other platforms download the matching archive. Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`). Note: when the fetched `nomic-embed-text-v1.5` weights are present, this release binary runs hybrid BM25 plus that public in-process encoder. The optional proprietary encoder adapter is not included (see [MODELS.md](MODELS.md)).
 
 ```bash
 mkdir -p augmem-v0.3.0 && cd augmem-v0.3.0
@@ -266,7 +266,7 @@ scripts/build.sh
 scripts/test.sh
 ```
 
-Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes for `v0.1.0` are in [RELEASE-NOTES-v0.1.0.md](RELEASE-NOTES-v0.1.0.md) and [CHANGELOG.md](CHANGELOG.md).
+Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), and [CHANGELOG.md](CHANGELOG.md).
 
 ## Privacy
 
