@@ -482,6 +482,26 @@ mod db2_store_tests {
         assert!(st.commit().is_err());
     }
 
+    /// The release smoke first-start path: a store directory that does not exist
+    /// yet, parent fsync, then `Store::open_native` (which fsyncs again and
+    /// creates `store.mdbx`).
+    #[test]
+    fn fresh_native_store_syncs_its_parent_directory_and_opens() {
+        let parent = fresh_dir("fresh-native-parent");
+        std::fs::create_dir_all(&parent).unwrap();
+        let store_dir = parent.join("first-start-store");
+        assert!(!store_dir.exists());
+        crate::augmemdb::AugmemDb::sync_parent_dir(&store_dir)
+            .expect("parent of a fresh store directory must sync");
+        let st = Store::open_native(&store_dir).expect("open a new native store");
+        drop(st);
+        assert!(store_dir.join("store.mdbx").is_file());
+        let err = crate::augmemdb::AugmemDb::sync_parent_dir(&parent.join("missing").join("store.mdbx"))
+            .expect_err("a missing parent is an error, never a skipped sync");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     #[test]
     fn poisoned_store_discard_reports_uncertainty_without_touching_backend() {
         struct Poisoned;

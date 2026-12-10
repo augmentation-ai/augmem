@@ -466,6 +466,26 @@ mod db2_compat_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// First-start creates a new store directory, fsyncs that directory's parent,
+    /// then opens `store.mdbx`, which fsyncs the new directory. On Windows both
+    /// opens are directory handles; a missing parent stays an error.
+    #[test]
+    fn db2_a6c_fresh_store_directory_parent_sync_opens_a_new_native_file() {
+        let (root, _) = tmp("fresh-parent-sync");
+        let store_dir = root.join("first-start-store");
+        assert!(!store_dir.exists());
+        AugmemDb::sync_parent_dir(&store_dir).expect("parent of a fresh store directory must sync");
+        std::fs::create_dir(&store_dir).unwrap();
+        let file = store_dir.join("store.mdbx");
+        let db = AugmemDb::open(&file).expect("opening a new native store syncs its parent directory");
+        drop(db);
+        assert!(file.is_file());
+        let err = AugmemDb::sync_parent_dir(&root.join("missing").join("store.mdbx"))
+            .expect_err("a missing parent is an error, never a skipped sync");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn db2_a7_readers_are_not_blocked_or_torn_by_the_two_sync_commit_loop() {
         // The commit now does fdatasync (barrier) + superblock write + fsync. A reader holds no lock the

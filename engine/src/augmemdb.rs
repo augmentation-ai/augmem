@@ -3755,12 +3755,33 @@ impl AugmemDb {
 
     /// Persist a newly created directory entry before acknowledging durability.
     /// Unsupported or denied directory fsync is an error, never a durable ACK.
+    ///
+    /// Unix keeps `File::open` + `sync_all`. On Windows that open fails with
+    /// ERROR_ACCESS_DENIED (os error 5): `CreateFile` on a directory requires
+    /// `FILE_FLAG_BACKUP_SEMANTICS` (`0x02000000`). `FlushFileBuffers`
+    /// (`sync_all`) then requires write access on the handle; a read-only
+    /// directory handle opens and the flush fails with the same access-denied
+    /// error. Both failures stay errors.
     pub(crate) fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        File::open(parent)?.sync_all()
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            /// `FILE_FLAG_BACKUP_SEMANTICS`. Required to obtain a directory handle.
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(parent)?
+                .sync_all()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            File::open(parent)?.sync_all()
+        }
     }
 
     /// delta-write telemetry: (base_end, valid end, delta entries, commits).

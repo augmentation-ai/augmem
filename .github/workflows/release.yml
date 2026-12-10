@@ -30,7 +30,7 @@ jobs:
             archive: zip
             bin_name: augmem.exe
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             archive: tar.gz
             bin_name: augmem
           - target: x86_64-apple-darwin
