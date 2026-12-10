@@ -32,13 +32,13 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 ```
 
 - **Cursor / Windsurf / Claude Desktop / Cline / Zed:** paste the 4-line JSON config from [INTEGRATIONS.md](INTEGRATIONS.md) or [`templates/`](templates/).
-- **macOS & Windows:** `scripts/fetch-models.sh` works natively on macOS (`shasum -a 256` / `python3` fallback), and `scripts/fetch-models.ps1` (`Get-FileHash -Algorithm SHA256`) supports Windows PowerShell. Build natively on macOS/Windows from source with `scripts/build.sh` (or `cargo build --release --features v3-monolith`). Multi-platform archives are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed.
+- **macOS & Windows:** `scripts/fetch-models.sh` works natively on macOS (`shasum -a 256` / `python3` fallback), and `scripts/fetch-models.ps1` (`Get-FileHash -Algorithm SHA256`) supports Windows PowerShell. Build natively on macOS/Windows from source with `scripts/build.sh`. From the repository root the same build is `cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem` (there is no root `Cargo.toml`). Multi-platform archives are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed.
 
 ## Production Scale Efficiency (Measured)
 
 | Metric | Measured Production Number |
 |---|---|
-| **Binary footprint** | **`13.9 MB`** single stripped native Rust binary (zero Python/Node runtime required) |
+| **Binary footprint** | **`14,713,832 bytes` (`14.7 MB`)** stripped `augmem` inside the `v0.3.0` Linux `x86_64` archive (`augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`). Zero Python/Node runtime required |
 | **Idle RAM** | **`0 MB`** idle RAM when closed — zero background daemons, zero external vector DB |
 | **Store / record open** | **`1 ms`** lazy store/record opens |
 | **Active RAM** | **`8–25 MiB`** active RAM (measured across a five-account sample) |
@@ -128,7 +128,7 @@ PYTHONPATH=./python/src python3 examples/quickstart.py
 
 ### Option B: Build from Source (Linux, macOS, Windows)
 
-Needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and about 1 GB of disk. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are also built by [`.github/workflows/release.yml`](.github/workflows/release.yml) on `main`.
+Needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and about 1 GB of disk. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed (the workflow does not run on ordinary pushes to `main`).
 
 ```bash
 git clone https://github.com/augmentation-ai/augmem && cd augmem
@@ -154,11 +154,13 @@ with Memory(store="./my.store") as mem:        # starts a loopback engine on a f
     record = mem.retrieve(hits[0].id)           # full record with provenance fields
 ```
 
-`Memory(url="http://127.0.0.1:7500")` connects to an engine you run yourself (`target/release/augmem start --store PATH --port 7500`). The client refuses non-loopback URLs and does not follow redirects or use proxy settings. The engine's HTTP interface is unauthenticated: loopback is not a per-user boundary, so do not run it on a shared host (see [SECURITY.md](SECURITY.md)).
+`Memory(url="http://127.0.0.1:7500")` connects to an engine you run yourself (`target/release/augmem start --store PATH --port 7500`). The client refuses non-loopback URLs and does not follow redirects or use proxy settings. The HTTP interface has no authentication unless you set a bearer token (`--auth-token-file`, `AUGMEM_AUTH_TOKEN_FILE`, or `AUGMEM_AUTH_TOKEN`). Loopback is not a per-user boundary, so do not run it unauthenticated on a shared host (see [SECURITY.md](SECURITY.md)).
 
 ## MCP & IDE Integrations
 
 The binary speaks the [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18) (revision `2025-06-18`) on stdin/stdout. It does not open a port in this mode. Ready-to-paste configs for **Claude Code, Claude Desktop, Cursor, Windsurf, Gemini CLI, Cline/Roo Code, OpenAI Codex CLI, and Zed** live in [INTEGRATIONS.md](INTEGRATIONS.md) and [`templates/`](templates/), alongside an MCP Registry manifest in [`server.json`](server.json).
+
+`augmem init --client claude|cursor|codex|windsurf` writes the MCP config for that client. Pass `--store` (the default path is `/var/lib/augmem/memory.store`) and use `--dry-run` to preview. Details are in [INTEGRATIONS.md](INTEGRATIONS.md).
 
 `--mcp` is the command, so it comes first:
 
