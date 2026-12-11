@@ -35,3 +35,19 @@ The engine binary is found via `AUGMEM_BIN`, then `augmem`/`augmem-engine`
 on `PATH`, then `../target/release/augmem` in a source checkout. See the
 top-level README for building it, fetching the embedding model, and speaking
 MCP over stdio (`augmem --mcp`).
+
+Download the native engine for your platform and set `AUGMEM_BIN` to its
+executable path. [Engine downloads](https://augmentationai.com/download/)
+
+## License and commercial inquiries
+
+The SDK is available under AGPL-3.0-or-later. The distribution includes the
+license text. For commercial licensing inquiries, contact
+admin@augmentationai.com.
+
+## Typed records and Markdown
+
+The Python API includes `save_record`, `list_records`, `match_records`,
+`rate_record`, `import_markdown`, `export_markdown`, and `init_shim`.
+These helpers call a local engine that implements the corresponding commands.
+Check your engine with `augmem record --help` before using them.

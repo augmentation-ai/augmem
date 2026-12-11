@@ -9,6 +9,7 @@ import tarfile
 
 
 def main():
+    os.umask(0o022)
     source, output = map(Path, sys.argv[1:])
     # Both the reviewer and the release runner build from the checked-out release commit.
     epoch = int(

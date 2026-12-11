@@ -37,6 +37,7 @@ jobs:
           py="$RUNNER_TEMP/build/bin/python"
           "$py" -m pip install build==1.3.0 setuptools==78.1.0 wheel==0.45.1
           "$py" scripts/build-python-release.py python dist
+          "$py" scripts/test-python-release-metadata.py dist
           (cd dist && bash ../scripts/verify-python-release.sh)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
