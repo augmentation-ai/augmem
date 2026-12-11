@@ -43,10 +43,9 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 
 | Metric | Measured Production Number |
 |---|---|
-| **Binary footprint** | **`14,713,832 bytes` (`14.7 MB`)** stripped `augmem` inside the `v0.3.0` Linux `x86_64` archive (`augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`). Zero Python/Node runtime required |
-| **Idle RAM** | **`0 MB`** idle RAM when closed — zero background daemons, zero external vector DB |
-| **Store / record open** | **`1 ms`** lazy store/record opens |
-| **Active RAM** | **`~6.2 MiB`** `VmRSS` before encoder load; **`~547 MiB`** RSS after first `memory_save` (**`~1.06 GiB`** RSS / **`~1.55 GiB`** peak `VmHWM` during dense `memory_context` queries with default `nomic-embed-text-v1.5`; **`~6.0–9.8 MiB`** RSS with `AUGMEM_ENCODER=none`) |
+| **Binary footprint** | **`14,721,656 bytes` (`14.7 MB`)** stripped `augmem` inside the `v0.3.1` Linux `x86_64` archive (`augmem-v0.3.1-x86_64-unknown-linux-gnu.tar.gz`). Zero Python/Node runtime required |
+| **RAM before the model loads** | **`5.4-5.5 MiB`** `VmRSS` at start and **`6.5-6.6 MiB`** after MCP `initialize` + `tools/list` (`v0.3.1` Linux `x86_64`, 3 runs, no embedding model loaded). The MCP server exits when its client closes it, so nothing stays resident between sessions; zero background daemons, zero external vector DB |
+| **Active RAM** | **`~547 MiB`** RSS after first `memory_save` (**`~1.06 GiB`** RSS / **`~1.55 GiB`** peak `VmHWM` during dense `memory_context` queries with default `nomic-embed-text-v1.5`; **`~6.0–9.8 MiB`** RSS with `AUGMEM_ENCODER=none`) |
 | **Exact dense scan** | **`~37 ms`** exact cosine scan at **`1.03M x 384`** vectors (zero ANN recall loss) |
 | **LLM calls in memory/retrieval** | **`0`** — purely deterministic BM25 + in-process Rust dense vectors (`candle`) |
 
@@ -56,7 +55,7 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 ## Live Demo Video (103s, 1080p)
 
 - **Watch / download:** [`augmem-v0.1.0-live-hub-demo.mp4`](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4) (1080p, 30 fps, `faststart` MP4)
-- Real multi-model workflow across three fresh threads (**DeepSeek**, **Qwen**, and **Gemini**) sharing one local `./business.store` via `augmem v0.1.0` (*Ridgeline Electrical & HVAC*): saving immutable decisions in `18–27 ms`, additive supersession preserving full history, zero-keyword semantic recall in `0–25 ms`, honest abstention, and a live memory health & footprint readout (`116.0 KB` on disk for 7 records, **`0 MB` idle RAM**, `14,183,064 bytes` (`14.18 MB`) native Rust binary).
+- Real multi-model workflow across three fresh threads (**DeepSeek**, **Qwen**, and **Gemini**) sharing one local `./business.store` via `augmem v0.1.0` (*Ridgeline Electrical & HVAC*): saving immutable decisions in `18–27 ms`, additive supersession preserving full history, zero-keyword semantic recall in `0–25 ms`, honest abstention, and a live memory health & footprint readout (`116.0 KB` on disk for 7 records, `14,183,064 bytes` (`14.18 MB`) native Rust binary).
 
 ## What's included, and what's not
 
@@ -64,7 +63,7 @@ This repository is the **memory engine**: the native Rust core, MCP `stdio` serv
 
 - Hybrid retrieval (BM25 + dense vectors, fused, optional cross-encoder rerank).
 - Write-time organisation: namespaces, classes, additive supersession/corrections, provenance on every record, and a built-in secret guard that refuses credential-shaped saves.
-- One local store file, loopback-only, zero telemetry, zero LLM calls in the retrieval path, and `0 MB` idle RAM between sessions.
+- One local store file, loopback-only, zero telemetry, zero LLM calls in the retrieval path, and no resident process between sessions (the MCP server exits when its client closes it).
 - The engine core from the build that posted `94.60%` on LongMemEval-S (see the open-core benchmark disclosure below; the in-house encoder adapter is not part of this release).
 
 It does **not** include the hosted platform suite we run at [augmentationai.com](https://augmentationai.com): cross-assistant hosted memory, deterministic scripted tools, zero-knowledge Vault, wiki and knowledge-base generation, multi-agent orchestration, and **VPQN (Virtual Post-Quantum Network)** — our post-quantum private network linking your PC, phone, and workspaces (standalone open-source release now live at [augmentation-ai/VPQN](https://github.com/augmentation-ai/VPQN) — [v0.1.1 Release](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)). The `augmem` engine is open under `AGPL-3.0-or-later` and runs fully standalone; the hosted suite is offered separately under a commercial licence. (The engine itself can also be licensed commercially; see Licence below.)
@@ -97,9 +96,9 @@ PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeva
 
 Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only the public `nomic-embed-text-v1.5` weights (zero proprietary adapter weights, zero API keys, zero LLM calls):
 
-- **`examples/quickstart.py`:** `3/3` PASS (`0 MB` idle RAM after exit).
-- **Multi-session MCP `stdio` (`augmem --mcp`):** save across sessions, supersession recall, zero-keyword semantic recall, and honest abstention (`ids=[]`) PASS (`0 MB` idle RAM between sessions).
-- **Sequential 10-question `bench/longmemeval_retrieval.py --limit 10 --k 10`:** **`recall_any@10 = 10/10 (100.00%)`**, **`recall_all@10 = 10/10 (100.00%)`**, single-worker latency `p50 = 44.0 s`, `p95 = 47.5 s` (~50 haystack sessions ingested + embedded per question), `0 MB` idle RAM after exit.
+- **`examples/quickstart.py`:** `3/3` PASS (no process left running after exit).
+- **Multi-session MCP `stdio` (`augmem --mcp`):** save across sessions, supersession recall, zero-keyword semantic recall, and honest abstention (`ids=[]`) PASS (no process left running between sessions).
+- **Sequential 10-question `bench/longmemeval_retrieval.py --limit 10 --k 10`:** **`recall_any@10 = 10/10 (100.00%)`**, **`recall_all@10 = 10/10 (100.00%)`**, single-worker latency `p50 = 44.0 s`, `p95 = 47.5 s` (~50 haystack sessions ingested + embedded per question), no process left running after exit.
 - **8-worker tester slice of `longmemeval_s_cleaned.json` (`k=10`):** **`recall_any@10 = 149/149 (100.00%)`** across `single-session-user` (`64/64`), `multi-session` (`62/62`), and `single-session-preference` (`23/23`); flushed JSONL subset `recall_all@10 = 107/113 (94.69%)`. `11` ShareGPT coding-example distractor sessions were refused by `augmem`'s built-in secret guard (`0/11` gold).
 
 **Things you should know before quoting 94.60%:**
