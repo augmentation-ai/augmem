@@ -2708,16 +2708,27 @@ fn parse_request_line(line: &str) -> Option<(&str, &str)> {
 // WIRE1-END request-line
 
 /// A refusal closes with the client's request body possibly unread; the kernel would then answer the
-/// peer's next packet with RST and could destroy the response before it is read. Best-effort drain
-/// under a short deadline, every error ignored (same idea as the RST-SHIELD in the /sources/ path).
-fn drain_unread<R: Read>(reader: &mut R, stream: &TcpStream) {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+/// peer's next packet with RST and could destroy the response before it is read. So read what the request
+/// says is still coming, and stop as soon as it has all arrived: no declared body means no wait at all, a
+/// declared length means reading that many bytes (never more than 1 MiB, never idle longer than 50 ms), and
+/// only a body of unknown size (chunked, repeated or unreadable Content-Length) falls back to the old
+/// best-effort drain to EOF under a 200 ms deadline. Every error is ignored.
+fn drain_unread<R: Read>(reader: &mut R, stream: &TcpStream, body: crate::http_guard::DeclaredBody) {
+    use crate::http_guard::DeclaredBody;
+    const CAP: u64 = 1_048_576;
+    let (want, idle_ms) = match body {
+        DeclaredBody::Absent => return,
+        DeclaredBody::Len(n) => (n.min(CAP), 50),
+        DeclaredBody::Unknown => (CAP, 200),
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(idle_ms)));
     let mut buf = [0u8; 4096];
-    let mut total = 0usize;
-    while total < 1_048_576 {
-        match reader.read(&mut buf) {
+    let mut total = 0u64;
+    while total < want {
+        let room = ((want - total) as usize).min(buf.len());
+        match reader.read(&mut buf[..room]) {
             Ok(0) | Err(_) => break,
-            Ok(n) => total += n,
+            Ok(n) => total += n as u64,
         }
     }
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
@@ -2808,7 +2819,7 @@ fn handle_with_policy(
     let http10 = line.trim_end().ends_with("HTTP/1.0");
     let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
     if let Err(r) = crate::http_guard::check(method, http10, &headers_block, policy.bind_ip, local_port) {
-        drain_unread(&mut reader, &stream);
+        drain_unread(&mut reader, &stream, crate::http_guard::declared_body(&headers_block));
         return respond(&mut stream, r.code, &serde_json::json!({ "error": r.msg }));
     }
     let mut replay = headers_block.into_bytes();

@@ -12,7 +12,8 @@
 //! - every write (POST, PUT, PATCH, DELETE) must carry exactly one `Content-Type` whose media type
 //!   is `application/json`; a browser cannot send that cross-origin without a preflight, and the
 //!   server answers no preflight (it sends no `Access-Control-*` header at all);
-//! - header line folding is refused, so a folded `Host` cannot hide from this check.
+//! - header line folding is refused, so a folded `Host` cannot hide from this check, and so is whitespace
+//!   anywhere in a header name (`Host : x`, RFC 9112 5.1), so no parser can read a header this check did not.
 //!
 //! A non-loopback bind already requires the bearer token; there the Host allow-list is skipped
 //! (the server's name is whatever the operator chose) but the single-Host, Origin and Content-Type
@@ -64,7 +65,11 @@ pub fn check(
         let Some((name, value)) = line.split_once(':') else {
             continue; // not a header line; the route's own drain judges it as before
         };
-        let name = name.trim();
+        // RFC 9112 5.1: no whitespace between the field name and the colon. A server that trims it and a
+        // proxy or parser that does not read the same request differently (a smuggling class), so refuse it.
+        if name.contains(|c| c == ' ' || c == '\t') {
+            return Err(refuse(400, "whitespace in a header name is not accepted"));
+        }
         let value = value.trim_matches(|c| c == ' ' || c == '\t');
         if name.eq_ignore_ascii_case("host") {
             hosts.push(value);
@@ -112,6 +117,41 @@ pub fn check(
         }
     }
     Ok(())
+}
+
+/// What the request says about its body, for the refusal path only: how much a refused request may still be
+/// sending, so the server can read exactly that before it closes (a close with unread bytes makes the kernel
+/// answer them with RST, which can destroy the 4xx the client has not read yet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredBody {
+    /// No `Content-Length` and no `Transfer-Encoding`: nothing is coming, nothing to wait for.
+    Absent,
+    /// Exactly one valid `Content-Length`.
+    Len(u64),
+    /// `Transfer-Encoding`, or a repeated or unreadable `Content-Length`: the size is unknown.
+    Unknown,
+}
+
+/// `headers` is the same block [`check`] reads.
+pub fn declared_body(headers: &str) -> DeclaredBody {
+    let mut lens: Vec<&str> = Vec::new();
+    for raw in headers.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let Some((name, value)) = line.split_once(':') else { continue };
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return DeclaredBody::Unknown;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            lens.push(value.trim_matches(|c| c == ' ' || c == '\t'));
+        }
+    }
+    match lens.as_slice() {
+        [] => DeclaredBody::Absent,
+        [one] if !one.is_empty() && one.bytes().all(|b| b.is_ascii_digit()) => {
+            one.parse().map(DeclaredBody::Len).unwrap_or(DeclaredBody::Unknown)
+        }
+        _ => DeclaredBody::Unknown,
+    }
 }
 
 fn is_loopback(ip: IpAddr) -> bool {
@@ -191,9 +231,15 @@ mod tests {
     }
 
     #[test]
-    fn header_names_are_case_insensitive_and_trimmed_so_none_can_hide() {
+    fn header_names_are_case_insensitive_and_whitespace_before_the_colon_is_a_400() {
         assert_eq!(c("GET", "host: evil.example\r\n"), Err(403));
-        assert_eq!(c("GET", "HOST : evil.example\r\n"), Err(403));
+        for line in ["HOST : evil.example", "Host : 127.0.0.1:7777", "Host\t: 127.0.0.1:7777", "Ho st: 127.0.0.1:7777"] {
+            assert_eq!(c("GET", &format!("{line}\r\n")), Err(400), "{line:?}");
+            assert_eq!(c("GET", &format!("Host: 127.0.0.1:7777\r\n{line}\r\n")), Err(400), "{line:?}");
+        }
+        for line in ["Origin : http://127.0.0.1:7777", "Content-Type : application/json", "X-Other : 1"] {
+            assert_eq!(c("GET", &format!("Host: 127.0.0.1:7777\r\n{line}\r\n")), Err(400), "{line:?}");
+        }
         assert_eq!(c("GET", "Host: 127.0.0.1\r\n\tfolded: x\r\n"), Err(400));
         assert_eq!(c("GET", "Host:\r\n evil.example\r\n"), Err(400));
         assert_eq!(c("GET", "Host: 127.0.0.1\nOrigin: http://evil.example\n"), Err(403));
@@ -272,6 +318,21 @@ mod tests {
         // an IPv6 loopback bind keeps the loopback list
         let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
         assert_eq!(check("GET", false, "Host: evil.example\r\n", v6, PORT).map_err(|r| r.code), Err(403));
+    }
+
+    #[test]
+    fn declared_body_says_what_a_refused_request_may_still_send() {
+        use DeclaredBody::*;
+        assert_eq!(declared_body(""), Absent);
+        assert_eq!(declared_body("Host: x\r\nAccept: */*\r\n"), Absent);
+        assert_eq!(declared_body("Content-Length: 0\r\n"), Len(0));
+        assert_eq!(declared_body("content-length:  42 \r\n"), Len(42));
+        assert_eq!(declared_body("Transfer-Encoding: chunked\r\n"), Unknown);
+        assert_eq!(declared_body("Content-Length: 5\r\nTransfer-Encoding: chunked\r\n"), Unknown);
+        assert_eq!(declared_body("Content-Length: 5\r\nContent-Length: 5\r\n"), Unknown);
+        for bad in ["", "-1", "+5", "5x", "0x10", "99999999999999999999999999"] {
+            assert_eq!(declared_body(&format!("Content-Length: {bad}\r\n")), Unknown, "{bad:?}");
+        }
     }
 
     #[test]

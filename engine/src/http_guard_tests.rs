@@ -243,3 +243,79 @@ fn a_token_does_not_let_a_foreign_origin_in() {
     assert_eq!(c, 200, "{r}");
     assert_eq!(rig.nodes(), 1);
 }
+
+// ---- 0.3.2 delta: whitespace before the colon, and the refusal drain --------------------------------------------
+
+#[test]
+fn whitespace_before_the_colon_is_a_400_and_never_reaches_a_route() {
+    let _g = serial();
+    let rig = Rig::new("guard-ows");
+    for line in ["Host : 127.0.0.1:{p}", "Host\t: 127.0.0.1:{p}", "Ho st: 127.0.0.1:{p}"] {
+        let (c, r) = rig.open(|p| get("/alive", &format!("{}\r\n", line.replace("{p}", &p.to_string()))));
+        assert_eq!(c, 400, "{line:?}: {r}");
+        // the same line next to a good Host must not slip through either
+        let (c, r) = rig.open(|p| get("/alive", &format!("Host: 127.0.0.1:{p}\r\n{}\r\n", line.replace("{p}", &p.to_string()))));
+        assert_eq!(c, 400, "{line:?} beside a good Host: {r}");
+    }
+    // a space-padded name on a write can not smuggle the JSON type either, and nothing is written
+    let (c, r) = rig.open(|p| {
+        post("/save", &format!("Host: 127.0.0.1:{p}\r\nContent-Type : application/json\r\n"), &save_body("never written"))
+    });
+    assert_eq!(c, 400, "{r}");
+    assert_eq!(rig.nodes(), 0);
+    // and a clean request still works
+    let (c, r) = rig.open(|p| get("/alive", &format!("Host: 127.0.0.1:{p}\r\n")));
+    assert_eq!(c, 200, "{r}");
+}
+
+fn timed(rig: &Rig, req: impl FnOnce(u16) -> String) -> (u16, String, std::time::Duration) {
+    let t = std::time::Instant::now();
+    let (c, r) = rig.open(req);
+    (c, r, t.elapsed())
+}
+
+// The client below never half-closes (it sends the request, then reads), like a keep-alive HTTP client.
+#[test]
+fn a_refusal_does_not_wait_when_nothing_more_is_coming() {
+    let _g = serial();
+    let rig = Rig::new("guard-nowait");
+    // refused GET, no body at all
+    let (c, r, t) = timed(&rig, |p| format!("GET /alive HTTP/1.1\r\nHost: evil.example:{p}\r\n\r\n"));
+    assert_eq!(c, 403, "{r}");
+    assert!(t < std::time::Duration::from_millis(100), "refused GET took {t:?}");
+    // refused POST whose whole declared body has already arrived
+    let body = save_body("not written");
+    let (c, r, t) = timed(&rig, |p| {
+        format!(
+            "POST /save HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    assert_eq!(c, 415, "{r}");
+    assert!(t < std::time::Duration::from_millis(100), "refused POST took {t:?}");
+    assert_eq!(rig.nodes(), 0);
+}
+
+#[test]
+fn a_refusal_still_delivers_its_answer_when_a_big_body_is_in_flight() {
+    let _g = serial();
+    let rig = Rig::new("guard-bigbody");
+    let big = "x".repeat(600 * 1024);
+    let (c, r) = rig.open(|p| {
+        format!("POST /save HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{big}", big.len())
+    });
+    assert_eq!(c, 415, "the 415 must survive the unread body (no RST): {}", &r[..r.len().min(200)]);
+    assert_eq!(rig.nodes(), 0);
+}
+
+#[test]
+fn a_refusal_with_a_chunked_body_keeps_the_old_bounded_drain() {
+    let _g = serial();
+    let rig = Rig::new("guard-chunked");
+    let (c, r, t) = timed(&rig, |p| {
+        format!("POST /save HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+    });
+    assert_eq!(c, 415, "{r}");
+    assert!(t < std::time::Duration::from_secs(2), "chunked refusal took {t:?}");
+    assert_eq!(rig.nodes(), 0);
+}
