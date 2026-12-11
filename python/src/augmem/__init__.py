@@ -2,4 +2,4 @@
 from .client import Memory, Hit, EngineError
 
 __all__ = ["Memory", "Hit", "EngineError"]
-__version__ = "0.3.0"
+__version__ = "0.3.1"

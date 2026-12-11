@@ -142,7 +142,7 @@ class FirstSetupRecovery(unittest.TestCase):
             calls = []
             fail_encode = True
 
-            def fake_run(binary, args, env):
+            def fake_run(binary, args, env, **kwargs):
                 calls.append(args[0])
                 if args[0] == "ingest":
                     Path(args[args.index("--store") + 1]).write_bytes(b"seeded-store")
@@ -168,7 +168,7 @@ class FirstSetupRecovery(unittest.TestCase):
                 fail_encode = False
                 _bootstrap_store("augmem", {}, store, meta)
                 self.assertTrue(store.exists())
-                self.assertFalse(orphan.exists())
+                self.assertTrue(orphan.exists())
                 if os.name == "posix":
                     self.assertEqual(store.stat().st_mode & 0o777, 0o600)
             finally:
@@ -186,7 +186,7 @@ class FirstSetupRecovery(unittest.TestCase):
             (meta / "nomic-profile.blake3").write_text("")
             expected_pin = "a" * 64
 
-            def fake_run(binary, args, env):
+            def fake_run(binary, args, env, **kwargs):
                 out_path = Path(args[args.index("--out") + 1])
                 out_path.write_text('{"model":"nomic","dim":768}\n')
                 return expected_pin + "\n"

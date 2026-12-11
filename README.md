@@ -1,11 +1,11 @@
 # augmem
 
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.0)
+[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.1)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.0)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.1)
 [![Companion: VPQN v0.1.1](https://img.shields.io/badge/companion-VPQN%20v0.1.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)
 [![M8ven score: B](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem)
 
@@ -13,10 +13,14 @@
 
 ## 60-Second Quick Install & 1-Line MCP Setup
 
+Use MCP over stdio for local access. Start `augmem --mcp --store ~/.augmem/memory.store` from your MCP client. It communicates over standard input and output without opening an HTTP listener.
+
+At-rest encryption is opt-in. To create an encrypted store, run `augmem keygen --out ~/.augmem/store.key` and add `--key-file ~/.augmem/store.key` when opening a new store. For an existing plaintext store, follow the offline rekey instructions below. HTTP bearer authentication is also opt-in. For HTTP, start the engine with `--auth-token-file PATH` and configure the client with the same owner-readable token file.
+
 **Linux (`x86_64`) — verified prebuilt binary + `nomic-embed-text-v1.5` weights:**
 
 ```bash
-mkdir -p ~/.augmem && cd ~/.augmem && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.0/augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.0/SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS && tar -xzf augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz && ./scripts/fetch-models.sh
+mkdir -p ~/.augmem && cd ~/.augmem && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.1/augmem-v0.3.1-x86_64-unknown-linux-gnu.tar.gz && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.1/SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS && tar -xzf augmem-v0.3.1-x86_64-unknown-linux-gnu.tar.gz && ./scripts/fetch-models.sh
 ```
 
 **Connect your coding agent in 1 line (zero env vars — auto-discovers `./models` or `~/.augmem/models`):**
@@ -109,18 +113,19 @@ Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only t
 
 ### Option A: Prebuilt Release Archive (~1 minute)
 
-The `v0.3.0` GitHub Release has prebuilt archives for Linux `x86_64` (`augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`), Windows `x86_64` (`augmem-v0.3.0-x86_64-pc-windows-msvc.zip`), macOS Apple silicon (`augmem-v0.3.0-aarch64-apple-darwin.tar.gz`) and macOS Intel (`augmem-v0.3.0-x86_64-apple-darwin.tar.gz`). The commands below are for Linux; on other platforms download the matching archive. Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`). Note: when the fetched `nomic-embed-text-v1.5` weights are present, this release binary runs hybrid BM25 plus that public in-process encoder. The optional proprietary encoder adapter is not included (see [MODELS.md](MODELS.md)).
+The `v0.3.1` GitHub Release has prebuilt archives for Linux `x86_64` (`augmem-v0.3.1-x86_64-unknown-linux-gnu.tar.gz`), Windows `x86_64` (`augmem-v0.3.1-x86_64-pc-windows-msvc.zip`), macOS Apple silicon (`augmem-v0.3.1-aarch64-apple-darwin.tar.gz`) and macOS Intel (`augmem-v0.3.1-x86_64-apple-darwin.tar.gz`). The commands below are for Linux; on other platforms download the matching archive. Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`). Note: when the fetched `nomic-embed-text-v1.5` weights are present, this release binary runs hybrid BM25 plus that public in-process encoder. The optional proprietary encoder adapter is not included (see [MODELS.md](MODELS.md)).
 
 ```bash
-mkdir -p augmem-v0.3.0 && cd augmem-v0.3.0
-curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.0/augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
-curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.0/SHA256SUMS
+mkdir -p augmem-v0.3.1 && cd augmem-v0.3.1
+curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.1/augmem-v0.3.1-x86_64-unknown-linux-gnu.tar.gz
+curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.1/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf augmem-v0.3.1-x86_64-unknown-linux-gnu.tar.gz
 export AUGMEM_BIN="$PWD/augmem"
 ./augmem --help
 ./scripts/fetch-models.sh        # nomic-embed-text-v1.5 from Hugging Face, SHA-256 checked
 
+# Debian/Ubuntu prerequisite for system Python: sudo apt install python3-venv
 # PEP-668 safe (Debian/Ubuntu/Arch/macOS Homebrew):
 python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
 # Or zero-install with stdlib-only Python client:
@@ -134,6 +139,7 @@ Needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1
 ```bash
 git clone https://github.com/augmentation-ai/augmem && cd augmem
 scripts/build.sh                 # first build takes several minutes: target/release/augmem
+export AUGMEM_BIN="$PWD/target/release/augmem"
 scripts/fetch-models.sh          # Linux/macOS (Windows PowerShell: .\scripts\fetch-models.ps1)
 python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
 ```
@@ -226,7 +232,7 @@ No API keys, nothing leaves the machine. Download the pinned LongMemEval-S clean
 # 1. Download the pinned LongMemEval-S cleaned dataset
 curl -fLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
 
-# 2. Build from source (or point AUGMEM_BIN at a downloaded v0.3.0 release binary)
+# 2. Build from source (or point AUGMEM_BIN at a downloaded v0.3.1 release binary)
 ./scripts/build.sh
 # Equivalent direct cargo build:
 #   CARGO_TARGET_DIR=./target cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem

@@ -450,7 +450,7 @@ fn authorize_method(method: &str, p: &Value) -> Result<(), RpcError> {
 fn dispatch_legacy(store: &Arc<Mutex<Store>>, method: &str, p: &Value) -> Result<Value, RpcError> {
     authorize_method(method, p)?;
     match method {
-        "memory_save" => memory_save(store, p).map(|id| json!({"id":id})),
+        "memory_save" => memory_save(store, p),
         "memory_query" => memory_query(store, p),
         "memory_export_envelope" => memory_export_envelope(store, p),
         "memory_import_envelope" => memory_import_envelope(store, p),
@@ -851,7 +851,7 @@ fn prompts_get(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> 
 /// hashed, titled, classed `memory`, ambient by the membership rule. The
 /// actor comes from the trusted principal when ACL is enabled and is "mcp"
 /// otherwise; provenance is a field, not an inference.
-fn memory_save(store: &Arc<Mutex<Store>>, p: &Value) -> Result<u64, RpcError> {
+fn memory_save(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> {
     let namespace = str_param(p, "namespace")?;
     let content = str_param(p, "content")?;
     if content.trim().is_empty() {
@@ -913,25 +913,29 @@ fn memory_save(store: &Arc<Mutex<Store>>, p: &Value) -> Result<u64, RpcError> {
     // Zero-config hybrid MCP: when Nomic weights are configured or auto-discovered,
     // embed the newly saved node(s) so `memory_context` immediately serves dense+BM25.
     // Fails open to lexical-only if model weights are absent.
-    try_encode_mcp_saved(&mut st, &receipt);
+    let encoded = try_encode_mcp_saved(&mut st, &receipt);
     st.commit()
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("commit failed: {e}")))?;
-    Ok(id)
+    let mut reply = json!({"id": id});
+    if !encoded {
+        reply["notice"] = json!("Saved words-only. For semantic search on future saves, run scripts/fetch-models.sh from the release directory and restart the MCP client.");
+    }
+    Ok(reply)
 }
 
 static MCP_ENCODER: std::sync::OnceLock<Mutex<Option<Box<dyn crate::encode::Encoder>>>> =
     std::sync::OnceLock::new();
 
-fn try_encode_mcp_saved(st: &mut Store, receipt: &crate::store::WriteReceipt) {
+fn try_encode_mcp_saved(st: &mut Store, receipt: &crate::store::WriteReceipt) -> bool {
     let choice = crate::encode::EncoderChoice::from_env();
     if choice != crate::encode::EncoderChoice::Nomic {
-        return;
+        return false;
     }
     let Some(spec) = choice.spec() else {
-        return;
+        return false;
     };
     if !spec.onnx_path().is_file() {
-        return;
+        return false;
     }
     let target_ids: Vec<u64> = if receipt.chunk_ids.is_empty() {
         vec![receipt.parent_id]
@@ -945,21 +949,21 @@ fn try_encode_mcp_saved(st: &mut Store, receipt: &crate::store::WriteReceipt) {
         }
     }
     if nodes.is_empty() {
-        return;
+        return false;
     }
     let cell = MCP_ENCODER.get_or_init(|| Mutex::new(None));
     let Ok(mut guard) = cell.lock() else {
-        return;
+        return false;
     };
     if guard.is_none() {
         let producer = format!("augmem/{} mcp-save", env!("CARGO_PKG_VERSION"));
         match crate::encode::open_encoder(choice, &producer, &crate::encode::now_utc()) {
             Ok(Some(enc)) => *guard = Some(enc),
-            _ => return,
+            _ => return false,
         }
     }
     let Some(enc) = guard.as_mut() else {
-        return;
+        return false;
     };
     let texts: Vec<String> = nodes
         .iter()
@@ -970,20 +974,22 @@ fn try_encode_mcp_saved(st: &mut Store, receipt: &crate::store::WriteReceipt) {
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
     let Ok(reps) = enc.encode(&refs) else {
         *guard = None;
-        return;
+        return false;
     };
     if reps.len() != nodes.len() {
-        return;
+        return false;
     }
     let era = enc.era().clone();
     let era_key = crate::encode::era_table_key(era.id());
     if st.get_raw("meta", &era_key).ok().flatten().is_none() {
         let _ = st.put_raw("meta", &era_key, era.canonical().as_bytes());
     }
+    let mut encoded = false;
     for (mut node, rep) in nodes.into_iter().zip(reps) {
         node.representation = Some(rep);
-        let _ = st.put_node(&node);
+        encoded |= st.put_node(&node).is_ok();
     }
+    encoded
 }
 
 /// `memory_query {query, limit?} -> {results: [...]}` over the REAL ranker
