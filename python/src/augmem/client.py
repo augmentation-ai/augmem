@@ -326,6 +326,19 @@ def _run(binary: str, args: List[str], env: Dict[str, str], deadline: Optional[f
     except subprocess.TimeoutExpired as exc:
         raise EngineError(f"engine startup timed out in {args[0]}") from exc
     if out.returncode != 0:
+        # Older engines print the top-level usage for an unknown verb. A typed
+        # operation that the engine recognizes keeps its own diagnostic.
+        cmd = ""
+        if args[:2] == ["init", "--shim"] and out.stderr.startswith("augmem init: requires --client "):
+            cmd = "init --shim"
+        elif args[0] in ("record", "import-md", "export-md"):
+            usage = out.stderr.splitlines()
+            if usage and usage[0].startswith("augmem ") and "USAGE:" in usage:
+                if not any(line.split()[:2] == ["augmem", args[0]] for line in usage):
+                    cmd = " ".join(args[:2]) if args[0] == "record" else args[0]
+        if cmd:
+            raise EngineError(f"this augmem engine does not support {cmd}; typed records need an engine "
+                              f"that provides the augmem {cmd} command (see https://augmentationai.com/download/)")
         raise EngineError(f"{' '.join(args[:1])} failed: {out.stderr[-2000:]}")
     return out.stdout
 
