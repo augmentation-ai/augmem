@@ -11,7 +11,7 @@ mkdir -p "$HOME/.augmem"
 cd "$HOME/.augmem"
 python3 -m venv "$HOME/.augmem/venv"
 curl -fsSL https://augmentationai.com/download/install.sh -o install.sh
-AUG_INSTALL_PYTHON="$HOME/.augmem/venv/bin/python" sh install.sh augmem --version v0.3.1 --prefix "$HOME/.local"
+AUG_INSTALL_PYTHON="$HOME/.augmem/venv/bin/python" sh install.sh augmem --version v0.3.2 --prefix "$HOME/.local"
 export AUGMEM_BIN="$HOME/.local/bin/augmem"
 "$AUGMEM_BIN" --version
 export AUGMEM_MODELS="${AUGMEM_MODELS:-$HOME/.augmem/models}"
@@ -27,7 +27,7 @@ In your MCP client, select the executable at `$HOME/.local/bin/augmem` with argu
 ## Use the Python client
 
 ```bash
-"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.3.1
+"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.3.2
 "$HOME/.augmem/venv/bin/python" - <<'PYTHON'
 from pathlib import Path
 from augmem import Memory
@@ -47,7 +47,7 @@ At-rest encryption is opt-in. Create a key with `augmem keygen --out PATH` and p
 The Python API includes `save_record`, `list_records`, `match_records`,
 `rate_record`, `import_markdown`, `export_markdown`, and `init_shim`.
 These helpers call a local engine that implements the corresponding commands.
-The 0.3.1 release engine supports the basic SDK example above. Typed operations require an engine with the corresponding typed command.
+The 0.3.2 release engine supports the basic SDK example above. Typed operations require an engine with the corresponding typed command.
 
 ## License and commercial inquiries
 

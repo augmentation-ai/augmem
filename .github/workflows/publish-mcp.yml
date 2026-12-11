@@ -1,7 +1,7 @@
 name: Publish to MCP Registry
 
 # Manual only. This workflow has no push, tag, or pull_request trigger.
-# It builds the released v0.3.1 commit, not the branch the dispatch was started from.
+# It builds the released v0.3.2 commit, not the branch the dispatch was started from.
 # The publish job does not run unless the image push and the public-read check succeed.
 
 on:
@@ -11,18 +11,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-mcp-augmem-0.3.1
+  group: publish-mcp-augmem-0.3.2
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/augmentation-ai/augmem:0.3.1
-  RELEASE_TAG: v0.3.1
+  IMAGE: ghcr.io/augmentation-ai/augmem:0.3.2
+  RELEASE_TAG: v0.3.2
   RELEASE_SHA: ${{ github.sha }}
   SERVER_NAME: io.github.augmentation-ai/augmem
 
 jobs:
   image:
-    if: github.ref == 'refs/tags/v0.3.1'
+    if: github.ref == 'refs/tags/v0.3.2'
     name: Push ghcr.io image
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -30,13 +30,13 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Checkout the released v0.3.1 tag
+      - name: Checkout the released v0.3.2 tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v0.3.1
+          ref: v0.3.2
           persist-credentials: false
 
-      - name: Require the released v0.3.1 commit and manifest
+      - name: Require the released v0.3.2 commit and manifest
         shell: bash
         run: |
           set -euo pipefail
@@ -47,7 +47,7 @@ jobs:
           fi
           jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
             .name == $name
-            and .version == "0.3.1"
+            and .version == "0.3.2"
             and .packages[0].registryType == "oci"
             and .packages[0].identifier == $image
           ' server.json >/dev/null
@@ -63,7 +63,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push a plain v0.3.1 image
+      - name: Build and push a plain v0.3.2 image
         shell: bash
         env:
           DOCKER_BUILDKIT: "1"
@@ -114,7 +114,7 @@ jobs:
           code="$(curl --silent --show-error --output "$manifest" --write-out '%{http_code}' \
             -H "Authorization: Bearer ${reg_token}" \
             -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://ghcr.io/v2/augmentation-ai/augmem/manifests/0.3.1")"
+            "https://ghcr.io/v2/augmentation-ai/augmem/manifests/0.3.2")"
           media="$(jq -r '.mediaType // empty' "$manifest")"
           has_index=0
           if jq -e '.manifests' "$manifest" >/dev/null; then
@@ -184,7 +184,7 @@ jobs:
             code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
               -H "Authorization: Bearer ${token}" \
               -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-              "https://ghcr.io/v2/${name}/manifests/0.3.1")"
+              "https://ghcr.io/v2/${name}/manifests/0.3.2")"
             if [ "$code" = "200" ] && jq -e '.schemaVersion == 2' "$body" >/dev/null; then
               echo "anonymous manifest read returned HTTP 200"
               exit 0
@@ -215,7 +215,7 @@ jobs:
           code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
             -H "Authorization: Bearer ${token}" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-            "https://ghcr.io/v2/${name}/manifests/0.3.1")"
+            "https://ghcr.io/v2/${name}/manifests/0.3.2")"
           if [ "$code" != "200" ]; then
             echo "::error::anonymous manifest for ${IMAGE} returned HTTP ${code}. Publish will not run."
             exit 1
@@ -277,10 +277,10 @@ jobs:
     env:
       MCP_PUBLISHER_VERSION: v1.8.23
     steps:
-      - name: Checkout the released v0.3.1 tag
+      - name: Checkout the released v0.3.2 tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v0.3.1
+          ref: v0.3.2
           persist-credentials: false
 
       - name: Require the released server.json
@@ -294,7 +294,7 @@ jobs:
           fi
           jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
             .name == $name
-            and .version == "0.3.1"
+            and .version == "0.3.2"
             and .packages[0].registryType == "oci"
             and .packages[0].identifier == $image
           ' server.json >/dev/null

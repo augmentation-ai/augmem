@@ -31,7 +31,7 @@ jobs:
       - name: Build and verify the release pair before any artifact upload
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.3.1 ]]
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.3.2 ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           python3 -m venv "$RUNNER_TEMP/build"
           py="$RUNNER_TEMP/build/bin/python"
