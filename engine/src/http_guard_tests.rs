@@ -308,6 +308,39 @@ fn a_refusal_still_delivers_its_answer_when_a_big_body_is_in_flight() {
     assert_eq!(rig.nodes(), 0);
 }
 
+// The body arrives in pieces AFTER the server has decided to refuse: a server that closes at once answers the next
+// piece with RST, and the client then loses the 415 it was about to read. Reading the declared body prevents that.
+#[test]
+fn a_refusal_survives_a_body_that_keeps_arriving_after_it() {
+    let _g = serial();
+    let rig = Rig::new("guard-slowbody");
+    let policy = crate::http_auth::BindPolicy::loopback_default();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (store, idx) = (Arc::clone(&rig.store), Arc::clone(&rig.idx));
+    let rb = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let th = std::thread::spawn(move || {
+        let (s, _) = l.accept().unwrap();
+        let _ = handle_with_policy(&store, &idx, s, None, &rb, &policy);
+    });
+    let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let piece = vec![b'x'; 64 * 1024];
+    let total = 8 * piece.len();
+    c.write_all(
+        format!("POST /save HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: text/plain\r\nContent-Length: {total}\r\n\r\n").as_bytes(),
+    )
+    .unwrap();
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        c.write_all(&piece).expect("the server must still be reading the declared body");
+    }
+    let mut out = String::new();
+    let _ = c.read_to_string(&mut out);
+    th.join().unwrap();
+    assert!(out.starts_with("HTTP/1.1 415"), "the 415 was lost to a reset: {:?}", &out[..out.len().min(120)]);
+    assert_eq!(rig.nodes(), 0);
+}
+
 #[test]
 fn a_refusal_with_a_chunked_body_keeps_the_old_bounded_drain() {
     let _g = serial();
