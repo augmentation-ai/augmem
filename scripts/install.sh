@@ -320,6 +320,11 @@ resolve_primary_artifact() {
   # Priority 2: deterministic universal release artifacts listed in SHA256SUMS
   case "$PRODUCT" in
     augmem)
+      # From v0.3.1 every release ships the native engine per platform; the Python source archive has no engine,
+      # so falling back to it would print INSTALL_OK for an install that cannot run. Refuse instead.
+      if augmem_contract_version "$VERSION"; then
+        die "no native ${TARGET_TRIPLE} engine for augmem ${VERSION} in ${BASE_URL}/augmem/${VERSION}/SHA256SUMS: this release does not publish one for your platform, so nothing was installed (see https://github.com/augmentation-ai/augmem/releases/tag/${VERSION})" 2
+      fi
       for cand in "augmem-${ver_plain}.tar.gz" "augmem-${VERSION}.tar.gz"; do
         if sums_has_file "$sums_file" "$cand"; then
           ARTIFACT_NAME="$cand"
