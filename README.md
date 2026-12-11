@@ -42,7 +42,7 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 | **Binary footprint** | **`14,713,832 bytes` (`14.7 MB`)** stripped `augmem` inside the `v0.3.0` Linux `x86_64` archive (`augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`). Zero Python/Node runtime required |
 | **Idle RAM** | **`0 MB`** idle RAM when closed — zero background daemons, zero external vector DB |
 | **Store / record open** | **`1 ms`** lazy store/record opens |
-| **Active RAM** | **`8–25 MiB`** active RAM (measured across a five-account sample) |
+| **Active RAM** | **`~6.2 MiB`** `VmRSS` before encoder load; **`~547 MiB`** RSS after first `memory_save` (**`~1.06 GiB`** RSS / **`~1.55 GiB`** peak `VmHWM` during dense `memory_context` queries with default `nomic-embed-text-v1.5`; **`~6.0–9.8 MiB`** RSS with `AUGMEM_ENCODER=none`) |
 | **Exact dense scan** | **`~37 ms`** exact cosine scan at **`1.03M x 384`** vectors (zero ANN recall loss) |
 | **LLM calls in memory/retrieval** | **`0`** — purely deterministic BM25 + in-process Rust dense vectors (`candle`) |
 
