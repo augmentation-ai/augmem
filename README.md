@@ -37,7 +37,7 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 ```
 
 - **Cursor / Windsurf / Claude Desktop / Cline / Zed:** paste the 4-line JSON config from [INTEGRATIONS.md](INTEGRATIONS.md) or [`templates/`](templates/).
-- **macOS & Windows:** `scripts/fetch-models.sh` works natively on macOS (`shasum -a 256` / `python3` fallback), and `scripts/fetch-models.ps1` (`Get-FileHash -Algorithm SHA256`) supports Windows PowerShell. Build natively on macOS/Windows from source with `scripts/build.sh`. From the repository root the same build is `cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem` (there is no root `Cargo.toml`). Multi-platform archives are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed.
+- **macOS & Windows:** `scripts/fetch-models.sh` works natively on macOS (`shasum -a 256` / `python3` fallback), and `scripts/fetch-models.ps1` (`Get-FileHash -Algorithm SHA256`) supports Windows PowerShell. Build natively on macOS/Windows from source with `scripts/build.sh`. From the repository root the same build is `cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem` (there is no root `Cargo.toml`). Multi-platform archives are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
 
 ## Production Scale Efficiency (Measured)
 
@@ -134,7 +134,7 @@ PYTHONPATH=./python/src python3 examples/quickstart.py
 
 ### Option B: Build from Source (Linux, macOS, Windows)
 
-Needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and about 1 GB of disk. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed (the workflow does not run on ordinary pushes to `main`).
+Needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and about 1 GB of disk. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
 
 ```bash
 git clone https://github.com/augmentation-ai/augmem && cd augmem
