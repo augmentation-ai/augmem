@@ -503,7 +503,7 @@ class TypedRecordsSdkUnit(unittest.TestCase):
         import augmem
         from augmem import EngineError
 
-        self.assertEqual(augmem.__version__, "0.3.1")
+        self.assertEqual(augmem.__version__, "0.3.2")
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
