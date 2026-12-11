@@ -1,53 +1,54 @@
-# augmem (Python)
+# augmem for Python
 
-Use MCP over stdio for local access. Start `augmem --mcp --store ~/.augmem/memory.store` from your MCP client. It communicates over standard input and output without opening an HTTP listener.
+For local use, start with MCP over stdio. The native engine communicates with your MCP client over standard input and output. The Python SDK can also start a local engine or connect to its loopback HTTP endpoint.
 
-At-rest encryption is opt-in. To create an encrypted store, run `augmem keygen --out ~/.augmem/store.key` and add `--key-file ~/.augmem/store.key` when opening a new store. For an existing plaintext store, use `augmem rekey --store PATH --from-plaintext --new-key-file ~/.augmem/store.key` with the engine stopped. HTTP bearer authentication is also opt-in. For HTTP, start the engine with `--auth-token-file PATH` and configure the client with the same owner-readable token file.
+## Install the engine and fetch the model
 
+On a supported Linux or macOS platform, use a shell with curl and Python 3.9 or later. On Debian or Ubuntu, install the `python3-venv` package if Python cannot create a virtual environment. Run these commands in the same shell.
 
-Zero-dependency Python client for the augmem memory engine. The engine is a
-local Rust binary that listens on loopback only; this package starts it (or
-connects to one you already run) and gives you three calls:
+```bash
+mkdir -p "$HOME/.augmem"
+cd "$HOME/.augmem"
+curl -fsSL https://augmentationai.com/download/install.sh -o install.sh
+sh install.sh augmem --version v0.3.1 --prefix "$HOME/.local"
+export AUGMEM_BIN="$HOME/.local/bin/augmem"
+"$AUGMEM_BIN" --version
+export AUGMEM_MODELS="${AUGMEM_MODELS:-$HOME/.augmem/models}"
+bash "$HOME/.local/share/augmem/scripts/fetch-models.sh"
+```
 
-```python
+The fetch script verifies the Nomic model and tokenizer. If you already have both files under `nomic-embed-text-v1.5`, set `AUGMEM_MODELS` to its parent directory before running the commands.
+
+In your MCP client, select the executable at `$HOME/.local/bin/augmem` with arguments `--mcp --store $HOME/.augmem/memory.store`. Use absolute paths when the client does not expand shell variables.
+
+## Use the Python client
+
+```bash
+python3 -m venv "$HOME/.augmem/venv"
+"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.3.1
+"$HOME/.augmem/venv/bin/python" - <<'PYTHON'
+from pathlib import Path
 from augmem import Memory
 
-with Memory(store="./my.store") as mem:          # starts a local engine
-    mem.store("My dog Biscuit is a beagle.", namespace="user/pets")
-    for hit in mem.search("what breed is my dog?", k=3):
+with Memory(store=str(Path.home() / ".augmem" / "example.store")) as mem:
+    receipt = mem.store("My dog Biscuit is a beagle.", namespace="user/pets")
+    print(mem.retrieve(receipt.id).content)
+    for hit in mem.search("What breed is my dog?", k=3):
         print(hit.score, hit.text)
-    node = mem.retrieve(hit.id)                   # full record by id
+PYTHON
 ```
 
-Install from PyPI:
-
-```bash
-pip install augmem
-```
-
-Or install from a source checkout:
-
-```bash
-pip install ./python
-```
-
-The engine binary is found via `AUGMEM_BIN`, then `augmem`/`augmem-engine`
-on `PATH`, then `../target/release/augmem` in a source checkout. See the
-top-level README for building it, fetching the embedding model, and speaking
-MCP over stdio (`augmem --mcp`).
-
-Download the native engine for your platform and set `AUGMEM_BIN` to its
-executable path. [Engine downloads](https://augmentationai.com/download/)
-
-## License and commercial inquiries
-
-The SDK is available under AGPL-3.0-or-later. The distribution includes the
-license text. For commercial licensing inquiries, contact
-admin@augmentationai.com.
+At-rest encryption is opt-in. Create a key with `augmem keygen --out PATH` and pass `--key-file PATH` when opening a new store. For an existing plaintext store, stop the engine and use `augmem rekey --store STORE --from-plaintext --new-key-file PATH`. HTTP bearer authentication is also opt-in. Start the HTTP engine with `--auth-token-file PATH` and pass the same owner-readable file to `Memory` as `auth_token_file`.
 
 ## Typed records and Markdown
 
 The Python API includes `save_record`, `list_records`, `match_records`,
 `rate_record`, `import_markdown`, `export_markdown`, and `init_shim`.
 These helpers call a local engine that implements the corresponding commands.
-Check your engine with `augmem record --help` before using them.
+The 0.3.1 release engine supports the basic SDK example above. Typed operations require an engine with the corresponding typed command.
+
+## License and commercial inquiries
+
+The SDK is available under AGPL-3.0-or-later. The distribution includes the
+license text. For commercial licensing inquiries, contact
+admin@augmentationai.com.
