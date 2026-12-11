@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import shutil
 import socket
@@ -34,6 +35,38 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 class EngineError(RuntimeError):
     """Raised when the engine returns an error or cannot be reached."""
+
+
+_RETRY_AFTER_MIN_S = 0.05
+_RETRY_AFTER_MAX_S = 10.0
+_RETRY_AFTER_DEFAULT_S = 1.0
+
+
+def _validate_search_k(k: Any) -> int:
+    """Validate search top-k strictly as an integer >= 1 (matching engine v0.3.0)."""
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError("k must be an integer >= 1")
+    return k
+
+
+def _clamp_retry_after(raw: Any) -> float:
+    """Validate and clamp engine-supplied retry_after_s into [0.05, 10.0].
+
+    Falls back to 1.0 on missing, boolean, non-numeric, non-finite (NaN/Inf),
+    or negative values so a buggy engine reply cannot crash caller loops.
+    A JSON integer beyond float range clamps like any other large or negative value.
+    """
+    if raw is None or isinstance(raw, bool):
+        return _RETRY_AFTER_DEFAULT_S
+    if isinstance(raw, int):
+        raw = max(min(raw, int(_RETRY_AFTER_MAX_S)), -1)  # bound before float(): float(10**309) overflows
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return _RETRY_AFTER_DEFAULT_S
+    if not math.isfinite(val) or val < 0.0:
+        return _RETRY_AFTER_DEFAULT_S
+    return min(max(val, _RETRY_AFTER_MIN_S), _RETRY_AFTER_MAX_S)
 
 
 @dataclass
@@ -403,18 +436,25 @@ class Memory:
         body: Dict[str, Any] = {"namespace": namespace, "content": text}
         if actor:
             body["actor"] = actor
-        for _ in range(retries):
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 1:
+            raise ValueError("retries must be an integer >= 1")
+        out: Any = None
+        for attempt in range(retries):
             out = self._request("POST", "/save", body)
             if isinstance(out, dict) and out.get("retryable") and not out.get("saved"):
-                time.sleep(float(out.get("retry_after_s", 1)))
+                if attempt + 1 < retries:  # no sleep after the last attempt
+                    time.sleep(_clamp_retry_after(out.get("retry_after_s", _RETRY_AFTER_DEFAULT_S)))
                 continue
             return out
         raise EngineError(f"save did not complete: {out}")
 
     def search(self, query: str, k: int = 5, namespace: Optional[str] = None) -> List[Hit]:
         """Hybrid (BM25 + dense) search. Returns the top-k hits with their text."""
+        k = _validate_search_k(k)
         q = urllib.parse.urlencode({"q": query, "k": k + 1})
         rows = self._request("GET", f"/query?{q}") or []
+        if isinstance(rows, dict):  # a retryable error reply (e.g. warming_up), not a result list
+            raise EngineError(f"search not available yet: {rows.get('reason') or rows.get('error') or rows}")
         hits: List[Hit] = []
         for row in rows:
             node_id, score = (row[0], row[1]) if isinstance(row, list) else (row.get("id"), row.get("score", 0.0))

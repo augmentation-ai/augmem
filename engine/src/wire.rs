@@ -503,35 +503,178 @@ static ERA_CACHE: std::sync::OnceLock<
 /// EMPTY STORE: the era to save in when the index holds no vector yet. Store set-up (`substrate
 /// encode --only-missing`) writes the encoder's era record even when there is nothing to encode. If
 /// the store holds EXACTLY ONE era record, that is the era; with none, or with more than one
-/// (ambiguous), the answer is `None` and the save is refused as before. Only consulted when the
-/// index has no era, so a store that already holds vectors never reaches it.
-fn sole_store_era(store: &Arc<Mutex<Store>>) -> Option<crate::encode::EraId> {
-    let st = conn_guard::lock_store(
-        store,
-        std::time::Duration::from_millis(conn_guard::probe_wait_ms()),
-        &conn_guard::request_gone,
-    )
-    .ok()?;
-    sole_era_in(&st)
+/// (ambiguous), the save is refused as before (retryable). With none, the store is new and its first era
+/// is written (first_era_for_new_store). A lock or read failure is never mistaken for a new store. Only
+/// consulted when the index has no era, so a store that already holds vectors never reaches it.
+fn store_era_for_save(
+    store: &Arc<Mutex<Store>>,
+) -> Result<crate::encode::EraId, (u16, serde_json::Value)> {
+    let class = {
+        let st = conn_guard::lock_store(
+            store,
+            std::time::Duration::from_millis(conn_guard::probe_wait_ms()),
+            &conn_guard::request_gone,
+        )
+        .map_err(|_| {
+            save_fail(
+                503,
+                "store_unavailable",
+                "store busy, retry shortly".into(),
+                Some(5),
+            )
+        })?;
+        classify_store_eras(&st)
+    };
+    match class {
+        StoreEras::One(id) => Ok(id),
+        // a brand-new store: only now is an encoder opened (see first_era_for_new_store)
+        StoreEras::Zero => first_era_for_new_store(store),
+        StoreEras::Many | StoreEras::Unreadable => Err(unsettled_era_reply(&class)),
+    }
+}
+
+/// What the store's era records say, read under one store lock.
+enum StoreEras {
+    Zero,
+    One(crate::encode::EraId),
+    Many,
+    /// the meta table could not be read, or the single era record does not load and validate
+    Unreadable,
+}
+
+/// The retryable refusal for a store whose era is not settled: two or more era records (ambiguous, as before)
+/// or an unreadable one. Never "no_encoder": these stores are not new.
+fn unsettled_era_reply(class: &StoreEras) -> (u16, serde_json::Value) {
+    match class {
+        StoreEras::Unreadable => save_fail(
+            503,
+            "store_unavailable",
+            "era record unreadable".into(),
+            Some(5),
+        ),
+        _ => save_fail(
+            503,
+            "warming_up",
+            "index carries no era record".into(),
+            Some(5),
+        ),
+    }
+}
+
+fn classify_store_eras(st: &Store) -> StoreEras {
+    // Era keys come from the store directory, not a value scan: the native value scan silently skips rows whose
+    // page cannot be decoded, which would turn an unreadable era into "no era" (a new store).
+    let Ok(keys) = st.raw_keys("meta") else {
+        return StoreEras::Unreadable;
+    };
+    let found: Vec<&Vec<u8>> = keys
+        .iter()
+        .filter(|k| k.len() == 12 && k.starts_with(b"era:"))
+        .take(2)
+        .collect();
+    match found.as_slice() {
+        [] => StoreEras::Zero,
+        [key] => {
+            let mut id = [0u8; 8];
+            id.copy_from_slice(&key[4..]);
+            let id = crate::encode::EraId(id);
+            // Load and validate exactly as the save path will load it next. A listed era that reads as absent
+            // (an undecodable page) or fails to parse or validate is unreadable, never a new store.
+            match crate::encode::load_era(st, id) {
+                Ok(Some(_)) => StoreEras::One(id),
+                _ => StoreEras::Unreadable,
+            }
+        }
+        _ => StoreEras::Many,
+    }
+}
+
+/// First save on a store that has no era record yet: use the resident encoder if one is loaded, else open the configured
+/// one (it stays resident, so this save's encode does not load it twice), and write its era record durably. No encoder ->
+/// one clear, non-retryable refusal instead of a retry loop. Only called after the store was seen to hold NO era record.
+fn first_era_for_new_store(
+    store: &Arc<Mutex<Store>>,
+) -> Result<crate::encode::EraId, (u16, serde_json::Value)> {
+    let cell = RESIDENT_ENCODER.get_or_init(|| Mutex::new(None));
+    let era = {
+        let mut enc = cell.lock().map_err(|_| {
+            save_fail(
+                503,
+                "encoder_unavailable",
+                "encoder cache poisoned".into(),
+                Some(5),
+            )
+        })?;
+        if enc.is_none() {
+            let producer = format!("substrate/{} wire-save", env!("CARGO_PKG_VERSION"));
+            let opened = crate::encode::open_encoder(
+                crate::encode::EncoderChoice::from_env(),
+                &producer,
+                &crate::encode::now_utc(),
+            );
+            match opened {
+                Ok(Some(e)) => {
+                    let id = e.era().id();
+                    *enc = Some((id, e));
+                }
+                Ok(None) | Err(_) => {
+                    let why = match opened {
+                        Err(e) => e.to_string(),
+                        _ => "AUGMEM_ENCODER is none/off".into(),
+                    };
+                    // the first line only: the reason, not the encoder's full help text
+                    let why: String = why.lines().next().unwrap_or("").chars().take(160).collect();
+                    let (code, mut b) = save_fail(
+                        503,
+                        "no_encoder",
+                        format!(
+                            "this new store has no embedding model, so it cannot save yet ({why}). Run scripts/fetch-models.sh, \
+                             point AUGMEM_MODELS (or AUGMEM_MODEL_PATH and AUGMEM_TOKENIZER_PATH) at the models, then restart augmem"
+                        ),
+                        None,
+                    );
+                    b["retryable"] = serde_json::json!(false);
+                    b["requires_config"] = serde_json::json!(true);
+                    return Err((code, b));
+                }
+            }
+        }
+        match enc.as_ref() {
+            Some((_, e)) => e.era().clone(),
+            None => {
+                return Err(save_fail(
+                    503,
+                    "encoder_unavailable",
+                    "no encoder".into(),
+                    Some(5),
+                ))
+            }
+        }
+    };
+    let mut st = save_lock_store(store)?;
+    // recheck under the save lock: another save may have written the era meanwhile
+    let class = classify_store_eras(&st);
+    match class {
+        StoreEras::Zero => {
+            if let Err(e) = crate::encode::store_era(&mut st, &era) {
+                return Err(save_error_reply(
+                    "era record write failed",
+                    &e,
+                    save_store_write_poisoned(&st),
+                ));
+            }
+            Ok(era.id())
+        }
+        StoreEras::One(id) => Ok(id),
+        StoreEras::Many | StoreEras::Unreadable => Err(unsettled_era_reply(&class)),
+    }
 }
 
 fn sole_era_in(st: &Store) -> Option<crate::encode::EraId> {
-    let mut found: Vec<[u8; 8]> = Vec::new();
-    st.for_each_raw("meta", &mut |k, _v| {
-        if k.len() == 12 && k.starts_with(b"era:") {
-            let mut id = [0u8; 8];
-            id.copy_from_slice(&k[4..]);
-            found.push(id);
-        }
-        found.len() < 2
-    })
-    .ok()?;
-    if found.len() != 1 {
-        return None;
+    match classify_store_eras(st) {
+        StoreEras::One(id) => Some(id),
+        _ => None,
     }
-    let id = crate::encode::EraId(found[0]);
-    // The record must load and validate, exactly as the save path will load it next.
-    crate::encode::load_era(st, id).ok().flatten().map(|_| id)
 }
 
 fn era_cached(
@@ -3806,13 +3949,16 @@ fn route_inner(
             // EMPTY STORE: the index takes its era from the first vector it holds, so on a freshly
             // set-up store with no record yet it has none and the FIRST save was refused for ever.
             // The index lock is released above before the store is read.
-            let Some(era_id) = index_era.or_else(|| sole_store_era(store)) else {
-                return save_fail(
-                    503,
-                    "warming_up",
-                    "index carries no era record".into(),
-                    Some(5),
-                );
+            let era_id = match index_era {
+                Some(id) => id,
+                // No vector in the index yet: the store's era records decide. Exactly one -> use it; none (a new
+                // store opened by `augmem start`) -> record the era of the encoder that will encode this save, once;
+                // two or more, or unreadable -> refused, retryable, as before. Nothing else writes the first era for
+                // HTTP saves, so before this a new store refused its first save for ever as a fake warm-up.
+                None => match store_era_for_save(store) {
+                    Ok(id) => id,
+                    Err(reply) => return reply,
+                },
             };
             let era = match era_cached(store, era_id) {
                 Ok(era) => era,

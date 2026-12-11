@@ -1696,6 +1696,12 @@ impl Store {
         self.backend.iterate(table, f)
     }
 
+    /// Sorted keys of a table from the backend directory, without decoding values, so a key whose page
+    /// cannot be decoded is still listed (`for_each_raw` skips such rows on the native backend).
+    pub fn raw_keys(&self, table: &str) -> Result<Vec<Vec<u8>>> {
+        self.backend.keys(table)
+    }
+
     /// Cleanup/audit scans must surface corrupt rows instead of silently
     /// omitting directory entries whose native page cannot be decoded.
     pub fn for_each_raw_strict(
