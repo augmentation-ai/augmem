@@ -52,39 +52,58 @@ PY
   [ -n "$act_lc" ] && [ "$act_lc" = "$exp_lc" ]
 }
 
-fetch() { # repo revision file dest sha256
-  local repo="$1" rev="$2" file="$3" out="$4" sha="$5"
-  local dir="" tmp=""
-  validate_hf_base "$HF"
-  if [ -L "$out" ]; then
-    echo "Error: refusing to write model file through symlink: $out" >&2
+# One budget covers the whole invocation, including all retries and files.
+fetch_started=$SECONDS
+model_dir() {
+  local path="$1" parent
+  if [[ -L "$path" || ( -e "$path" && ! -d "$path" ) ]]; then
+    echo "Error: model path component is not a real directory: $path" >&2
     return 1
   fi
-  dir="$(dirname "$out")"
-  mkdir -p "$dir"
-  if sha256_verify "$sha" "$out"; then
-    echo "ok   $out"
-    return 0
-  fi
-  echo "get  $repo/$file@$rev"
-  tmp="$(mktemp "$dir/.fetch.XXXXXX")"
-  if ! curl -fL --proto =https --proto-redir =https --max-redirs 10 --connect-timeout 30 --retry 3 -o "$tmp" "$HF/$repo/resolve/$rev/$file"; then
-    rm -f "$tmp"
-    return 1
-  fi
-  if ! sha256_verify "$sha" "$tmp"; then
-    echo "SHA-256 mismatch for $file" >&2
-    rm -f "$tmp"
-    exit 1
-  fi
-  chmod 0644 "$tmp"
-  if [ -L "$out" ]; then
-    rm -f "$tmp"
-    echo "Error: refusing to write model file through symlink: $out" >&2
-    return 1
-  fi
-  mv -f "$tmp" "$out"
+  parent=$(dirname -- "$path")
+  if [[ "$parent" != "$path" ]]; then model_dir "$parent" || return 1; fi
+  if [[ ! -d "$path" ]]; then mkdir -- "$path" || [[ -d "$path" && ! -L "$path" ]] || return 1; fi
 }
+
+fetch() ( # repo revision file dest sha256
+  local repo="$1" rev="$2" file="$3" out="$4" sha="$5"
+  local dir leaf tmp budget remaining attempt downloaded=0
+  budget=${AUGMEM_FETCH_TIMEOUT:-900}
+  [[ "$budget" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "Invalid AUGMEM_FETCH_TIMEOUT (seconds)" >&2; return 2; }
+  validate_hf_base "$HF" || return
+  [[ "$out" == /* ]] || out="$PWD/$out"
+  dir=$(dirname -- "$out")
+  leaf="./$(basename -- "$out")"
+  model_dir "$dir" || return 1
+  cd -P -- "$dir" || return 1
+  if [[ -L "$leaf" || ( -e "$leaf" && ! -f "$leaf" ) ]]; then
+    echo "Error: model target must be a regular file: $out" >&2; return 1
+  fi
+  if sha256_verify "$sha" "$leaf"; then echo "ok   $out"; return 0; fi
+  tmp=$(mktemp ./.fetch.XXXXXXXX) || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+  echo "get  $repo/$file@$rev"
+  for ((attempt=1; attempt<=4; attempt++)); do
+    remaining=$((budget - SECONDS + fetch_started))
+    (( remaining > 0 )) || { echo "Model download timed out" >&2; return 1; }
+    if curl -fL --proto =https --proto-redir =https --max-redirs 10 --connect-timeout 30 \
+        --max-time "$remaining" -o "$tmp" "$HF/$repo/resolve/$rev/$file"; then
+      downloaded=1
+      break
+    fi
+  done
+  (( downloaded == 1 )) && sha256_verify "$sha" "$tmp" || { echo "Model transfer or digest failed: $file" >&2; return 1; }
+  chmod 0644 "$tmp" || return 1
+  [[ ! -L "$leaf" && ( ! -e "$leaf" || -f "$leaf" ) ]] || return 1
+  # GNU mv -T refuses a directory target. On BSD use rename(2) via Python
+  # so a directory can never receive the temporary file as a child.
+  if mv --version >/dev/null 2>&1; then
+    mv -fT -- "$tmp" "$leaf" || return 1
+  else
+    python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$leaf" || return 1
+  fi
+  model_dir "$dir" && [[ "$dir" -ef . ]] && sha256_verify "$sha" "$out" || { echo "Published model failed verification" >&2; return 1; }
+)
 
 if [ "${AUGMEM_FETCH_MODELS_LIB_ONLY:-0}" != "1" ]; then
   with_reranker=0

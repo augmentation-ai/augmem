@@ -4,6 +4,7 @@ The engine binds 127.0.0.1 only. This client never talks to any other host.
 """
 from __future__ import annotations
 
+import errno
 import ipaddress
 import json
 import math
@@ -11,11 +12,13 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -40,6 +43,40 @@ class EngineError(RuntimeError):
 _RETRY_AFTER_MIN_S = 0.05
 _RETRY_AFTER_MAX_S = 10.0
 _RETRY_AFTER_DEFAULT_S = 1.0
+
+
+class _EngineUnavailable(EngineError):
+    """The loopback service has not accepted a connection yet."""
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise EngineError("engine startup timed out")
+    return remaining
+
+
+@contextmanager
+def _store_lock(meta: Path, deadline: float):
+    # Keep the file: unlinking after unlock permits two different inodes to
+    # serve as the lock. The kernel releases this lock when a process exits.
+    with (meta / "bootstrap.lock").open("a+b") as lock:
+        while True:
+            _remaining(deadline)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                time.sleep(min(.05, _remaining(deadline)))
+        yield
 
 
 def _validate_search_k(k: Any) -> int:
@@ -92,6 +129,9 @@ def _find_binary() -> str:
         found = shutil.which(name)
         if found:
             return found
+    venv_bin = Path(sys.prefix) / ("Scripts/augmem.exe" if os.name == "nt" else "bin/augmem")
+    if venv_bin.is_file() and os.access(venv_bin, os.X_OK):
+        return str(venv_bin)
     here = Path(__file__).resolve()
     for parent in here.parents:
         for name in ("augmem",):
@@ -107,7 +147,7 @@ def default_engine_env(models_dir: Optional[str] = None) -> Dict[str, str]:
     """Environment for the nomic in-process encoder, from AUGMEM_MODELS or ./models."""
     root = Path(models_dir or os.environ.get("AUGMEM_MODELS", "models")).resolve()
     nomic = root / "nomic-embed-text-v1.5"
-    return {
+    defaults = {
         "AUGMEM_MODELS": str(root),
         "AUGMEM_ENCODER": "nomic",
         "AUGMEM_TEXT_RECIPE": "nomic",
@@ -115,14 +155,23 @@ def default_engine_env(models_dir: Optional[str] = None) -> Dict[str, str]:
         "AUGMEM_MODEL_PATH": str(nomic / "model.safetensors"),
         "AUGMEM_TOKENIZER_PATH": str(nomic / "tokenizer.json"),
     }
+    for key in defaults:
+        if key in os.environ and not (key == "AUGMEM_MODELS" and models_dir):
+            defaults[key] = os.environ[key]
+    return defaults
+
 
 
 BOOTSTRAP_NAMESPACE = "augmem/meta"
 _CLASSES = "# augmem default: every namespace is ambient\n"
 
 
-def _run(binary: str, args: List[str], env: Dict[str, str]) -> str:
-    out = subprocess.run([binary, *args], env=env, capture_output=True, text=True)
+def _run(binary: str, args: List[str], env: Dict[str, str], deadline: Optional[float] = None) -> str:
+    try:
+        out = subprocess.run([binary, *args], env=env, capture_output=True, text=True,
+                             timeout=None if deadline is None else _remaining(deadline))
+    except subprocess.TimeoutExpired as exc:
+        raise EngineError(f"engine startup timed out in {args[0]}") from exc
     if out.returncode != 0:
         raise EngineError(f"{' '.join(args[:1])} failed: {out.stderr[-2000:]}")
     return out.stdout
@@ -142,17 +191,19 @@ def _valid_profile(profile: Path, pin_file: Path) -> bool:
         return False
 
 
-def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, str]:
+def _ensure_profile(binary: str, env: Dict[str, str], meta: Path, deadline: Optional[float] = None) -> Dict[str, str]:
     """Write (once, atomically) the Nomic compatibility profile for the local weights."""
     profile = meta / "nomic-profile.json"
     pin_file = meta / "nomic-profile.blake3"
     if not _valid_profile(profile, pin_file):
-        tmp_profile = meta / f".nomic-profile.{os.getpid()}.tmp"
-        tmp_pin = meta / f".nomic-profile.blake3.{os.getpid()}.tmp"
-        try:
+        with tempfile.TemporaryDirectory(prefix=".profile-", dir=meta) as stage:
+            tmp_profile = Path(stage) / "profile.json"
+            tmp_pin = Path(stage) / "profile.blake3"
             try:
-                out = _run(binary, ["nomic-profile", "--out", str(tmp_profile)], env).strip().splitlines()
+                out = _run(binary, ["nomic-profile", "--out", str(tmp_profile)], env, deadline=deadline).strip().splitlines()
             except EngineError as exc:
+                if deadline is not None:
+                    _remaining(deadline)
                 model_path = env.get("AUGMEM_MODEL_PATH", "")
                 tok_path = env.get("AUGMEM_TOKENIZER_PATH", "")
                 missing = [p for p in (model_path, tok_path) if p and not Path(p).is_file()]
@@ -166,16 +217,12 @@ def _ensure_profile(binary: str, env: Dict[str, str], meta: Path) -> Dict[str, s
             if not out:
                 raise EngineError("nomic-profile produced no BLAKE3 pin")
             pin = out[-1].strip()
+            if len(pin) != 64 or any(c not in "0123456789abcdefABCDEF" for c in pin):
+                raise EngineError("nomic-profile produced an invalid BLAKE3 pin")
             tmp_pin.write_text(pin + "\n", encoding="utf-8")
+            pin_file.unlink(missing_ok=True)
             os.replace(tmp_profile, profile)
             os.replace(tmp_pin, pin_file)
-        finally:
-            for leftover in (tmp_profile, tmp_pin):
-                try:
-                    if leftover.exists():
-                        leftover.unlink()
-                except OSError:
-                    pass
     return {
         "AUGMEM_NOMIC_COMPATIBILITY": str(profile),
         "AUGMEM_NOMIC_COMPATIBILITY_BLAKE3": pin_file.read_text(encoding="utf-8").strip(),
@@ -202,7 +249,7 @@ def _harden_store_perms(path: Path) -> None:
         os.chmod(path, 0o600)
 
 
-def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path) -> None:
+def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path, deadline: Optional[float] = None) -> None:
     """Atomically seed and encode a brand-new store so an interrupted setup leaves no broken DB."""
     store.parent.mkdir(parents=True, exist_ok=True)
     conf = meta / "classes.conf"
@@ -215,31 +262,14 @@ def _bootstrap_store(binary: str, env: Dict[str, str], store: Path, meta: Path) 
         }) + "\n",
         encoding="utf-8",
     )
-    # Clean any stale staging files or directories left by a prior hard-killed first setup.
-    for stale in store.parent.glob(f".{store.name}.bootstrap*.tmp"):
-        try:
-            if stale.is_dir() and not stale.is_symlink():
-                shutil.rmtree(stale)
-            else:
-                stale.unlink()
-        except OSError:
-            pass
-    tmp_store = store.parent / f".{store.name}.bootstrap.{os.getpid()}.tmp"
-    try:
-        _run(binary, ["ingest", "--from", str(seed), "--store", str(tmp_store), "--conf", str(conf)], env)
-        _run(binary, ["encode", "--store", str(tmp_store)], env)
+    with tempfile.TemporaryDirectory(dir=store.parent, prefix=f".{store.name}.bootstrap.") as stage:
+        tmp_store = Path(stage) / "store"
+        _run(binary, ["ingest", "--from", str(seed), "--store", str(tmp_store), "--conf", str(conf)], env, deadline=deadline)
+        _run(binary, ["encode", "--store", str(tmp_store)], env, deadline=deadline)
         _harden_store_perms(tmp_store)
+        if deadline is not None:
+            _remaining(deadline)
         os.replace(tmp_store, store)
-    except BaseException:
-        try:
-            if tmp_store.exists():
-                if tmp_store.is_dir() and not tmp_store.is_symlink():
-                    shutil.rmtree(tmp_store)
-                else:
-                    tmp_store.unlink()
-        except OSError:
-            pass
-        raise
 
 
 def _assert_loopback_host(hostname: Optional[str], port: Optional[int]) -> None:
@@ -321,6 +351,9 @@ class Memory:
         auth_token: Optional[str] = None,
         auth_token_file: Optional[str] = None,
     ) -> None:
+        if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+            raise EngineError("startup_timeout must be finite and positive")
+        deadline = time.monotonic() + startup_timeout
         self._proc: Optional[subprocess.Popen] = None
         self._stderr = None
         self._auth_token: Optional[str] = _load_auth_token(auth_token, auth_token_file)
@@ -335,14 +368,21 @@ class Memory:
                 raise EngineError("pass store=PATH (new engine) or url=... (existing engine)")
             binary = binary or _find_binary()
             env = dict(os.environ)
-            env.update(default_engine_env(models_dir))
+            env.update(default_engine_env(models_dir or (extra_env or {}).get("AUGMEM_MODELS")))
             env.update(extra_env or {})
             store_path = Path(store).resolve()
             meta = Path(str(store_path) + ".augmem")
             meta.mkdir(parents=True, exist_ok=True)
-            env.update(_ensure_profile(binary, env, meta))
-            if not store_path.exists() or store_path.stat().st_size == 0:
-                _bootstrap_store(binary, env, store_path, meta)
+            with _store_lock(meta, deadline):
+                profile_keys = ("AUGMEM_NOMIC_COMPATIBILITY", "AUGMEM_NOMIC_COMPATIBILITY_BLAKE3")
+                provided = [key in env for key in profile_keys]
+                if any(provided) and not all(provided):
+                    raise EngineError("set both Nomic compatibility profile and BLAKE3 pin")
+                if not all(provided):
+                    env.update(_ensure_profile(binary, env, meta, deadline=deadline))
+                if not store_path.exists() or store_path.stat().st_size == 0:
+                    _bootstrap_store(binary, env, store_path, meta, deadline=deadline)
+            _remaining(deadline)
             port = _free_port()
             # stderr goes to a temp file, not a pipe, so a chatty engine can never block on a full pipe
             self._stderr = tempfile.TemporaryFile()
@@ -358,7 +398,14 @@ class Memory:
                 stderr=self._stderr,
             )
             self.url = f"http://127.0.0.1:{port}"
-        self._wait_ready(startup_timeout)
+        try:
+            self._wait_ready(deadline)
+        except BaseException:
+            if self._proc and self._proc.poll() is None:
+                self._proc.kill()
+                self._proc.wait()
+            self.close()
+            raise
 
     # -- lifecycle -----------------------------------------------------------
     def close(self) -> None:
@@ -409,12 +456,12 @@ class Memory:
                 return payload
             raise EngineError(f"{method} {path} -> HTTP {e.code}: {payload}") from None
         except (urllib.error.URLError, ConnectionError, socket.timeout) as e:
-            raise EngineError(f"engine unreachable at {self.url}: {e}") from None
+            raise _EngineUnavailable(f"engine unreachable at {self.url}: {e}") from None
         return json.loads(raw) if raw else None
 
-    def _wait_ready(self, timeout: float) -> None:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+    def _wait_ready(self, deadline: float) -> None:
+        while True:
+            remaining = _remaining(deadline)
             if self._proc and self._proc.poll() is not None:
                 err = ""
                 if self._stderr is not None:
@@ -422,12 +469,11 @@ class Memory:
                     err = self._stderr.read().decode(errors="replace")
                 raise EngineError(f"engine exited early: {err[-2000:]}")
             try:
-                if (self._request("GET", "/alive", timeout=2) or {}).get("alive"):
+                if (self._request("GET", "/alive", timeout=min(2, remaining)) or {}).get("alive"):
                     return
-            except EngineError:
+            except _EngineUnavailable:
                 pass
-            time.sleep(0.25)
-        raise EngineError("engine did not become ready in time")
+            time.sleep(min(.25, _remaining(deadline)))
 
     # -- public API ----------------------------------------------------------
     def store(self, text: str, namespace: str = "default", actor: Optional[str] = None,
