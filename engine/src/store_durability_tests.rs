@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod db2_store_tests {
+pub(crate) mod db2_store_tests {
     use super::*;
     use crate::augmemdb::db2_legacy::{tmp, LegacyModel};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,7 +38,7 @@ mod db2_store_tests {
 
     /// Flip one byte inside the LAST data page whose payload contains `needle` (breaks its CRC, keeps
     /// the directory entry, so a plain `get` says "absent" and a strict get says "unreadable").
-    fn corrupt_last_data_page_containing(file: &Path, needle: &[u8]) {
+    pub(crate) fn corrupt_last_data_page_containing(file: &Path, needle: &[u8]) {
         use crate::augmemdb::{page_decode, PAGE_LEN, T_DATA};
         let mut all = std::fs::read(file).unwrap();
         let mut hit = None;
