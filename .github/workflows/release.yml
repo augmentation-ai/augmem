@@ -52,8 +52,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Built on the oldest runner image we support: glibc 2.35, so the binary also runs on Debian 12 (glibc 2.36).
+          # ubuntu-24.04 (glibc 2.39) made v0.3.0 and v0.3.1 print "weak version GLIBC_2.39 not found" on Debian 12.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-24.04
+            os: ubuntu-22.04
             archive: tar.gz
             bin_name: augmem
           - target: x86_64-pc-windows-msvc
@@ -176,6 +178,16 @@ jobs:
           tar -xzf "dist/augmem-${TAG}-${TARGET}.tar.gz" -C "${VERIFY}"
           python3 scripts/smoke-release-bin.py --dir "${VERIFY}" --bin "${BIN_NAME}" --expect-version "${TAG}"
 
+      - name: Check the glibc floor (Linux)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check-glibc-floor.py --self-test
+          python3 scripts/check-glibc-floor.py --max 2.36 "target/${TARGET}/release/augmem"
+
       - name: Smoke test unpacked binary (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
@@ -225,6 +237,15 @@ jobs:
           (cd native && sha256sum -c ./*.sha256)
           mkdir -p "$RUNNER_TEMP/engine"
           tar -xzf "native/augmem-$TAG-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/engine"
+          # Stock Debian 12 (glibc 2.36), pinned by digest: the binary must start and print nothing on stderr.
+          debian12='debian@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75'
+          # Pull first: on a fresh runner "docker run" would print "Unable to find image ... locally" on stderr and fail the check below.
+          docker pull -q "$debian12" >/dev/null
+          for flag in --version --help; do
+            err="$(docker run --rm -v "$RUNNER_TEMP/engine:/e:ro" "$debian12" /e/augmem "$flag" 2>&1 >/dev/null)"
+            if [ -n "$err" ]; then echo "stderr on Debian 12 for augmem $flag: $err" >&2; exit 1; fi
+          done
+          [ "$(docker run --rm -v "$RUNNER_TEMP/engine:/e:ro" "$debian12" /e/augmem --version 2>/dev/null)" = "augmem ${TAG#v}" ]
           cd dist
           bash ../scripts/verify-python-release.sh
           wheel="augmem-${TAG#v}-py3-none-any.whl"
