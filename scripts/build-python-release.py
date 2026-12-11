@@ -10,7 +10,13 @@ import tarfile
 
 def main():
     source, output = map(Path, sys.argv[1:])
-    epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+    # Both the reviewer and the release runner build from the checked-out release commit.
+    epoch = int(
+        subprocess.check_output(
+            ["git", "-C", str(source), "show", "-s", "--format=%ct", "HEAD"], text=True
+        ).strip()
+    )
+    os.environ["SOURCE_DATE_EPOCH"] = str(epoch)
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise SystemExit("use an empty release directory")

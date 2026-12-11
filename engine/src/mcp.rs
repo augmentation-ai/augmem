@@ -916,55 +916,87 @@ fn memory_save(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> 
     let encoded = try_encode_mcp_saved(&mut st, &receipt);
     st.commit()
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("commit failed: {e}")))?;
-    let mut reply = json!({"id": id});
-    if !encoded {
-        reply["notice"] = json!("Saved words-only. For semantic search on future saves, run scripts/fetch-models.sh from the release directory and restart the MCP client.");
+    Ok(save_reply(id, encoded))
+}
+
+enum SaveEncoding {
+    Complete,
+    Partial { missing: usize, total: usize },
+    Lexical,
+}
+
+fn save_reply(id: u64, result: Result<SaveEncoding, String>) -> Value {
+    let retry = "With the models installed and the store closed, run augmem encode --store PATH --only-missing.";
+    match result {
+        Ok(SaveEncoding::Complete) => json!({
+            "id": id, "encoding": "complete", "notice": "Saved and encoded for semantic search."
+        }),
+        Ok(SaveEncoding::Partial { missing, total }) => json!({
+            "id": id, "encoding": "partial", "unencoded_chunks": missing,
+            "notice": format!("Saved. {missing} of {total} chunks lack a vector. {retry}")
+        }),
+        outcome => {
+            let mut reply = json!({
+                "id": id, "encoding": "lexical",
+                "notice": format!("Saved words-only. Run scripts/fetch-models.sh from the release directory to install models. {retry}")
+            });
+            if let Err(detail) = outcome {
+                reply["encoding_error"] = json!(detail);
+            }
+            reply
+        }
     }
-    Ok(reply)
 }
 
 static MCP_ENCODER: std::sync::OnceLock<Mutex<Option<Box<dyn crate::encode::Encoder>>>> =
     std::sync::OnceLock::new();
 
-fn try_encode_mcp_saved(st: &mut Store, receipt: &crate::store::WriteReceipt) -> bool {
+fn try_encode_mcp_saved(
+    st: &mut Store,
+    receipt: &crate::store::WriteReceipt,
+) -> Result<SaveEncoding, String> {
     let choice = crate::encode::EncoderChoice::from_env();
-    if choice != crate::encode::EncoderChoice::Nomic {
-        return false;
-    }
-    let Some(spec) = choice.spec() else {
-        return false;
-    };
-    if !spec.onnx_path().is_file() {
-        return false;
-    }
-    let target_ids: Vec<u64> = if receipt.chunk_ids.is_empty() {
-        vec![receipt.parent_id]
-    } else {
-        receipt.chunk_ids.clone()
-    };
-    let mut nodes: Vec<Node> = Vec::with_capacity(target_ids.len());
-    for tid in &target_ids {
-        if let Ok(Some(node)) = st.get_node(*tid) {
-            nodes.push(node);
-        }
-    }
-    if nodes.is_empty() {
-        return false;
+    if choice != crate::encode::EncoderChoice::Nomic
+        || !choice.spec().is_some_and(|s| s.onnx_path().is_file())
+    {
+        return Ok(SaveEncoding::Lexical);
     }
     let cell = MCP_ENCODER.get_or_init(|| Mutex::new(None));
-    let Ok(mut guard) = cell.lock() else {
-        return false;
-    };
+    let mut guard = cell
+        .lock()
+        .map_err(|_| "encoder lock unavailable".to_string())?;
     if guard.is_none() {
         let producer = format!("augmem/{} mcp-save", env!("CARGO_PKG_VERSION"));
-        match crate::encode::open_encoder(choice, &producer, &crate::encode::now_utc()) {
-            Ok(Some(enc)) => *guard = Some(enc),
-            _ => return false,
-        }
+        *guard = crate::encode::open_encoder(choice, &producer, &crate::encode::now_utc())
+            .map_err(|e| format!("could not open encoder: {e}"))?;
     }
     let Some(enc) = guard.as_mut() else {
-        return false;
+        return Ok(SaveEncoding::Lexical);
     };
+    let result = encode_saved_targets(st, receipt, enc.as_mut());
+    if result.is_err() {
+        *guard = None;
+    }
+    result
+}
+
+fn encode_saved_targets(
+    st: &mut Store,
+    receipt: &crate::store::WriteReceipt,
+    enc: &mut dyn crate::encode::Encoder,
+) -> Result<SaveEncoding, String> {
+    let targets = if receipt.chunk_ids.is_empty() {
+        std::slice::from_ref(&receipt.parent_id)
+    } else {
+        receipt.chunk_ids.as_slice()
+    };
+    let nodes: Vec<Node> = targets
+        .iter()
+        .filter_map(|id| st.get_node(*id).ok().flatten())
+        .collect();
+    if nodes.is_empty() {
+        return Ok(SaveEncoding::Lexical);
+    }
     let texts: Vec<String> = nodes
         .iter()
         .map(|node| {
@@ -972,24 +1004,39 @@ fn try_encode_mcp_saved(st: &mut Store, receipt: &crate::store::WriteReceipt) ->
         })
         .collect();
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-    let Ok(reps) = enc.encode(&refs) else {
-        *guard = None;
-        return false;
-    };
+    let reps = enc
+        .encode(&refs)
+        .map_err(|e| format!("could not encode saved chunks: {e}"))?;
     if reps.len() != nodes.len() {
-        return false;
+        return Err("encoder returned an unexpected number of vectors".into());
     }
-    let era = enc.era().clone();
+    let era = enc.era();
     let era_key = crate::encode::era_table_key(era.id());
-    if st.get_raw("meta", &era_key).ok().flatten().is_none() {
-        let _ = st.put_raw("meta", &era_key, era.canonical().as_bytes());
+    if st
+        .get_raw("meta", &era_key)
+        .map_err(|e| format!("could not read encoder era: {e}"))?
+        .is_none()
+    {
+        st.put_raw("meta", &era_key, era.canonical().as_bytes())
+            .map_err(|e| format!("could not write encoder era: {e}"))?;
     }
-    let mut encoded = false;
+    let mut written = 0;
     for (mut node, rep) in nodes.into_iter().zip(reps) {
         node.representation = Some(rep);
-        encoded |= st.put_node(&node).is_ok();
+        if st.put_node(&node).is_ok() {
+            written += 1;
+        }
     }
-    encoded
+    Ok(if written == targets.len() {
+        SaveEncoding::Complete
+    } else if written == 0 {
+        SaveEncoding::Lexical
+    } else {
+        SaveEncoding::Partial {
+            missing: targets.len() - written,
+            total: targets.len(),
+        }
+    })
 }
 
 /// `memory_query {query, limit?} -> {results: [...]}` over the REAL ranker
@@ -1321,6 +1368,56 @@ mod native_tools_tests {
         let _ = std::fs::remove_dir_all(&dir);
         let store = Store::open(&dir, 1).unwrap();
         (dir, Arc::new(Mutex::new(store)))
+    }
+
+    #[test]
+    fn save_reports_an_unreadable_chunk_and_counts_all_targets() {
+        let (dir, store) = fixture("partial-encoding");
+        let mut st = lock(&store);
+        let id = st.alloc_ids(1);
+        let node = Node::new(
+            id,
+            "fixture",
+            "A copper finch nested.",
+            "test",
+            node::Class::Memory,
+            "test",
+            1,
+        );
+        let mut receipt = st.put_document(&node, ChunkGeometry::default(), 1).unwrap();
+        let mut encoder = crate::encode::HashEncoder::new(8);
+        let report = |st: &mut Store,
+                      receipt: &crate::store::WriteReceipt,
+                      enc: &mut crate::encode::HashEncoder| {
+            save_reply(id, encode_saved_targets(st, receipt, enc))
+        };
+        st.commit().unwrap();
+        let mut read_only = Store::open_native_readonly_file(&st.snapshot_path().unwrap()).unwrap();
+        let failed = report(&mut read_only, &receipt, &mut encoder);
+        assert_eq!(failed["encoding"], "lexical");
+        assert!(failed["encoding_error"]
+            .as_str()
+            .unwrap()
+            .contains("write encoder era"));
+        drop(read_only);
+        assert_eq!(
+            report(&mut st, &receipt, &mut encoder)["encoding"],
+            "complete"
+        );
+        receipt.chunk_ids = vec![id, u64::MAX];
+        assert!(st.get_node(u64::MAX).unwrap().is_none());
+        let reply = report(&mut st, &receipt, &mut encoder);
+        assert_eq!(reply["encoding"], "partial");
+        assert_eq!(reply["unencoded_chunks"], 1);
+        assert!(reply["notice"].as_str().unwrap().contains("--only-missing"));
+        receipt.chunk_ids = vec![u64::MAX];
+        assert_eq!(
+            report(&mut st, &receipt, &mut encoder)["encoding"],
+            "lexical"
+        );
+        drop(st);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn response(
