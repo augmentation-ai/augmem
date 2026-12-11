@@ -26,7 +26,7 @@ use crate::store::StoreError as E;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-fn serial() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -780,7 +780,7 @@ fn route_validation_and_warming_replies_carry_the_contract() {
 // ------------------------------------------------------------------ fresh store: the first save must not hang for ever
 
 /// `augmem start` on a brand-new store: the startup index is built (current, no vectors) and the store has no era record.
-fn fresh_started_store(
+pub(super) fn fresh_started_store(
     tag: &str,
 ) -> (
     Arc<Mutex<Store>>,
@@ -798,7 +798,7 @@ fn fresh_started_store(
     (store, Arc::new(RwLock::new(Some((stamp, ix)))), dir)
 }
 
-fn set_resident(enc: Option<crate::encode::HashEncoder>) {
+pub(super) fn set_resident(enc: Option<crate::encode::HashEncoder>) {
     let cell = RESIDENT_ENCODER.get_or_init(|| Mutex::new(None));
     let mut g = cell.lock().unwrap_or_else(|e| e.into_inner());
     *g = enc.map(|e| {

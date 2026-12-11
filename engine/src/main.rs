@@ -35,6 +35,7 @@ mod eureka;
 mod evidence;
 mod fresh;
 mod http_auth;
+mod http_guard;
 mod hv;
 mod ident_split;
 mod index;

@@ -77,6 +77,17 @@ augmem rekey --store ~/.augmem/memory.store --old-keychain --new-keychain
 - **Protected:** Offline disk theft, unauthorized backup inspection, storage-layer tampering/swapping/replay, and accidental plaintext leaks on disk (zero record plaintext, table names, or keys appear in raw encrypted `store.mdbx` bytes).
 - **Not protected by at-rest encryption alone:** An attacker with root/memory access to the running engine process, or any local process reaching the unauthenticated loopback HTTP port while the engine is unlocked.
 
+## Local HTTP server and web pages
+
+`augmem start` listens on loopback only, and a loopback port is reachable by every web page you open. Since 0.3.2 the server therefore:
+
+- answers only the `Host` values of its own bound loopback address (`localhost`, `127.0.0.1`, `[::1]`, bare or with its port), which closes DNS rebinding;
+- refuses a request that carries an `Origin` header other than its own, and refuses duplicate `Host`, `Origin` or `Content-Type` headers and folded header lines;
+- requires `Content-Type: application/json` on every write (POST, PUT, PATCH, DELETE), so a web page cannot write with a no-preflight "simple" request;
+- sends no CORS (`Access-Control-*`) headers and answers no preflight.
+
+This guard does not replace the bearer token (`--auth-token-file`): a local process of your own user can still call an unauthenticated server. If you put a reverse proxy in front of a loopback server, it must pass the original `Host`.
+
 ## Design notes relevant to security
 
 - The engine binds **127.0.0.1 only**. It has no remote listener, no

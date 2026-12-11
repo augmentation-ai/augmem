@@ -32,6 +32,7 @@ pub mod envelope;
 pub mod eureka;
 pub mod evidence;
 pub mod http_auth;
+pub mod http_guard;
 pub mod hv;
 pub mod ident_split;
 pub mod index;

@@ -2227,6 +2227,9 @@ use save_reply::*;
 #[cfg(test)]
 #[path = "save_reply_tests.rs"]
 mod save_reply_tests;
+#[cfg(test)]
+#[path = "http_guard_tests.rs"]
+mod http_guard_tests;
 
 #[path = "fresh_ledger.rs"]
 mod fresh_ledger;
@@ -2704,6 +2707,22 @@ fn parse_request_line(line: &str) -> Option<(&str, &str)> {
 }
 // WIRE1-END request-line
 
+/// A refusal closes with the client's request body possibly unread; the kernel would then answer the
+/// peer's next packet with RST and could destroy the response before it is read. Best-effort drain
+/// under a short deadline, every error ignored (same idea as the RST-SHIELD in the /sources/ path).
+fn drain_unread<R: Read>(reader: &mut R, stream: &TcpStream) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+    let mut buf = [0u8; 4096];
+    let mut total = 0usize;
+    while total < 1_048_576 {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => total += n,
+        }
+    }
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+}
+
 fn handle(
     store: &Arc<Mutex<Store>>,
     idx: &Arc<std::sync::RwLock<Option<Served>>>,
@@ -2770,6 +2789,31 @@ fn handle_with_policy(
             );
         }
     };
+
+    // BROWSER GUARD (0.3.2), before any role gate or route: read the header block once, refuse a request a
+    // web page could have made (foreign Host/Origin, a write that is not application/json), then replay
+    // the exact block to the route handlers below, which drain it as they always did.
+    let headers_block = match drain_headers_keep(&mut reader) {
+        Ok(h) => h,
+        Err(e) => {
+            let (code, msg) = match e {
+                HeaderError::Io(io) => return Err(io),
+                HeaderError::Incomplete => (400, "incomplete request headers"),
+                HeaderError::TooLarge => (431, "request headers too large"),
+                HeaderError::TooMany => (431, "too many request headers"),
+            };
+            return respond(&mut stream, code, &serde_json::json!({ "error": msg }));
+        }
+    };
+    let http10 = line.trim_end().ends_with("HTTP/1.0");
+    let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
+    if let Err(r) = crate::http_guard::check(method, http10, &headers_block, policy.bind_ip, local_port) {
+        drain_unread(&mut reader, &stream);
+        return respond(&mut stream, r.code, &serde_json::json!({ "error": r.msg }));
+    }
+    let mut replay = headers_block.into_bytes();
+    replay.extend_from_slice(b"\r\n");
+    let mut reader = BufReader::new(std::io::Cursor::new(replay).chain(reader));
 
     // W3-P6 ROLE GATES, before any dispatch (incl. /sources/ and /ingest).
     // READ-ONLY FAILOVER (flag, checked per request): every write route is
@@ -8629,6 +8673,7 @@ fn respond(stream: &mut TcpStream, code: u16, body: &serde_json::Value) -> std::
         409 => "Conflict",
         411 => "Length Required",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         499 => "Client Closed Request",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
@@ -11619,7 +11664,7 @@ mod hangup_regress_tests {
         let mut clients = Vec::new();
         for _ in 0..n {
             let mut c = srv.connect();
-            write!(c, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            write!(c, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
             clients.push(c);
         }
         assert!(
@@ -11701,7 +11746,7 @@ mod hangup_regress_tests {
     #[test]
     fn hangup_mid_headers_releases_slot_and_fd() {
         hangup_partial(
-            b"GET /alive HTTP/1.1\r\nHost: x\r\nX-Partial: abc",
+            b"GET /alive HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Partial: abc",
             How::Rst,
         );
     }
@@ -11736,7 +11781,7 @@ mod hangup_regress_tests {
         let _settle = Settle(base_conns);
         let srv = Srv::start();
         let mut c = srv.connect();
-        write!(c, "GET /alive HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        write!(c, "GET /alive HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
         assert!(out.starts_with("HTTP/1.1 200"), "{out}");
@@ -11754,7 +11799,7 @@ mod hangup_regress_tests {
         let _settle = Settle(base_conns);
         let srv = Srv::start();
         let mut c = srv.connect();
-        write!(c, "GET /_hangup_test/slow HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        write!(c, "GET /_hangup_test/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
         c.shutdown(std::net::Shutdown::Write).unwrap(); // FIN right behind the request: nc -N / proxy style
         assert!(
             wait_until(5_000, || ENTERED.load(SeqCst) == 1),
@@ -11790,7 +11835,7 @@ mod hangup_regress_tests {
         let _settle = Settle(base_conns);
         let srv = Srv::start();
         let mut c = srv.connect();
-        write!(c, "GET /_hangup_test/slow HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        write!(c, "GET /_hangup_test/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
         assert!(
             wait_until(5_000, || ENTERED.load(SeqCst) == 1),
             "job started"
@@ -12493,7 +12538,7 @@ mod http_auth_wire_tests {
         // /ingest without token -> 401
         let r4 = roundtrip(
             policy_on.clone(),
-            "POST /ingest HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+            "POST /ingest HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
         );
         assert!(r4.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r4}");
 
@@ -12507,7 +12552,7 @@ mod http_auth_wire_tests {
         // /sources/status without token (when source_api disabled) -> 401
         let r6 = roundtrip(
             policy_on.clone(),
-            "POST /sources/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            "POST /sources/status HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\r\n",
         );
         assert!(r6.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r6}");
 
@@ -12597,7 +12642,7 @@ mod http_auth_wire_tests {
                 policy_on.clone(),
                 Some(Arc::clone(&api)),
                 &format!(
-                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{{}}"
+                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
                 ),
             );
             assert!(
@@ -12610,7 +12655,7 @@ mod http_auth_wire_tests {
                 policy_on.clone(),
                 Some(Arc::clone(&api)),
                 &format!(
-                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {principal_only}\r\nContent-Length: 2\r\n\r\n{{}}"
+                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {principal_only}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
                 ),
             );
             assert!(
@@ -12622,7 +12667,7 @@ mod http_auth_wire_tests {
                 policy_on.clone(),
                 Some(Arc::clone(&api)),
                 &format!(
-                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {http_secret}\r\nContent-Length: 2\r\n\r\n{{}}"
+                    "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {http_secret}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
                 ),
             );
             assert!(
@@ -12642,7 +12687,7 @@ mod http_auth_wire_tests {
             policy_other,
             Some(Arc::clone(&api)),
             &format!(
-                "POST /context HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {other_http_secret}\r\nContent-Length: 2\r\n\r\n{{}}"
+                "POST /context HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {other_http_secret}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
             ),
         );
         assert!(
