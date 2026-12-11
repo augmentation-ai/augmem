@@ -8,6 +8,19 @@ import zipfile
 
 CONTACT = "Augmentation AI <admin@augmentationai.com>"
 KEYWORDS = "augmem,memory,ai-agents,mcp,bm25,retrieval,local-first,scripted-tools"
+SUMMARY = 'Python client for the augmem local-first Rust memory engine (store, retrieve, search, typed records, scripted tools).'
+CLASSIFIERS = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 URLS = [
     "Homepage, https://augmentationai.com",
     "Documentation, https://augmentationai.com/docs/",
@@ -42,7 +55,8 @@ def check(dist):
     for package, data in [(wheel, wheel_metadata), (sdist, sdist_metadata)]:
         metadata = BytesParser().parsebytes(data, headersonly=True)
         for key, expected in [("Author-email", [CONTACT]), ("Maintainer-email", [CONTACT]),
-                              ("Project-URL", URLS), ("Keywords", [KEYWORDS])]:
+                              ("Project-URL", URLS), ("Keywords", [KEYWORDS]),
+                              ("Summary", [SUMMARY]), ("Classifier", CLASSIFIERS)]:
             actual = metadata.get_all(key, [])
             if key == "Keywords":
                 actual = [",".join(part.strip() for part in value.split(",")) for value in actual]
