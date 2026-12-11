@@ -9,13 +9,20 @@ description = "Python client for the augmem local memory engine (store / retriev
 readme = "README.md"
 license = { text = "AGPL-3.0-or-later" }
 requires-python = ">=3.9"
-authors = [{ name = "Augmentation AI" }]
+authors = [{ name = "Augmentation AI", email = "admin@augmentationai.com" }]
+maintainers = [{ name = "Augmentation AI", email = "admin@augmentationai.com" }]
+keywords = ["augmem", "memory", "ai-agents", "mcp", "bm25", "retrieval", "local-first", "scripted-tools"]
 dependencies = []
 classifiers = [
   "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
   "Programming Language :: Python :: 3",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+
+[project.urls]
+Homepage = "https://augmentationai.com"
+Documentation = "https://augmentationai.com/docs/"
+Download = "https://augmentationai.com/download/"
 
 [tool.setuptools.packages.find]
 where = ["src"]

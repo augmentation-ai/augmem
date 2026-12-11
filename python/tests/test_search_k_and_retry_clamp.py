@@ -51,12 +51,12 @@ class TestSearchKValidation(unittest.TestCase):
             raise AssertionError(f"unexpected path: {path}")
 
         mem._request = fake_request  # type: ignore[method-assign]
-        mem.retrieve = lambda node_id: nodes[int(node_id)]  # type: ignore[method-assign]
+        mem.retrieve = lambda node_id: augmem_client.Record.from_payload(nodes[int(node_id)], fallback_id=node_id)  # type: ignore[method-assign]
 
         hits = mem.search("hello", k=2, namespace="work")
         self.assertEqual(len(hits), 2)
         self.assertEqual([h.id for h in hits], [2, 3])
-        self.assertEqual(seen_paths, [("GET", "/query?q=hello&k=3")])
+        self.assertEqual(seen_paths, [("GET", "/query?q=hello&k=3&ns=work")])
 
 
 class TestStoreRetryAfterClamp(unittest.TestCase):
@@ -105,7 +105,7 @@ class TestStoreRetryAfterClamp(unittest.TestCase):
         with mock.patch.object(augmem_client.time, "sleep", side_effect=sleeps.append):
             receipt = mem.store("remember this", retries=10)
 
-        self.assertEqual(receipt, {"saved": True, "id": 42})
+        self.assertEqual(receipt.raw, {"saved": True, "id": 42})
         self.assertEqual(sleeps, [1.0, 1.0, 1.0, 1.0, 0.05, 10.0, 1.25])
 
 

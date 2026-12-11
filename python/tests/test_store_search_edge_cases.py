@@ -49,7 +49,7 @@ class TestStoreRetryEdges(unittest.TestCase):
         ok = {"saved": True, "id": 7}
         mem._request = mock.Mock(side_effect=[dict(WARMING), ok])  # type: ignore[method-assign]
         with mock.patch.object(augmem_client.time, "sleep"):
-            self.assertEqual(mem.store("hello", retries=5), ok)
+            self.assertEqual(mem.store("hello", retries=5).raw, ok)
 
 
 class TestHugeIntegerRetryAfter(unittest.TestCase):
@@ -66,7 +66,7 @@ class TestHugeIntegerRetryAfter(unittest.TestCase):
         huge = {"saved": False, "retryable": True, "reason": "warming_up", "retry_after_s": 10**309}
         mem._request = mock.Mock(side_effect=[huge, ok])  # type: ignore[method-assign]
         with mock.patch.object(augmem_client.time, "sleep") as sleep:
-            self.assertEqual(mem.store("hello", retries=2), ok)
+            self.assertEqual(mem.store("hello", retries=2).raw, ok)
         self.assertEqual(mem._request.call_count, 2)
         sleep.assert_called_once_with(10.0)
 
