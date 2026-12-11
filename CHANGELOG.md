@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+### Security
+
+- **The local HTTP server refuses requests a web page could have made.** `augmem start` (and the Python client's own server) answers only `Host` values for the address it is bound to (`localhost`, `127.0.0.1`, `[::1]`, with or without its port), refuses any request whose `Origin` is not the server's own, requires `Content-Type: application/json` on every write, and sends no `Access-Control-*` headers. Before this, a web page open in your browser could write a note with a `text/plain` POST to `/save`, and a DNS-rebinding name could read nodes and context. Reverse proxies in front of a loopback server must pass the original `Host`; a server bound to another address still needs its bearer token.
+- **`augmem init` writes hooks that cannot block your editor.** The 0.3.1 hooks called commands that do not exist and exited with status 2, which Claude Code treats as a blocking error. Each hook now runs `augmem --version`, prints nothing and always exits 0; the binary path is shell-quoted. Re-running `augmem init` removes the 0.3.1 hook entries and keeps every hook you wrote yourself.
+
 ## 0.3.1
 
 - Fresh stores report missing models immediately. Local MCP saves remain searchable by keyword and report when no vectors were written.

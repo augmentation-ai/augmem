@@ -116,8 +116,8 @@ fn init_all_four_clients_dry_run_idempotent_preserve_and_symlink_fail_closed() {
         assert!(mcp_txt.contains("/usr/local/bin/augmem"));
         assert!(mcp_txt.contains("AUGVAULT_SOCKET"));
         let hooks_txt = fs::read_to_string(root.join(hooks_file)).unwrap();
-        assert!(hooks_txt.contains("--compact-hook"));
-        assert!(hooks_txt.contains("--post-compact"));
+        assert!(!hooks_txt.contains("--compact-hook"), "0.3.1 hook flags are gone");
+        assert!(!hooks_txt.contains("--post-compact"));
 
         // Second pass must be 100% idempotent (0 changed, 3 unchanged)
         let out2 = Command::new(augmem_bin())

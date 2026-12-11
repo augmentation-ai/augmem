@@ -283,6 +283,59 @@ fn upsert_hook_event(hooks_map: &mut Map<String, Value>, event: &str, command: &
     }
 }
 
+/// POSIX single-quote a word for a hook command line: the shell sees exactly these bytes, whatever
+/// spaces, quotes, `$`, backticks or `;` the path holds.
+fn sh_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// The three hook commands `augmem init` writes (prompt, pre-tool, post-compact). 0.3.1 wrote
+/// `query --compact-hook`, `stats --quiet` and `query --post-compact`: none of those exists in the
+/// CLI, they exited 2, and Claude Code treats a hook exit of 2 as a blocking error. Until a real
+/// recall hook ships, each hook runs a command that exists (`--version`: no store access), prints
+/// nothing, and always exits 0, so a hook can never block a prompt or a tool call. Every word is
+/// shell-quoted (the 0.3.1 hooks put the store path in unquoted).
+fn hook_commands(opts: &InitOptions) -> (String, String, String) {
+    let cmd = format!(
+        "{} --version >/dev/null 2>&1 || true",
+        sh_quote(&opts.bin_path)
+    );
+    (cmd.clone(), cmd.clone(), cmd)
+}
+
+/// True for a hook command line that 0.3.1 generated and that cannot work (see [`hook_commands`]).
+fn is_legacy_broken_hook(command: &str) -> bool {
+    command.ends_with(" --compact-hook")
+        || command.ends_with(" --post-compact")
+        || (command.contains(" stats --store ") && command.ends_with(" --quiet"))
+}
+
+/// Removes exactly the 0.3.1 broken hook commands (flat `command` entries and `hooks[].command`
+/// entries), keeps every other hook, and drops a group only when removing them left it empty.
+fn drop_legacy_hooks(hooks_map: &mut Map<String, Value>) {
+    for arr in hooks_map.values_mut() {
+        let Some(items) = arr.as_array_mut() else {
+            continue;
+        };
+        items.retain_mut(|item| {
+            let flat = item.get("command").and_then(Value::as_str);
+            if flat.is_some_and(is_legacy_broken_hook) {
+                return false;
+            }
+            let Some(inner) = item.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = inner.len();
+            inner.retain(|h| {
+                !h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_legacy_broken_hook)
+            });
+            !(inner.is_empty() && before > 0)
+        });
+    }
+}
+
 fn merge_claude_hooks(existing: Option<&str>, opts: &InitOptions) -> Result<String, String> {
     let mut root = match existing {
         Some(raw) if !raw.trim().is_empty() => serde_json::from_str::<Value>(raw)
@@ -299,18 +352,8 @@ fn merge_claude_hooks(existing: Option<&str>, opts: &InitOptions) -> Result<Stri
         .as_object_mut()
         .ok_or_else(|| "settings.json hooks field must be an object".to_string())?;
 
-    let prompt_cmd = format!(
-        "{} query --store {} --compact-hook",
-        opts.bin_path, opts.store_path
-    );
-    let pretool_cmd = format!(
-        "{} stats --store {} --quiet",
-        opts.bin_path, opts.store_path
-    );
-    let compact_cmd = format!(
-        "{} query --store {} --post-compact",
-        opts.bin_path, opts.store_path
-    );
+    let (prompt_cmd, pretool_cmd, compact_cmd) = hook_commands(opts);
+    drop_legacy_hooks(hooks_map);
 
     upsert_hook_event(hooks_map, "UserPromptSubmit", &prompt_cmd);
     upsert_hook_event(hooks_map, "PreToolUse", &pretool_cmd);
@@ -344,18 +387,8 @@ fn merge_generic_hooks_json(
         .as_object_mut()
         .ok_or_else(|| "hooks.json hooks field must be an object".to_string())?;
 
-    let prompt_cmd = format!(
-        "{} query --store {} --compact-hook",
-        opts.bin_path, opts.store_path
-    );
-    let pretool_cmd = format!(
-        "{} stats --store {} --quiet",
-        opts.bin_path, opts.store_path
-    );
-    let compact_cmd = format!(
-        "{} query --store {} --post-compact",
-        opts.bin_path, opts.store_path
-    );
+    let (prompt_cmd, pretool_cmd, compact_cmd) = hook_commands(opts);
+    drop_legacy_hooks(hooks_map);
 
     upsert_hook_event(hooks_map, prompt_event, &prompt_cmd);
     upsert_hook_event(hooks_map, pretool_event, &pretool_cmd);
@@ -637,5 +670,133 @@ mod tests {
         assert!(ClientKind::parse("codex").is_ok());
         assert!(ClientKind::parse("windsurf").is_ok());
         assert!(ClientKind::parse("unknown-ide").is_err());
+    }
+
+    fn opts(bin: &str, store: &str) -> InitOptions {
+        InitOptions {
+            client: ClientKind::Claude,
+            root: PathBuf::from("/nonexistent-root"),
+            bin_path: bin.to_string(),
+            store_path: store.to_string(),
+            vault_socket: None,
+            dry_run: true,
+        }
+    }
+
+    fn sh(cmd: &str, cwd: &Path) -> (i32, String) {
+        let o = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+        )
+    }
+
+    fn all_hook_commands(settings: &str) -> Vec<String> {
+        let v: Value = serde_json::from_str(settings).unwrap();
+        let mut out = Vec::new();
+        for groups in v["hooks"].as_object().unwrap().values() {
+            for g in groups.as_array().unwrap() {
+                for h in g["hooks"].as_array().unwrap() {
+                    out.push(h["command"].as_str().unwrap().to_string());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sh_quote_round_trips_every_awkward_path_through_a_real_shell() {
+        let dir = std::env::temp_dir();
+        for w in [
+            "plain",
+            "with space",
+            "it's",
+            "a'b'c",
+            "$(touch PWNED)",
+            "`touch PWNED`",
+            "x; touch PWNED",
+            "x && touch PWNED",
+            "a\\b\"c\"",
+            "\u{e9}t\u{e9} \u{4e2d}\u{6587}",
+            "$HOME ${HOME} ~",
+            "*",
+        ] {
+            let (rc, out) = sh(&format!("printf %s {}", sh_quote(w)), &dir);
+            assert_eq!((rc, out.as_str()), (0, w), "{w:?}");
+        }
+        assert!(!dir.join("PWNED").exists());
+    }
+
+    #[test]
+    fn generated_hooks_exit_zero_print_nothing_and_never_run_the_paths() {
+        let cwd = std::env::temp_dir().join(format!("augmem-hooks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&cwd);
+        fs::create_dir_all(&cwd).unwrap();
+        for (bin, store) in [
+            ("/nonexistent/augmem", "/nonexistent/store"),
+            ("/nonexistent/augmem", "/tmp/x $(touch PWNED) 'q' ; touch PWNED2"),
+            ("/nonexistent/a b/augmem'; touch PWNED3; '", "/s"),
+            ("/bin/echo", "/s"), // a binary that exists and prints: the hook must still print nothing
+        ] {
+            let settings = merge_claude_hooks(None, &opts(bin, store)).unwrap();
+            let cmds = all_hook_commands(&settings);
+            assert_eq!(cmds.len(), 3);
+            for c in cmds {
+                let (rc, out) = sh(&c, &cwd);
+                assert_eq!((rc, out.as_str()), (0, ""), "{c}");
+                assert!(!c.contains("--compact-hook") && !c.contains("--post-compact") && !c.contains("--quiet"), "{c}");
+            }
+        }
+        for f in ["PWNED", "PWNED2", "PWNED3"] {
+            assert!(!cwd.join(f).exists(), "{f} was created by a hook command");
+        }
+        let _ = fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn rerunning_init_replaces_the_031_hooks_keeps_the_users_and_stays_idempotent() {
+        let old = r#"{"hooks":{
+          "UserPromptSubmit":[{"hooks":[{"type":"command","command":"/b/augmem query --store /s --compact-hook"}]},
+                              {"hooks":[{"type":"command","command":"echo mine"}]}],
+          "PreToolUse":[{"hooks":[{"type":"command","command":"/b/augmem stats --store /s --quiet"},
+                                  {"type":"command","command":"echo also mine"}]}],
+          "PostCompact":[{"hooks":[{"type":"command","command":"/b/augmem query --store /s --post-compact"}]}],
+          "Stop":[{"command":"/b/augmem query --store /s --post-compact"}]
+        },"theme":"dark"}"#;
+        let o = opts("/b/augmem", "/s");
+        let once = merge_claude_hooks(Some(old), &o).unwrap();
+        for gone in ["--compact-hook", "--post-compact", "stats --store", "--quiet"] {
+            assert!(!once.contains(gone), "{gone} still present:\n{once}");
+        }
+        for kept in ["echo mine", "echo also mine", "\"theme\": \"dark\""] {
+            assert!(once.contains(kept), "{kept} lost:\n{once}");
+        }
+        let cmds = all_hook_commands(&once);
+        assert_eq!(
+            cmds.iter().filter(|c| c.contains("--version")).count(),
+            3,
+            "one safe hook per event: {cmds:?}"
+        );
+        let twice = merge_claude_hooks(Some(&once), &o).unwrap();
+        assert_eq!(once, twice, "second run must be byte-identical");
+        // a group that held only the broken hook is gone, not left empty
+        let v: Value = serde_json::from_str(&once).unwrap();
+        assert!(v["hooks"]["Stop"].as_array().unwrap().is_empty());
+        // and no nested group is left with an empty hooks list (Claude Code would read that as a broken group)
+        for arr in v["hooks"].as_object().unwrap().values() {
+            for item in arr.as_array().unwrap() {
+                if let Some(inner) = item.get("hooks").and_then(Value::as_array) {
+                    assert!(!inner.is_empty(), "empty hook group left behind:\n{once}");
+                }
+            }
+        }
+        // the generic (cursor/windsurf) writer migrates the same way
+        let g = merge_generic_hooks_json(Some(old), &o, "beforeSubmitPrompt", "preToolUse", "preCompact").unwrap();
+        assert!(!g.contains("--compact-hook") && g.contains("echo mine"));
     }
 }
