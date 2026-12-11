@@ -1,6 +1,6 @@
 # Integrating `augmem` with MCP Clients (v0.3.1)
 
-`augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 3 tools: `memory_save`, `memory_query`, and `memory_context`. There is no background daemon (**0 MB idle RAM between sessions**), zero telemetry, and zero LLM calls mutating your stored records.
+`augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 3 tools: `memory_save`, `memory_query`, and `memory_context`. There is no background daemon (**no process left running between sessions**), zero telemetry, and zero LLM calls mutating your stored records.
 
 > **Zero-config hybrid dense+BM25:** Run `./scripts/fetch-models.sh` (Linux/macOS) or `.\scripts\fetch-models.ps1` (Windows PowerShell) once to download `nomic-embed-text-v1.5`. When `augmem --mcp --store ~/.augmem/memory.store` starts with no environment variables set, it automatically discovers `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <binary_dir>/models, ./models, ~/.augmem/models]` and enables full hybrid semantic + BM25 search out of the box.
 
