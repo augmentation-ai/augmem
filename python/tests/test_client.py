@@ -142,7 +142,7 @@ class FirstSetupRecovery(unittest.TestCase):
             calls = []
             fail_encode = True
 
-            def fake_run(binary, args, env):
+            def fake_run(binary, args, env, **kwargs):
                 calls.append(args[0])
                 if args[0] == "ingest":
                     Path(args[args.index("--store") + 1]).write_bytes(b"seeded-store")
@@ -168,7 +168,7 @@ class FirstSetupRecovery(unittest.TestCase):
                 fail_encode = False
                 _bootstrap_store("augmem", {}, store, meta)
                 self.assertTrue(store.exists())
-                self.assertFalse(orphan.exists())
+                self.assertTrue(orphan.exists())
                 if os.name == "posix":
                     self.assertEqual(store.stat().st_mode & 0o777, 0o600)
             finally:
@@ -186,7 +186,7 @@ class FirstSetupRecovery(unittest.TestCase):
             (meta / "nomic-profile.blake3").write_text("")
             expected_pin = "a" * 64
 
-            def fake_run(binary, args, env):
+            def fake_run(binary, args, env, **kwargs):
                 out_path = Path(args[args.index("--out") + 1])
                 out_path.write_text('{"model":"nomic","dim":768}\n')
                 return expected_pin + "\n"
@@ -334,6 +334,340 @@ class HttpAuthAndLoopbackHardening(unittest.TestCase):
         fake_loopback = [(2, 1, 6, "", ("127.0.0.1", 7500))]
         with mock.patch("socket.getaddrinfo", return_value=fake_loopback):
             _assert_loopback_host("localhost", 7500)
+
+
+def _v040_binary() -> str:
+    import subprocess as _subprocess
+
+    bin_path = os.environ.get("AUGMEM_BIN")
+    if not bin_path or not Path(bin_path).is_file():
+        return ""
+    res = _subprocess.run(
+        [bin_path, "record", "--help"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and "augmem record save" in (res.stdout + res.stderr):
+        return bin_path
+    return ""
+
+
+class TypedRecordsSdkUnit(unittest.TestCase):
+    def test_cli_wrappers_build_expected_args_and_parse_json(self):
+        import json
+        import augmem
+        import augmem.client as client_mod
+
+        calls = []
+
+        def fake_run(binary, args, env):
+            calls.append((binary, list(args), dict(env)))
+            if args[:2] == ["record", "save"]:
+                return json.dumps({
+                    "ok": True,
+                    "record": {
+                        "id": 42,
+                        "kind": "rule",
+                        "slug": "deploy-lock",
+                        "title": "Deploy lock",
+                        "scope": "project:demo",
+                        "triggers": ["deploy", "lock"],
+                        "supersedes": 12,
+                        "superseded_by": None,
+                        "body": "Take lock first.",
+                        "created_at": 1700000000,
+                        "feedback": {"helpful": 0, "harmful": 0, "used": 0},
+                        "score": {"learnloop_score": 0.575},
+                    },
+                })
+            if args[:2] == ["record", "list"]:
+                return json.dumps({
+                    "ok": True,
+                    "count": 1,
+                    "records": [{
+                        "id": 42,
+                        "kind": "rule",
+                        "slug": "deploy-lock",
+                        "title": "Deploy lock",
+                        "scope": "project:demo",
+                        "triggers": ["deploy"],
+                        "body": "Take lock first.",
+                    }],
+                })
+            if args[:2] == ["record", "match"]:
+                return json.dumps({
+                    "ok": True,
+                    "count": 1,
+                    "hits": [{
+                        "record": {
+                            "id": 42,
+                            "kind": "rule",
+                            "slug": "deploy-lock",
+                            "title": "Deploy lock",
+                            "scope": "project:demo",
+                            "triggers": ["deploy"],
+                            "body": "Take lock first.",
+                        },
+                        "matched_triggers": ["deploy"],
+                        "matched_discriminating_tokens": ["deploy"],
+                    }],
+                })
+            if args[:2] == ["record", "rate"]:
+                return json.dumps({
+                    "ok": True,
+                    "record": {
+                        "id": 42,
+                        "kind": "rule",
+                        "slug": "deploy-lock",
+                        "title": "Deploy lock",
+                        "scope": "project:demo",
+                        "body": "Take lock first.",
+                        "score": {"learnloop_score": 0.61},
+                    },
+                })
+            if args[0] == "import-md":
+                return json.dumps({"ok": True, "created": 2, "skipped": 0, "superseded": 0})
+            if args[0] == "export-md":
+                if "--out" in args:
+                    return json.dumps({"ok": True, "out": args[args.index("--out") + 1], "sha256": "a" * 64})
+                return "# augmem Typed Records Export\n"
+            if args[0] == "init":
+                return json.dumps({"ok": True, "written": ["AGENTS.md"]})
+            raise AssertionError(f"unexpected cli args: {args}")
+
+        orig_run = client_mod._run
+        orig_env_store = os.environ.get("AUGMEM_STORE")
+        os.environ["AUGMEM_STORE"] = "/tmp/should-be-stripped.store"
+        client_mod._run = fake_run
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                store = str(Path(tmp) / "test.store")
+                md_src = Path(tmp) / "RULES.md"
+                md_src.write_text("# Rule 1\nAlways verify.\n", encoding="utf-8")
+                out_md = Path(tmp) / "export.md"
+
+                rec = augmem.save_record(
+                    store,
+                    kind="rule",
+                    slug="deploy-lock",
+                    title="Deploy lock",
+                    body="Take lock first.",
+                    scope="project:demo",
+                    triggers=["deploy", "lock"],
+                    supersedes=12,
+                    actor="sdk:test",
+                    binary="/bin/fake-augmem",
+                )
+                self.assertEqual(rec.id, 42)
+                self.assertEqual(rec.supersedes, 12)
+                self.assertEqual(calls[-1][0], "/bin/fake-augmem")
+                self.assertNotIn("AUGMEM_STORE", calls[-1][2])
+                self.assertIn("--triggers", calls[-1][1])
+                self.assertIn("deploy,lock", calls[-1][1])
+
+                recs = augmem.list_records(
+                    store, kind="rule", scope="project:demo", include_superseded=True, binary="/bin/fake-augmem"
+                )
+                self.assertEqual(len(recs), 1)
+                self.assertIn("--include-superseded", calls[-1][1])
+
+                hits = augmem.match_records(store, "check deploy", scope="project:demo", limit=5, binary="/bin/fake-augmem")
+                self.assertEqual(len(hits), 1)
+                self.assertEqual(hits[0].matched_discriminating_tokens, ["deploy"])
+
+                rated = augmem.rate_record(store, 42, "helpful", actor="sdk:test", binary="/bin/fake-augmem")
+                self.assertAlmostEqual(rated.score["learnloop_score"], 0.61)
+
+                imp = augmem.import_markdown(store, md_src, kind="rule", scope="project:demo", dry_run=True, binary="/bin/fake-augmem")
+                self.assertEqual(imp["created"], 2)
+                self.assertIn("--dry-run", calls[-1][1])
+
+                md_text = augmem.export_markdown(store, kind="rule", scope="project:demo", binary="/bin/fake-augmem")
+                self.assertIn("Typed Records Export", md_text)
+
+                exp_rep = augmem.export_markdown(store, out=out_md, binary="/bin/fake-augmem")
+                self.assertEqual(exp_rep["out"], str(out_md))
+
+                shim = augmem.init_shim(tmp, store=store, targets=["AGENTS.md", "CLAUDE.md"], dry_run=True, binary="/bin/fake-augmem")
+                self.assertEqual(shim["written"], ["AGENTS.md"])
+                self.assertIn("--shim", calls[-1][1])
+                self.assertIn("AGENTS.md,CLAUDE.md", calls[-1][1])
+        finally:
+            client_mod._run = orig_run
+            if orig_env_store is None:
+                os.environ.pop("AUGMEM_STORE", None)
+            else:
+                os.environ["AUGMEM_STORE"] = orig_env_store
+
+    def test_validation_and_symlink_fail_closed(self):
+        import augmem
+        from augmem import EngineError
+
+        self.assertEqual(augmem.__version__, "0.3.1")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = root / "s.store"
+            real_md = root / "real.md"
+            real_md.write_text("# A\nBody\n", encoding="utf-8")
+            sym_md = root / "sym.md"
+            sym_md.symlink_to(real_md)
+            sym_store = root / "sym.store"
+            sym_store.symlink_to(store)
+            sym_dir = root / "sym_dir"
+            sym_dir.symlink_to(root)
+
+            with self.assertRaises(EngineError):
+                augmem.save_record(store, kind="bogus", slug="a", title="t", body="b", binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.save_record(store, kind="rule", slug="a", title="t", body="b", triggers="deploy", binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.save_record(store, kind="rule", slug="a", title="t", body="b", triggers=["ok,bad"], binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.save_record(store, kind="rule", slug="a", title="t", body="b", supersedes=True, binary="/bin/false")  # type: ignore[arg-type]
+            with self.assertRaises(EngineError):
+                augmem.match_records(store, "query", limit=0, binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.rate_record(store, 1, "invalid", binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.rate_record(store, True, "helpful", binary="/bin/false")  # type: ignore[arg-type]
+            with self.assertRaises(EngineError):
+                augmem.save_record(sym_store, kind="rule", slug="a", title="t", body="b", binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.save_record(sym_dir / "nested.store", kind="rule", slug="a", title="t", body="b", binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.import_markdown(store, sym_md, binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.import_markdown(store, root / "missing.md", binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.export_markdown(store, out=sym_md, binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.export_markdown(store, out=root, binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.init_shim(sym_dir, binary="/bin/false")
+            with self.assertRaises(EngineError):
+                augmem.init_shim(root, targets=[], binary="/bin/false")
+
+            base_rec = {"id": 1, "kind": "rule", "slug": "s", "title": "t", "scope": "global", "body": "b"}
+            for bad_patch in (
+                {"created_at": "not-an-int"},
+                {"created_at": True},
+                {"supersedes": "bad"},
+                {"feedback": ["not-a-dict"]},
+                {"score": "not-a-dict"},
+                {"triggers": "not-a-list"},
+            ):
+                with self.assertRaises(EngineError):
+                    augmem.TypedRecord.from_dict({**base_rec, **bad_patch})
+
+    def test_malformed_or_error_json_raises_engine_error(self):
+        import augmem
+        import augmem.client as client_mod
+        from augmem import EngineError
+
+        orig_run = client_mod._run
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                store = str(Path(tmp) / "err.store")
+                for bad_out in ("", "not-json", "[1, 2]", '{"ok": false, "error": "boom"}', '{"ok": true}'):
+                    client_mod._run = lambda b, a, e, out=bad_out: out
+                    with self.assertRaises(EngineError):
+                        augmem.list_records(store, binary="/bin/fake-augmem")
+        finally:
+            client_mod._run = orig_run
+
+
+class TypedRecordsLiveBinaryE2E(unittest.TestCase):
+    @unittest.skipUnless(_v040_binary(), "v0.4.0 augmem binary not configured via AUGMEM_BIN")
+    def test_end_to_end_typed_records_import_export_and_shim(self):
+        import augmem
+        import hashlib
+
+        bin_path = _v040_binary()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = root / "v040.store"
+
+            r1 = augmem.save_record(
+                store,
+                kind="rule",
+                slug="deploy-lock",
+                title="Acquire deploy lock before rollout",
+                scope="project:sdk-e2e",
+                triggers=["deploy", "deploy.lock"],
+                body="Always acquire DEPLOY.lock before deploying.",
+                binary=bin_path,
+            )
+            r2 = augmem.save_record(
+                store,
+                kind="rule",
+                slug="deploy-lock",
+                title="Acquire deploy lock with rollback receipt",
+                scope="project:sdk-e2e",
+                triggers=["deploy", "deploy.lock", "rollback"],
+                supersedes=r1.id,
+                body="Acquire DEPLOY.lock and write ROLLBACK.sh before rollout.",
+                binary=bin_path,
+            )
+            self.assertEqual(r2.supersedes, r1.id)
+
+            active = augmem.list_records(store, kind="rule", scope="project:sdk-e2e", binary=bin_path)
+            self.assertEqual([r.id for r in active], [r2.id])
+            all_recs = augmem.list_records(
+                store, kind="rule", scope="project:sdk-e2e", include_superseded=True, binary=bin_path
+            )
+            self.assertEqual(len(all_recs), 2)
+
+            # B1 stopword-only query returns zero hits; discriminating token matches r2.
+            stop_hits = augmem.match_records(store, "please help me check this now", scope="project:sdk-e2e", binary=bin_path)
+            self.assertEqual(stop_hits, [])
+            real_hits = augmem.match_records(store, "check DEPLOY.lock rollback gate", scope="project:sdk-e2e", binary=bin_path)
+            self.assertEqual(len(real_hits), 1)
+            self.assertEqual(real_hits[0].record.id, r2.id)
+
+            before_score = r2.score["learnloop_score"]
+            rated = augmem.rate_record(store, r2.id, "helpful", binary=bin_path)
+            self.assertGreater(rated.score["learnloop_score"], before_score)
+
+            # Deterministic Markdown import + idempotent repeat.
+            md_in = root / "NOTES.md"
+            md_in.write_text(
+                "# Runbook Alpha\nVerify checksums before shipping.\n\n"
+                "## Runbook Beta\nKeep staging isolated from live stores.\n",
+                encoding="utf-8",
+            )
+            imp1 = augmem.import_markdown(store, md_in, kind="runbook", scope="project:sdk-e2e", binary=bin_path)
+            self.assertEqual(imp1["created"], 2)
+            imp2 = augmem.import_markdown(store, md_in, kind="runbook", scope="project:sdk-e2e", binary=bin_path)
+            self.assertEqual(imp2["created"], 0)
+            self.assertEqual(imp2["superseded"], 0)
+
+            # Deterministic Markdown export (stdout + file mode, 2x byte-identical).
+            md1 = augmem.export_markdown(store, scope="project:sdk-e2e", binary=bin_path)
+            md2 = augmem.export_markdown(store, scope="project:sdk-e2e", binary=bin_path)
+            self.assertEqual(md1, md2)
+            self.assertIn("Acquire deploy lock with rollback receipt", md1)
+            out_file = root / "SNAPSHOT.md"
+            exp_rep = augmem.export_markdown(store, out=out_file, scope="project:sdk-e2e", binary=bin_path)
+            self.assertEqual(
+                hashlib.sha256(out_file.read_bytes()).hexdigest(),
+                exp_rep["sha256"],
+            )
+
+            # Compact bootstrap shim installation.
+            shim_dir = root / "workspace"
+            shim_dir.mkdir()
+            shim_rep = augmem.init_shim(
+                shim_dir,
+                store=store,
+                targets=["AGENTS.md", "CLAUDE.md", ".cursorrules"],
+                binary=bin_path,
+            )
+            self.assertTrue(shim_rep.get("ok"))
+            for name in ("AGENTS.md", "CLAUDE.md", ".cursorrules"):
+                txt = (shim_dir / name).read_text(encoding="utf-8")
+                self.assertLessEqual(len(txt.splitlines()), 12)
+                self.assertIn("augmem --mcp", txt)
 
 
 if __name__ == "__main__":

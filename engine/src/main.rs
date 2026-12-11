@@ -1071,7 +1071,12 @@ fn main() {
                     "encrypted": st.is_encrypted(),
                     "encoder": configured,
                     "encoder_era": era,
-                    "licence_blocker": encode::BLOCKER_ENC_LICENCE,
+                    "licence_blocker": match choice {
+                        encode::EncoderChoice::Granite => encode::BLOCKER_ENC_LICENCE,
+                        encode::EncoderChoice::Nomic => "nomic-embed-text-v1.5 weights are licensed under Apache-2.0. See MODELS.md for the adapter licence.",
+                        encode::EncoderChoice::None => "No encoder configured.",
+                        _ => "See MODELS.md for the selected encoder and tokenizer licences.",
+                    },
                     "backend": st.backend_name(),
                     "requested_store_path": store_path,
                 })

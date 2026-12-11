@@ -16,7 +16,7 @@ class CleanroomFirstRunUxTests(unittest.TestCase):
             meta = root / "demo.store.augmem"
             meta.mkdir(parents=True)
 
-            def fake_run(_binary, args, _env):
+            def fake_run(_binary, args, _env, **kwargs):
                 if args[0] == "ingest":
                     p = Path(args[args.index("--store") + 1])
                     p.mkdir(parents=True, exist_ok=True)
@@ -37,7 +37,7 @@ class CleanroomFirstRunUxTests(unittest.TestCase):
             meta = root / "single.dbf.augmem"
             meta.mkdir(parents=True)
 
-            def fake_run(_binary, args, _env):
+            def fake_run(_binary, args, _env, **kwargs):
                 if args[0] == "ingest":
                     p = Path(args[args.index("--store") + 1])
                     p.write_bytes(b"dbf-data")
@@ -56,7 +56,7 @@ class CleanroomFirstRunUxTests(unittest.TestCase):
             meta = root / "broken.store.augmem"
             meta.mkdir(parents=True)
 
-            def fake_run(_binary, args, _env):
+            def fake_run(_binary, args, _env, **kwargs):
                 if args[0] == "ingest":
                     p = Path(args[args.index("--store") + 1])
                     p.mkdir(parents=True, exist_ok=True)

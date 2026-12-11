@@ -39,8 +39,8 @@ Building from source remains supported on Rust `1.100.1+` via `scripts/build.sh`
 
 ## Companion Project & Optional Hosted Console
 
-- **VPQN `v0.1.1` (`https://github.com/augmentation-ai/VPQN`):** Self-hosted post-quantum overlay mesh written in Go `1.27.4` using user-space `tsnet`, stock `headscale`, fail-closed `derper`/`vpqn-admit` relays, hybrid `ML-KEM-768 + X25519` WireGuard PQ, and `X25519MLKEM768` PQ TLS (`--pq require`), licensed `AGPL-3.0`, explicitly **pre-external-audit**.
-- **Optional Hosted Augmentation AI Console (`https://augmentationai.com/pricing/`):** Self-hosted `augmem` and `VPQN` are free and open source (`AGPL-3.0`). Optional hosted Console plans: Starter `CAD $9.99/mo`, Pro `CAD $19.99/mo`, Unlimited `CAD $49.99/mo`, plus a Prepaid Usage Wallet from `CAD $10`.
+- **VPQN `v0.1.1` (`https://github.com/augmentation-ai/VPQN`):** Self-hosted post-quantum overlay mesh written in Go `1.27.4` using user-space `tsnet`, stock `headscale`, fail-closed `derper`/`vpqn-admit` relays, hybrid `ML-KEM-768 + X25519` WireGuard PQ, and `X25519MLKEM768` PQ TLS (`--pq require`), licensed `AGPL-3.0-or-later`, explicitly **pre-external-audit**.
+- **Optional Hosted Augmentation AI Console (`https://augmentationai.com/pricing/`):** Self-hosted `augmem` and `VPQN` are free and open source (`AGPL-3.0-or-later`). Optional hosted Console plans: Starter `CAD $9.99/mo`, Pro `CAD $19.99/mo`, Unlimited `CAD $49.99/mo`, plus a Prepaid Usage Wallet from `CAD $10`.
 
 ## Security
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Fresh stores report missing models immediately. Local MCP saves remain searchable by keyword and report when no vectors were written.
+- Concurrent Python clients coordinate startup per store. Release archives include model setup instructions and examples.
+
 ## 0.3.0 - 2026-12-08
 
 ### Native Skills, Client Bootstrap, Sibling Secret Vault & Clean-Room Hardening

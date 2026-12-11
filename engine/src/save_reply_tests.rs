@@ -776,3 +776,317 @@ fn route_validation_and_warming_replies_carry_the_contract() {
     drop(store);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ------------------------------------------------------------------ fresh store: the first save must not hang for ever
+
+/// `augmem start` on a brand-new store: the startup index is built (current, no vectors) and the store has no era record.
+fn fresh_started_store(
+    tag: &str,
+) -> (
+    Arc<Mutex<Store>>,
+    Arc<RwLock<Option<Served>>>,
+    std::path::PathBuf,
+) {
+    let (store, dir) = store_fixture(tag);
+    let (stamp, ix) = {
+        let st = store.lock().unwrap();
+        (
+            st.change_stamp().unwrap(),
+            crate::index::Index::build(&st).unwrap(),
+        )
+    };
+    (store, Arc::new(RwLock::new(Some((stamp, ix)))), dir)
+}
+
+fn set_resident(enc: Option<crate::encode::HashEncoder>) {
+    let cell = RESIDENT_ENCODER.get_or_init(|| Mutex::new(None));
+    let mut g = cell.lock().unwrap_or_else(|e| e.into_inner());
+    *g = enc.map(|e| {
+        let era = crate::encode::Encoder::era(&e).id();
+        (era, Box::new(e) as Box<dyn crate::encode::Encoder>)
+    });
+}
+
+#[test]
+fn first_save_on_a_fresh_store_writes_the_era_and_succeeds() {
+    let _g = serial();
+    let (store, idx, dir) = fresh_started_store("fresh-era");
+    assert!(
+        sole_era_in(&store.lock().unwrap()).is_none(),
+        "precondition: no era record"
+    );
+    let enc = crate::encode::HashEncoder::new(16);
+    let era_id = crate::encode::Encoder::era(&enc).id();
+    set_resident(Some(enc));
+    let (code, body) = route_save(
+        &store,
+        &idx,
+        &serde_json::json!({"namespace": "default", "content": "my dog is called Biscuit"}),
+    );
+    set_resident(None);
+    assert_eq!(
+        code, 200,
+        "first save on a fresh store must succeed, got {body}"
+    );
+    assert_eq!(body["saved"], serde_json::json!(true), "{body}");
+    assert!(body["id"].as_u64().unwrap_or(0) > 0, "{body}");
+    assert_eq!(
+        sole_era_in(&store.lock().unwrap()),
+        Some(era_id),
+        "the era record is durable after the first save"
+    );
+    // the second save takes the now-known era (no special path)
+    set_resident(Some(crate::encode::HashEncoder::new(16)));
+    let (code2, body2) = route_save(
+        &store,
+        &idx,
+        &serde_json::json!({"namespace": "default", "content": "the standup is at nine"}),
+    );
+    set_resident(None);
+    assert_eq!(
+        (code2, body2["saved"].clone()),
+        (200, serde_json::json!(true)),
+        "{body2}"
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn first_save_with_no_encoder_fails_once_and_says_what_to_do() {
+    let _g = serial();
+    let (store, idx, dir) = fresh_started_store("fresh-noenc");
+    set_resident(None);
+    let prev = std::env::var("AUGMEM_ENCODER").ok();
+    std::env::set_var("AUGMEM_ENCODER", "none");
+    let (code, body) = route_save(
+        &store,
+        &idx,
+        &serde_json::json!({"namespace": "default", "content": "my dog is called Biscuit"}),
+    );
+    match prev {
+        Some(v) => std::env::set_var("AUGMEM_ENCODER", v),
+        None => std::env::remove_var("AUGMEM_ENCODER"),
+    }
+    assert_eq!(body["saved"], serde_json::json!(false), "{body}");
+    assert_eq!(
+        body["reason"],
+        serde_json::json!("no_encoder"),
+        "not a fake warm-up: {body}"
+    );
+    assert_eq!(
+        body["retryable"],
+        serde_json::json!(false),
+        "a client must not retry for 5 minutes: {body}"
+    );
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("fetch-models"),
+        "actionable message: {body}"
+    );
+    assert!(
+        sole_era_in(&store.lock().unwrap()).is_none(),
+        "nothing written when no encoder opens"
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ------------------------------------------------------------------ fresh store: classify the store's eras BEFORE opening an encoder
+// (review of the first-save fix: an existing store must keep its old, retryable answers when no model is loaded)
+
+fn with_no_encoder<T>(f: impl FnOnce() -> T) -> T {
+    set_resident(None);
+    let prev = std::env::var("AUGMEM_ENCODER").ok();
+    std::env::set_var("AUGMEM_ENCODER", "none");
+    let out = f();
+    match prev {
+        Some(v) => std::env::set_var("AUGMEM_ENCODER", v),
+        None => std::env::remove_var("AUGMEM_ENCODER"),
+    }
+    out
+}
+
+/// Counts era keys from the store's directory, so an era whose page cannot be decoded still counts.
+fn era_records(st: &Store) -> usize {
+    st.raw_keys("meta")
+        .unwrap()
+        .iter()
+        .filter(|k| k.len() == 12 && k.starts_with(b"era:"))
+        .count()
+}
+
+#[test]
+fn existing_store_with_two_eras_and_no_model_stays_a_retryable_warm_up() {
+    let _g = serial();
+    let (store, idx, dir) = fresh_started_store("two-eras-noenc");
+    {
+        let mut st = store.lock().unwrap();
+        let a = crate::encode::HashEncoder::new(16);
+        let b = crate::encode::HashEncoder::new(32);
+        crate::encode::store_era(&mut st, crate::encode::Encoder::era(&a)).unwrap();
+        crate::encode::store_era(&mut st, crate::encode::Encoder::era(&b)).unwrap();
+        assert_eq!(era_records(&st), 2, "precondition: two era records");
+    }
+    let (_code, body) = with_no_encoder(|| {
+        route_save(
+            &store,
+            &idx,
+            &serde_json::json!({"namespace": "default", "content": "my dog is called Biscuit"}),
+        )
+    });
+    assert_eq!(body["saved"], serde_json::json!(false), "{body}");
+    assert_eq!(
+        body["reason"],
+        serde_json::json!("warming_up"),
+        "an existing store is not a new store: {body}"
+    );
+    assert_eq!(body["retryable"], serde_json::json!(true), "{body}");
+    assert_eq!(era_records(&store.lock().unwrap()), 2, "nothing written");
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unreadable_era_record_is_a_store_error_not_a_new_store() {
+    let _g = serial();
+    let (store, idx, dir) = fresh_started_store("bad-era");
+    {
+        let mut st = store.lock().unwrap();
+        st.put_raw(
+            "meta",
+            b"era:\x01\x02\x03\x04\x05\x06\x07\x08",
+            b"{not an era",
+        )
+        .unwrap();
+        st.commit().unwrap();
+        assert_eq!(
+            era_records(&st),
+            1,
+            "precondition: one (corrupt) era record"
+        );
+    }
+    // no model: must not claim "new store, fetch models"
+    let (_c1, b1) = with_no_encoder(|| {
+        route_save(
+            &store,
+            &idx,
+            &serde_json::json!({"namespace": "default", "content": "first"}),
+        )
+    });
+    assert_eq!(b1["saved"], serde_json::json!(false), "{b1}");
+    assert_ne!(b1["reason"], serde_json::json!("no_encoder"), "{b1}");
+    assert_eq!(b1["retryable"], serde_json::json!(true), "{b1}");
+    // with a model: must not write a second era next to the unreadable one
+    set_resident(Some(crate::encode::HashEncoder::new(16)));
+    let (_c2, b2) = route_save(
+        &store,
+        &idx,
+        &serde_json::json!({"namespace": "default", "content": "second"}),
+    );
+    set_resident(None);
+    assert_eq!(b2["saved"], serde_json::json!(false), "{b2}");
+    assert_eq!(
+        era_records(&store.lock().unwrap()),
+        1,
+        "no second era written"
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unreadable_native_era_page_is_a_retryable_store_error_with_no_writes() {
+    let _g = serial();
+    let (store, idx, dir) = fresh_started_store("bad-era-page");
+    let era_key = {
+        let mut st = store.lock().unwrap();
+        let enc = crate::encode::HashEncoder::new(16);
+        let id = crate::encode::Encoder::era(&enc).id();
+        crate::encode::store_era(&mut st, crate::encode::Encoder::era(&enc)).unwrap();
+        let mut key = b"era:".to_vec();
+        key.extend_from_slice(&id.0);
+        key
+    };
+    crate::store::db2_store_tests::corrupt_last_data_page_containing(
+        &dir.join("store.mdbx"),
+        &era_key,
+    );
+    {
+        let st = store.lock().unwrap();
+        assert!(
+            st.get_raw_strict("meta", &era_key).is_err(),
+            "setup: the era page is unreadable"
+        );
+        assert_eq!(
+            era_records(&st),
+            1,
+            "setup: the directory still lists the era"
+        );
+    }
+    let expect_store_error = |b: &serde_json::Value| {
+        assert_eq!(b["saved"], serde_json::json!(false), "{b}");
+        assert_eq!(b["reason"], serde_json::json!("store_unavailable"), "{b}");
+        assert_eq!(b["retryable"], serde_json::json!(true), "{b}");
+    };
+    // no model: must not answer "new store, fetch models"
+    let (_c1, b1) = with_no_encoder(|| {
+        route_save(
+            &store,
+            &idx,
+            &serde_json::json!({"namespace": "default", "content": "first"}),
+        )
+    });
+    expect_store_error(&b1);
+    // with a model: must not write a second era next to the unreadable one
+    set_resident(Some(crate::encode::HashEncoder::new(32)));
+    let (_c2, b2) = route_save(
+        &store,
+        &idx,
+        &serde_json::json!({"namespace": "default", "content": "second"}),
+    );
+    set_resident(None);
+    expect_store_error(&b2);
+    {
+        let st = store.lock().unwrap();
+        assert_eq!(era_records(&st), 1, "no second era written");
+        assert_eq!(st.node_ids().unwrap(), Vec::<u64>::new(), "no node written");
+    }
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn two_simultaneous_first_saves_write_exactly_one_era() {
+    let _g = serial();
+    let (store, idx, dir) = fresh_started_store("fresh-race");
+    set_resident(Some(crate::encode::HashEncoder::new(16)));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = (0..2)
+        .map(|i| {
+            let (s, x, b) = (store.clone(), idx.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                b.wait();
+                route_save(
+                    &s,
+                    &x,
+                    &serde_json::json!({"namespace": "default", "content": format!("save number {i}")}),
+                )
+            })
+        })
+        .collect();
+    let replies: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    set_resident(None);
+    for (code, body) in &replies {
+        assert_eq!(*code, 200, "both first saves succeed: {body}");
+    }
+    assert_eq!(
+        era_records(&store.lock().unwrap()),
+        1,
+        "exactly one era record"
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}
