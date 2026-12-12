@@ -16,7 +16,7 @@ We aim to acknowledge reports within 3 business days.
 | 0.2.x | no (never released; the 0.2.0 changes shipped in `v0.3.0`) |
 | 0.1.x | yes |
 
-The published GitHub Releases are [`v0.3.0`](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.0) and [`v0.1.0`](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0).
+See the release notes for [v0.3.2](RELEASE-NOTES-v0.3.2.md), [v0.3.1](RELEASE-NOTES-v0.3.1.md), [`v0.3.0`](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.0) and [`v0.1.0`](https://github.com/augmentation-ai/augmem/releases/tag/v0.1.0).
 
 ## Encryption at rest (`augmem.dbf v2` per-page AEAD)
 
@@ -79,7 +79,7 @@ augmem rekey --store ~/.augmem/memory.store --old-keychain --new-keychain
 
 ## Local HTTP server and web pages
 
-`augmem start` listens on loopback only, and a loopback port is reachable by every web page you open. Since 0.3.2 the server therefore:
+`augmem start` listens on loopback by default, and a loopback port is reachable by every web page you open. Since 0.3.2 the server therefore:
 
 - answers only the `Host` values of its own bound loopback address (`localhost`, `127.0.0.1`, `[::1]`, bare or with its port), which closes DNS rebinding;
 - refuses a request that carries an `Origin` header other than its own, and refuses duplicate `Host`, `Origin` or `Content-Type` headers and folded header lines;
@@ -90,7 +90,7 @@ This guard does not replace the bearer token (`--auth-token-file`): a local proc
 
 ## Design notes relevant to security
 
-- The engine binds **127.0.0.1 only**. It has no remote listener, no
+- The engine binds **127.0.0.1 by default**. It has no
   telemetry, no update check and makes no outbound network connections
   during normal operation (the `mods` developer subcommand connects to the
   `http://` URL you give it and does not restrict that URL to loopback).
@@ -105,11 +105,10 @@ This guard does not replace the bearer token (`--auth-token-file`): a local proc
 - The `vault-export` path redacts common credential shapes (cloud keys,
   tokens, private-key blocks). Test fixtures for that redactor are synthetic
   strings, not real credentials.
-- The loopback HTTP interface has **no authentication by default**, and does not validate
-  the `Host` or `Origin` headers on the server. Any process running as any local user, and
-  in principle a web page in a browser on the same machine (DNS rebinding),
-  can reach it when authentication is disabled. Do not run it unauthenticated on a
-  shared or multi-user host, and do not expose the port through a proxy or tunnel
+- The loopback HTTP interface has **no authentication by default**.
+  Since v0.3.2 the server validates `Host` and rejects foreign `Origin` headers.
+  Local processes can still connect without credentials when authentication is disabled.
+  Do not run it unauthenticated on a shared or multi-user host, and do not expose the port through a proxy or tunnel
   without authentication.
 - **Optional HTTP bearer token hardening:** Pass `--auth-token-file PATH` (optionally with
   `--generate-auth-token` to auto-generate a 256-bit `0600` hex token file on first run
@@ -120,8 +119,6 @@ This guard does not replace the bearer token (`--auth-token-file`): a local proc
   `Authorization` headers with `401 Unauthorized` (`WWW-Authenticate: Bearer`).
   Binding a non-loopback IP via `--bind` / `AUGMEM_BIND` is refused fail-closed unless an
   HTTP auth token is configured; numeric IP literals are required (hostnames such as
-  `localhost` are rejected at bind time). DNS-rebinding mitigation relies on this opt-in
-  bearer token plus client-side loopback resolution checks (there is no server-side
-  `Host`/`Origin` allowlist). The Python client accepts `auth_token=...` or
+  `localhost` are rejected at bind time). The Python client accepts `auth_token=...` or
   `auth_token_file=...` (or `AUGMEM_AUTH_TOKEN` / `AUGMEM_AUTH_TOKEN_FILE`) and verifies
   that `localhost` resolves exclusively to loopback addresses before connecting.

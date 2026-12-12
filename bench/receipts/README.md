@@ -1,4 +1,6 @@
-# Public Benchmark Receipts
+# Historical benchmark receipts
+
+For the December 12 hosted result of **98.0% (490/500)**, see the [current proof](../longmemeval-s-20261212/).
 
 This directory contains cryptographically pinned, machine-readable benchmark receipts for
 `augmem` alongside a standalone zero-dependency offline verifier.
@@ -50,23 +52,21 @@ python3 -m unittest -v bench/test_verify_receipts.py
   alone reproduces `94.60%`. Build your own adapter on top of `augmem`, or sign up at
   <https://augmentationai.com>.
 
-Per [MODELS.md](../../MODELS.md), this repository stores cryptographic SHA-256 commitments and
+Per [MODELS.md](../../MODELS.md), this historical directory stores cryptographic SHA-256 commitments and
 aggregate metrics only; it does not redistribute upstream dataset text, retrieved contexts,
 generated answers, or judge transcripts.
 
 ### 2. `augmem-v0.1.0-public-retrieval.receipt.json` — Standalone Public `v0.1.0` Retrieval
 
-- **Scope:** Standalone public `augmem v0.1.0` binary (`14,183,064 bytes`, `14.18 MB`, `0 MB` idle RAM) with only
+- **Scope:** Standalone public `augmem v0.1.0` binary with only
   the public `nomic-embed-text-v1.5` weights (`$0.00` API cost, zero LLM calls, zero
   proprietary adapter).
 - **Verified checks:**
-  - `examples/quickstart.py`: `3 / 3` PASS (`0 MB` idle RAM).
+  - `examples/quickstart.py`: `3 / 3` PASS.
   - Multi-session MCP `stdio` (`augmem --mcp`): cross-session save, additive supersession
-    recall, zero-keyword semantic recall, and honest abstention PASS (`0 MB` idle RAM between
-    sessions).
+    recall, zero-keyword semantic recall, and honest abstention PASS.
   - Sequential 10-question `bench/longmemeval_retrieval.py --limit 10 --k 10`:
-    `recall_any@10 = 10 / 10 (100.00%)`, `recall_all@10 = 10 / 10 (100.00%)`,
-    `p50 = 44.0 s`, `p95 = 47.5 s`, `0 MB` idle RAM after exit.
+    `recall_any@10 = 10 / 10 (100.00%)`, `recall_all@10 = 10 / 10 (100.00%)`.
   - 8-worker slice (`k = 10`): `recall_any@10 = 149 / 149 (100.00%)` across
     `single-session-user` (`64 / 64`), `multi-session` (`62 / 62`), and
     `single-session-preference` (`23 / 23`); flushed JSONL subset

@@ -1,6 +1,6 @@
 # Integrating `augmem` with MCP Clients (v0.3.2)
 
-`augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 3 tools: `memory_save`, `memory_query`, and `memory_context`. There is no background daemon (**0 MB idle RAM between sessions**), zero telemetry, and zero LLM calls mutating your stored records.
+`augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 3 tools: `memory_save`, `memory_query`, and `memory_context`. There is no background daemon, zero telemetry, and zero LLM calls mutating your stored records.
 
 > **Zero-config hybrid dense+BM25:** Run `./scripts/fetch-models.sh` (Linux/macOS) or `.\scripts\fetch-models.ps1` (Windows PowerShell) once to download `nomic-embed-text-v1.5`. When `augmem --mcp --store ~/.augmem/memory.store` starts with no environment variables set, it automatically discovers `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <binary_dir>/models, ./models, ~/.augmem/models]` and enables full hybrid semantic + BM25 search out of the box.
 
@@ -161,4 +161,4 @@ Every saved decision stays local on your disk with immutable provenance, and ano
 
 ## Open-Core Note
 
-Standalone open-source `augmem` runs 100% locally with open weights (`nomic-embed-text-v1.5`). Where standalone public `augmem` scores below our deployed `94.60%` (`91.0%` held-out) LongMemEval-S score, the rest of the lift comes from our proprietary in-house encoder adapter kept closed for now — **Build your own on top of augmem, or sign up at augmentationai.com.**
+Local retrieval uses public weights. The [hosted LongMemEval-S result](bench/longmemeval-s-20261212/) of **98.0% (490/500)** includes a private encoder adapter and a Claude reader, graded with the official script using `gpt-4o-2024-08-06`.

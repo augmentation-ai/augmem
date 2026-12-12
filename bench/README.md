@@ -23,7 +23,7 @@ Measures standalone open-source retrieval (`recall_any@k`) on LongMemEval-S with
    ```bash
    curl -fLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
    ```
-2. **Build the `augmem` release binary** (or download a prebuilt `v0.1.0` release binary and point `AUGMEM_BIN` at it):
+2. **Build the `augmem` release binary** (or download a prebuilt `v0.3.2` release binary and point `AUGMEM_BIN` at it):
    ```bash
    ./scripts/build.sh
    # Equivalent direct cargo command:
