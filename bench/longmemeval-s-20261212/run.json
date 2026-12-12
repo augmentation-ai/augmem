@@ -1,0 +1,26 @@
+{
+  "date": "2026-12-12",
+  "judge": "gpt-4o-2024-08-06",
+  "reader": "claude-opus-5-5",
+  "sha256": {
+    "batch_kit": "b7e25e6067bb261d14168f53296db792cb9a1466eff241c7e31061f3eccb1308",
+    "evaluate_qa.py": "ecce9c4c79dc89d99534ac17b383a5cbb5b9f0c69ee98adaf0684742e3d95251",
+    "preregistration": "8f9fbe3dae17d7bb1cef13aecbeffb34f02471802d869d6eace23acffdd9dc30",
+    "reader_kit": "2e0089b9e4495e3fb856bd9ff142513c819b16a2dbcafd9f5bd7215bf1db7eed"
+  },
+  "study": "miss-study",
+  "usd": {
+    "gate1": {
+      "judge_usd": "0.1541675",
+      "reader_usd": "26.865392"
+    },
+    "official": {
+      "judge_usd": "0.4490100",
+      "reader_usd": "83.781638"
+    },
+    "recheck": {
+      "judge_usd": "0.0233525",
+      "reader_usd": "3.541928"
+    }
+  }
+}
