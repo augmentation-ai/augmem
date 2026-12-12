@@ -42,7 +42,7 @@ libc = "0.2"
 # Historical LMDB tooling only. Default builds have no heed/LMDB dependency.
 # The explicit legacy-migration feature retains offline fixtures and recovery
 # utilities; the operational Store/CLI always uses native pages.
-heed = { version = "0.22", optional = true }
+heed = { version = "0.23", optional = true }
 
 # Serialisation of the node record and the wire. Writing a correct JSON parser is
 # a week that buys nothing; serde is the ecosystem's proven one.
