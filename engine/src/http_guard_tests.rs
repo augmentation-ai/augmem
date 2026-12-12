@@ -33,7 +33,12 @@ impl Rig {
     }
 
     fn nodes(&self) -> usize {
-        self.store.lock().unwrap().node_ids().map(|v| v.len()).unwrap_or(0)
+        self.store
+            .lock()
+            .unwrap()
+            .node_ids()
+            .map(|v| v.len())
+            .unwrap_or(0)
     }
 
     /// One request over a real socket. `req` gets the listening port to fill its Host / Origin.
@@ -107,14 +112,26 @@ fn the_sdk_shaped_save_and_reads_still_work() {
     });
     assert_eq!(c, 200, "{r}");
     assert_eq!(rig.nodes(), 1);
-    let id = serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["id"].as_u64().unwrap();
+    let id = serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["id"]
+        .as_u64()
+        .unwrap();
     for host in ["127.0.0.1:{p}", "localhost:{p}", "[::1]:{p}", "127.0.0.1"] {
-        let (c, r) = rig.open(|p| get(&format!("/node/{id}"), &format!("Host: {}\r\n", host.replace("{p}", &p.to_string()))));
+        let (c, r) = rig.open(|p| {
+            get(
+                &format!("/node/{id}"),
+                &format!("Host: {}\r\n", host.replace("{p}", &p.to_string())),
+            )
+        });
         assert_eq!(c, 200, "{host}: {r}");
         assert!(body_of(&r).contains("blue-heron-7731"), "{host}");
     }
     // a same-origin browser page (own Origin) is served too
-    let (c, _) = rig.open(|p| get("/alive", &format!("Host: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\n")));
+    let (c, _) = rig.open(|p| {
+        get(
+            "/alive",
+            &format!("Host: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\n"),
+        )
+    });
     assert_eq!(c, 200);
 }
 
@@ -148,10 +165,24 @@ fn cross_origin_text_plain_save_writes_nothing() {
 fn writes_need_application_json_even_without_an_origin() {
     let _g = serial();
     let rig = Rig::new("guard-ct");
-    for ct in ["Content-Type: text/plain\r\n", "", "Content-Type: application/x-www-form-urlencoded\r\n", "Content-Type: application/jsonp\r\n"] {
-        let (c, r) = rig.open(|p| post("/save", &format!("Host: 127.0.0.1:{p}\r\n{ct}"), &save_body("no json type")));
+    for ct in [
+        "Content-Type: text/plain\r\n",
+        "",
+        "Content-Type: application/x-www-form-urlencoded\r\n",
+        "Content-Type: application/jsonp\r\n",
+    ] {
+        let (c, r) = rig.open(|p| {
+            post(
+                "/save",
+                &format!("Host: 127.0.0.1:{p}\r\n{ct}"),
+                &save_body("no json type"),
+            )
+        });
         assert_eq!(c, 415, "{ct:?}: {r}");
-        assert!(r.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"), "{r}");
+        assert!(
+            r.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"),
+            "{r}"
+        );
     }
     assert_eq!(rig.nodes(), 0);
     let (c, r) = rig.open(|p| {
@@ -164,8 +195,22 @@ fn writes_need_application_json_even_without_an_origin() {
     assert_eq!(c, 200, "{r}");
     assert_eq!(rig.nodes(), 1);
     // the other POST routes sit behind the same gate (they refuse before the route runs)
-    for path in ["/ingest", "/context", "/relations-load", "/prune", "/retire", "/lock", "/channels"] {
-        let (c, r) = rig.open(|p| post(path, &format!("Host: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\n"), "{}"));
+    for path in [
+        "/ingest",
+        "/context",
+        "/relations-load",
+        "/prune",
+        "/retire",
+        "/lock",
+        "/channels",
+    ] {
+        let (c, r) = rig.open(|p| {
+            post(
+                path,
+                &format!("Host: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\n"),
+                "{}",
+            )
+        });
         assert_eq!(c, 415, "{path}: {r}");
     }
 }
@@ -175,16 +220,37 @@ fn rebinding_host_reads_nothing() {
     let _g = serial();
     let rig = Rig::new("guard-rebind");
     let (c, r) = rig.open(|p| {
-        post("/save", &format!("Host: 127.0.0.1:{p}\r\nContent-Type: application/json\r\n"), &save_body(SECRET_TEXT))
+        post(
+            "/save",
+            &format!("Host: 127.0.0.1:{p}\r\nContent-Type: application/json\r\n"),
+            &save_body(SECRET_TEXT),
+        )
     });
     assert_eq!(c, 200, "{r}");
-    let id = serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["id"].as_u64().unwrap();
-    for host in ["evil.example:{p}", "evil.example", "127.0.0.1.evil.example:{p}", "0.0.0.0:{p}", ""] {
-        for path in [format!("/node/{id}"), "/context?q=vault&k=3".to_string(), "/query?q=vault&k=3".to_string(), "/census".to_string()] {
+    let id = serde_json::from_str::<serde_json::Value>(body_of(&r)).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    for host in [
+        "evil.example:{p}",
+        "evil.example",
+        "127.0.0.1.evil.example:{p}",
+        "0.0.0.0:{p}",
+        "",
+    ] {
+        for path in [
+            format!("/node/{id}"),
+            "/context?q=vault&k=3".to_string(),
+            "/query?q=vault&k=3".to_string(),
+            "/census".to_string(),
+        ] {
             let (c, r) = rig.open(|p| {
                 let h = host.replace("{p}", &p.to_string());
                 // the attacker's page is on that name, so its Origin is that name too
-                let o = if h.is_empty() { String::new() } else { format!("Origin: http://{h}\r\n") };
+                let o = if h.is_empty() {
+                    String::new()
+                } else {
+                    format!("Origin: http://{h}\r\n")
+                };
                 get(&path, &format!("Host: {h}\r\n{o}"))
             });
             assert!(c == 400 || c == 403, "{host:?} {path}: {c} {r}");
@@ -207,9 +273,25 @@ fn no_cors_headers_and_preflight_is_refused() {
     });
     assert_eq!(c, 403, "{r}");
     for req in [
-        Box::new(|p: u16| get("/alive", &format!("Host: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\n"))) as Box<dyn FnOnce(u16) -> String>,
-        Box::new(|p: u16| get("/alive", &format!("Host: 127.0.0.1:{p}\r\nOrigin: http://evil.example\r\n"))),
-        Box::new(|p: u16| post("/save", &format!("Host: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\n"), "{}")),
+        Box::new(|p: u16| {
+            get(
+                "/alive",
+                &format!("Host: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\n"),
+            )
+        }) as Box<dyn FnOnce(u16) -> String>,
+        Box::new(|p: u16| {
+            get(
+                "/alive",
+                &format!("Host: 127.0.0.1:{p}\r\nOrigin: http://evil.example\r\n"),
+            )
+        }),
+        Box::new(|p: u16| {
+            post(
+                "/save",
+                &format!("Host: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\n"),
+                "{}",
+            )
+        }),
     ] {
         let (_, r) = rig.open(req);
         assert!(!r.to_ascii_lowercase().contains("access-control-"), "{r}");
@@ -223,7 +305,8 @@ fn a_token_does_not_let_a_foreign_origin_in() {
     let rig = Rig::new("guard-token");
     let secret = "deadbeefcafebabe0123456789abcdef";
     let tok = Arc::new(crate::http_auth::HttpAuthToken::from_raw(secret).unwrap());
-    let policy = crate::http_auth::BindPolicy::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(tok)).unwrap();
+    let policy =
+        crate::http_auth::BindPolicy::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(tok)).unwrap();
     let (c, r) = rig.send(policy.clone(), |p| {
         post(
             "/save",
@@ -250,16 +333,37 @@ fn a_token_does_not_let_a_foreign_origin_in() {
 fn whitespace_before_the_colon_is_a_400_and_never_reaches_a_route() {
     let _g = serial();
     let rig = Rig::new("guard-ows");
-    for line in ["Host : 127.0.0.1:{p}", "Host\t: 127.0.0.1:{p}", "Ho st: 127.0.0.1:{p}"] {
-        let (c, r) = rig.open(|p| get("/alive", &format!("{}\r\n", line.replace("{p}", &p.to_string()))));
+    for line in [
+        "Host : 127.0.0.1:{p}",
+        "Host\t: 127.0.0.1:{p}",
+        "Ho st: 127.0.0.1:{p}",
+    ] {
+        let (c, r) = rig.open(|p| {
+            get(
+                "/alive",
+                &format!("{}\r\n", line.replace("{p}", &p.to_string())),
+            )
+        });
         assert_eq!(c, 400, "{line:?}: {r}");
         // the same line next to a good Host must not slip through either
-        let (c, r) = rig.open(|p| get("/alive", &format!("Host: 127.0.0.1:{p}\r\n{}\r\n", line.replace("{p}", &p.to_string()))));
+        let (c, r) = rig.open(|p| {
+            get(
+                "/alive",
+                &format!(
+                    "Host: 127.0.0.1:{p}\r\n{}\r\n",
+                    line.replace("{p}", &p.to_string())
+                ),
+            )
+        });
         assert_eq!(c, 400, "{line:?} beside a good Host: {r}");
     }
     // a space-padded name on a write can not smuggle the JSON type either, and nothing is written
     let (c, r) = rig.open(|p| {
-        post("/save", &format!("Host: 127.0.0.1:{p}\r\nContent-Type : application/json\r\n"), &save_body("never written"))
+        post(
+            "/save",
+            &format!("Host: 127.0.0.1:{p}\r\nContent-Type : application/json\r\n"),
+            &save_body("never written"),
+        )
     });
     assert_eq!(c, 400, "{r}");
     assert_eq!(rig.nodes(), 0);
@@ -280,9 +384,14 @@ fn a_refusal_does_not_wait_when_nothing_more_is_coming() {
     let _g = serial();
     let rig = Rig::new("guard-nowait");
     // refused GET, no body at all
-    let (c, r, t) = timed(&rig, |p| format!("GET /alive HTTP/1.1\r\nHost: evil.example:{p}\r\n\r\n"));
+    let (c, r, t) = timed(&rig, |p| {
+        format!("GET /alive HTTP/1.1\r\nHost: evil.example:{p}\r\n\r\n")
+    });
     assert_eq!(c, 403, "{r}");
-    assert!(t < std::time::Duration::from_millis(100), "refused GET took {t:?}");
+    assert!(
+        t < std::time::Duration::from_millis(100),
+        "refused GET took {t:?}"
+    );
     // refused POST whose whole declared body has already arrived
     let body = save_body("not written");
     let (c, r, t) = timed(&rig, |p| {
@@ -292,7 +401,10 @@ fn a_refusal_does_not_wait_when_nothing_more_is_coming() {
         )
     });
     assert_eq!(c, 415, "{r}");
-    assert!(t < std::time::Duration::from_millis(100), "refused POST took {t:?}");
+    assert!(
+        t < std::time::Duration::from_millis(100),
+        "refused POST took {t:?}"
+    );
     assert_eq!(rig.nodes(), 0);
 }
 
@@ -304,7 +416,12 @@ fn a_refusal_still_delivers_its_answer_when_a_big_body_is_in_flight() {
     let (c, r) = rig.open(|p| {
         format!("POST /save HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{big}", big.len())
     });
-    assert_eq!(c, 415, "the 415 must survive the unread body (no RST): {}", &r[..r.len().min(200)]);
+    assert_eq!(
+        c,
+        415,
+        "the 415 must survive the unread body (no RST): {}",
+        &r[..r.len().min(200)]
+    );
     assert_eq!(rig.nodes(), 0);
 }
 
@@ -332,12 +449,17 @@ fn a_refusal_survives_a_body_that_keeps_arriving_after_it() {
     .unwrap();
     for _ in 0..8 {
         std::thread::sleep(std::time::Duration::from_millis(15));
-        c.write_all(&piece).expect("the server must still be reading the declared body");
+        c.write_all(&piece)
+            .expect("the server must still be reading the declared body");
     }
     let mut out = String::new();
     let _ = c.read_to_string(&mut out);
     th.join().unwrap();
-    assert!(out.starts_with("HTTP/1.1 415"), "the 415 was lost to a reset: {:?}", &out[..out.len().min(120)]);
+    assert!(
+        out.starts_with("HTTP/1.1 415"),
+        "the 415 was lost to a reset: {:?}",
+        &out[..out.len().min(120)]
+    );
     assert_eq!(rig.nodes(), 0);
 }
 
@@ -349,6 +471,9 @@ fn a_refusal_with_a_chunked_body_keeps_the_old_bounded_drain() {
         format!("POST /save HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
     });
     assert_eq!(c, 415, "{r}");
-    assert!(t < std::time::Duration::from_secs(2), "chunked refusal took {t:?}");
+    assert!(
+        t < std::time::Duration::from_secs(2),
+        "chunked refusal took {t:?}"
+    );
     assert_eq!(rig.nodes(), 0);
 }

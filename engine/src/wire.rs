@@ -2225,11 +2225,11 @@ fn kalm_recall_docs_q(
 
 use save_reply::*;
 #[cfg(test)]
-#[path = "save_reply_tests.rs"]
-mod save_reply_tests;
-#[cfg(test)]
 #[path = "http_guard_tests.rs"]
 mod http_guard_tests;
+#[cfg(test)]
+#[path = "save_reply_tests.rs"]
+mod save_reply_tests;
 
 #[path = "fresh_ledger.rs"]
 mod fresh_ledger;
@@ -2713,7 +2713,11 @@ fn parse_request_line(line: &str) -> Option<(&str, &str)> {
 /// declared length means reading that many bytes (never more than 1 MiB, never idle longer than 50 ms), and
 /// only a body of unknown size (chunked, repeated or unreadable Content-Length) falls back to the old
 /// best-effort drain to EOF under a 200 ms deadline. Every error is ignored.
-fn drain_unread<R: Read>(reader: &mut R, stream: &TcpStream, body: crate::http_guard::DeclaredBody) {
+fn drain_unread<R: Read>(
+    reader: &mut R,
+    stream: &TcpStream,
+    body: crate::http_guard::DeclaredBody,
+) {
     use crate::http_guard::DeclaredBody;
     const CAP: u64 = 1_048_576;
     let (want, idle_ms) = match body {
@@ -2818,8 +2822,14 @@ fn handle_with_policy(
     };
     let http10 = line.trim_end().ends_with("HTTP/1.0");
     let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
-    if let Err(r) = crate::http_guard::check(method, http10, &headers_block, policy.bind_ip, local_port) {
-        drain_unread(&mut reader, &stream, crate::http_guard::declared_body(&headers_block));
+    if let Err(r) =
+        crate::http_guard::check(method, http10, &headers_block, policy.bind_ip, local_port)
+    {
+        drain_unread(
+            &mut reader,
+            &stream,
+            crate::http_guard::declared_body(&headers_block),
+        );
         return respond(&mut stream, r.code, &serde_json::json!({ "error": r.msg }));
     }
     let mut replay = headers_block.into_bytes();
@@ -11810,7 +11820,11 @@ mod hangup_regress_tests {
         let _settle = Settle(base_conns);
         let srv = Srv::start();
         let mut c = srv.connect();
-        write!(c, "GET /_hangup_test/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        write!(
+            c,
+            "GET /_hangup_test/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )
+        .unwrap();
         c.shutdown(std::net::Shutdown::Write).unwrap(); // FIN right behind the request: nc -N / proxy style
         assert!(
             wait_until(5_000, || ENTERED.load(SeqCst) == 1),
@@ -11846,7 +11860,11 @@ mod hangup_regress_tests {
         let _settle = Settle(base_conns);
         let srv = Srv::start();
         let mut c = srv.connect();
-        write!(c, "GET /_hangup_test/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        write!(
+            c,
+            "GET /_hangup_test/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )
+        .unwrap();
         assert!(
             wait_until(5_000, || ENTERED.load(SeqCst) == 1),
             "job started"

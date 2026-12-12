@@ -67,7 +67,7 @@ pub fn check(
         };
         // RFC 9112 5.1: no whitespace between the field name and the colon. A server that trims it and a
         // proxy or parser that does not read the same request differently (a smuggling class), so refuse it.
-        if name.contains(|c| c == ' ' || c == '\t') {
+        if name.contains([' ', '\t']) {
             return Err(refuse(400, "whitespace in a header name is not accepted"));
         }
         let value = value.trim_matches(|c| c == ' ' || c == '\t');
@@ -137,7 +137,9 @@ pub fn declared_body(headers: &str) -> DeclaredBody {
     let mut lens: Vec<&str> = Vec::new();
     for raw in headers.split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let Some((name, value)) = line.split_once(':') else { continue };
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return DeclaredBody::Unknown;
         }
@@ -147,9 +149,10 @@ pub fn declared_body(headers: &str) -> DeclaredBody {
     }
     match lens.as_slice() {
         [] => DeclaredBody::Absent,
-        [one] if !one.is_empty() && one.bytes().all(|b| b.is_ascii_digit()) => {
-            one.parse().map(DeclaredBody::Len).unwrap_or(DeclaredBody::Unknown)
-        }
+        [one] if !one.is_empty() && one.bytes().all(|b| b.is_ascii_digit()) => one
+            .parse()
+            .map(DeclaredBody::Len)
+            .unwrap_or(DeclaredBody::Unknown),
         _ => DeclaredBody::Unknown,
     }
 }
@@ -162,8 +165,7 @@ fn is_loopback(ip: IpAddr) -> bool {
 fn loopback_host_ok(h: &str, local_port: u16) -> bool {
     LOOPBACK_NAMES.iter().any(|n| {
         h == *n
-            || h
-                .strip_prefix(n)
+            || h.strip_prefix(n)
                 .and_then(|r| r.strip_prefix(':'))
                 .is_some_and(|p| p == local_port.to_string())
     })
@@ -233,23 +235,49 @@ mod tests {
     #[test]
     fn header_names_are_case_insensitive_and_whitespace_before_the_colon_is_a_400() {
         assert_eq!(c("GET", "host: evil.example\r\n"), Err(403));
-        for line in ["HOST : evil.example", "Host : 127.0.0.1:7777", "Host\t: 127.0.0.1:7777", "Ho st: 127.0.0.1:7777"] {
+        for line in [
+            "HOST : evil.example",
+            "Host : 127.0.0.1:7777",
+            "Host\t: 127.0.0.1:7777",
+            "Ho st: 127.0.0.1:7777",
+        ] {
             assert_eq!(c("GET", &format!("{line}\r\n")), Err(400), "{line:?}");
-            assert_eq!(c("GET", &format!("Host: 127.0.0.1:7777\r\n{line}\r\n")), Err(400), "{line:?}");
+            assert_eq!(
+                c("GET", &format!("Host: 127.0.0.1:7777\r\n{line}\r\n")),
+                Err(400),
+                "{line:?}"
+            );
         }
-        for line in ["Origin : http://127.0.0.1:7777", "Content-Type : application/json", "X-Other : 1"] {
-            assert_eq!(c("GET", &format!("Host: 127.0.0.1:7777\r\n{line}\r\n")), Err(400), "{line:?}");
+        for line in [
+            "Origin : http://127.0.0.1:7777",
+            "Content-Type : application/json",
+            "X-Other : 1",
+        ] {
+            assert_eq!(
+                c("GET", &format!("Host: 127.0.0.1:7777\r\n{line}\r\n")),
+                Err(400),
+                "{line:?}"
+            );
         }
         assert_eq!(c("GET", "Host: 127.0.0.1\r\n\tfolded: x\r\n"), Err(400));
         assert_eq!(c("GET", "Host:\r\n evil.example\r\n"), Err(400));
-        assert_eq!(c("GET", "Host: 127.0.0.1\nOrigin: http://evil.example\n"), Err(403));
+        assert_eq!(
+            c("GET", "Host: 127.0.0.1\nOrigin: http://evil.example\n"),
+            Err(403)
+        );
     }
 
     #[test]
     fn origin_must_be_exactly_the_servers_own() {
         let h = "Host: 127.0.0.1:7777\r\n";
-        assert_eq!(c("GET", &format!("{h}Origin: http://127.0.0.1:7777\r\n")), Ok(()));
-        assert_eq!(c("GET", &format!("{h}Origin: HTTP://127.0.0.1:7777\r\n")), Ok(()));
+        assert_eq!(
+            c("GET", &format!("{h}Origin: http://127.0.0.1:7777\r\n")),
+            Ok(())
+        );
+        assert_eq!(
+            c("GET", &format!("{h}Origin: HTTP://127.0.0.1:7777\r\n")),
+            Ok(())
+        );
         for o in [
             "http://evil.example",
             "null",
@@ -262,7 +290,10 @@ mod tests {
             assert_eq!(c("GET", &format!("{h}Origin: {o}\r\n")), Err(403), "{o:?}");
         }
         assert_eq!(
-            c("GET", &format!("{h}Origin: http://127.0.0.1:7777\r\nOrigin: http://evil.example\r\n")),
+            c(
+                "GET",
+                &format!("{h}Origin: http://127.0.0.1:7777\r\nOrigin: http://evil.example\r\n")
+            ),
             Err(400)
         );
     }
@@ -274,15 +305,39 @@ mod tests {
             assert_eq!(c(m, h), Err(415), "{m} without a type");
             assert_eq!(c(m, &format!("{h}Content-Type: text/plain\r\n")), Err(415));
             assert_eq!(
-                c(m, &format!("{h}Content-Type: application/x-www-form-urlencoded\r\n")),
+                c(
+                    m,
+                    &format!("{h}Content-Type: application/x-www-form-urlencoded\r\n")
+                ),
                 Err(415)
             );
-            assert_eq!(c(m, &format!("{h}Content-Type: multipart/form-data; boundary=x\r\n")), Err(415));
-            assert_eq!(c(m, &format!("{h}Content-Type: application/jsonp\r\n")), Err(415));
-            assert_eq!(c(m, &format!("{h}Content-Type: application/json\r\n")), Ok(()));
-            assert_eq!(c(m, &format!("{h}content-type: Application/JSON; charset=utf-8\r\n")), Ok(()));
             assert_eq!(
-                c(m, &format!("{h}Content-Type: application/json\r\nContent-Type: text/plain\r\n")),
+                c(
+                    m,
+                    &format!("{h}Content-Type: multipart/form-data; boundary=x\r\n")
+                ),
+                Err(415)
+            );
+            assert_eq!(
+                c(m, &format!("{h}Content-Type: application/jsonp\r\n")),
+                Err(415)
+            );
+            assert_eq!(
+                c(m, &format!("{h}Content-Type: application/json\r\n")),
+                Ok(())
+            );
+            assert_eq!(
+                c(
+                    m,
+                    &format!("{h}content-type: Application/JSON; charset=utf-8\r\n")
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                c(
+                    m,
+                    &format!("{h}Content-Type: application/json\r\nContent-Type: text/plain\r\n")
+                ),
                 Err(400)
             );
         }
@@ -304,20 +359,38 @@ mod tests {
     #[test]
     fn a_non_loopback_bind_skips_the_name_list_but_keeps_the_other_rules() {
         let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 7));
-        assert_eq!(check("GET", false, "Host: augmem.lan:7777\r\n", ip, PORT), Ok(()));
         assert_eq!(
-            check("GET", false, "Host: augmem.lan:7777\r\nOrigin: http://evil.example\r\n", ip, PORT)
-                .map_err(|r| r.code),
+            check("GET", false, "Host: augmem.lan:7777\r\n", ip, PORT),
+            Ok(())
+        );
+        assert_eq!(
+            check(
+                "GET",
+                false,
+                "Host: augmem.lan:7777\r\nOrigin: http://evil.example\r\n",
+                ip,
+                PORT
+            )
+            .map_err(|r| r.code),
             Err(403)
         );
         assert_eq!(
-            check("POST", false, "Host: augmem.lan:7777\r\nContent-Type: text/plain\r\n", ip, PORT)
-                .map_err(|r| r.code),
+            check(
+                "POST",
+                false,
+                "Host: augmem.lan:7777\r\nContent-Type: text/plain\r\n",
+                ip,
+                PORT
+            )
+            .map_err(|r| r.code),
             Err(415)
         );
         // an IPv6 loopback bind keeps the loopback list
         let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
-        assert_eq!(check("GET", false, "Host: evil.example\r\n", v6, PORT).map_err(|r| r.code), Err(403));
+        assert_eq!(
+            check("GET", false, "Host: evil.example\r\n", v6, PORT).map_err(|r| r.code),
+            Err(403)
+        );
     }
 
     #[test]
@@ -328,10 +401,20 @@ mod tests {
         assert_eq!(declared_body("Content-Length: 0\r\n"), Len(0));
         assert_eq!(declared_body("content-length:  42 \r\n"), Len(42));
         assert_eq!(declared_body("Transfer-Encoding: chunked\r\n"), Unknown);
-        assert_eq!(declared_body("Content-Length: 5\r\nTransfer-Encoding: chunked\r\n"), Unknown);
-        assert_eq!(declared_body("Content-Length: 5\r\nContent-Length: 5\r\n"), Unknown);
+        assert_eq!(
+            declared_body("Content-Length: 5\r\nTransfer-Encoding: chunked\r\n"),
+            Unknown
+        );
+        assert_eq!(
+            declared_body("Content-Length: 5\r\nContent-Length: 5\r\n"),
+            Unknown
+        );
         for bad in ["", "-1", "+5", "5x", "0x10", "99999999999999999999999999"] {
-            assert_eq!(declared_body(&format!("Content-Length: {bad}\r\n")), Unknown, "{bad:?}");
+            assert_eq!(
+                declared_body(&format!("Content-Length: {bad}\r\n")),
+                Unknown,
+                "{bad:?}"
+            );
         }
     }
 

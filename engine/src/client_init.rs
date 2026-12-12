@@ -739,7 +739,10 @@ mod tests {
         fs::create_dir_all(&cwd).unwrap();
         for (bin, store) in [
             ("/nonexistent/augmem", "/nonexistent/store"),
-            ("/nonexistent/augmem", "/tmp/x $(touch PWNED) 'q' ; touch PWNED2"),
+            (
+                "/nonexistent/augmem",
+                "/tmp/x $(touch PWNED) 'q' ; touch PWNED2",
+            ),
             ("/nonexistent/a b/augmem'; touch PWNED3; '", "/s"),
             ("/bin/echo", "/s"), // a binary that exists and prints: the hook must still print nothing
         ] {
@@ -749,7 +752,12 @@ mod tests {
             for c in cmds {
                 let (rc, out) = sh(&c, &cwd);
                 assert_eq!((rc, out.as_str()), (0, ""), "{c}");
-                assert!(!c.contains("--compact-hook") && !c.contains("--post-compact") && !c.contains("--quiet"), "{c}");
+                assert!(
+                    !c.contains("--compact-hook")
+                        && !c.contains("--post-compact")
+                        && !c.contains("--quiet"),
+                    "{c}"
+                );
             }
         }
         for f in ["PWNED", "PWNED2", "PWNED3"] {
@@ -770,7 +778,12 @@ mod tests {
         },"theme":"dark"}"#;
         let o = opts("/b/augmem", "/s");
         let once = merge_claude_hooks(Some(old), &o).unwrap();
-        for gone in ["--compact-hook", "--post-compact", "stats --store", "--quiet"] {
+        for gone in [
+            "--compact-hook",
+            "--post-compact",
+            "stats --store",
+            "--quiet",
+        ] {
             assert!(!once.contains(gone), "{gone} still present:\n{once}");
         }
         for kept in ["echo mine", "echo also mine", "\"theme\": \"dark\""] {
@@ -796,7 +809,14 @@ mod tests {
             }
         }
         // the generic (cursor/windsurf) writer migrates the same way
-        let g = merge_generic_hooks_json(Some(old), &o, "beforeSubmitPrompt", "preToolUse", "preCompact").unwrap();
+        let g = merge_generic_hooks_json(
+            Some(old),
+            &o,
+            "beforeSubmitPrompt",
+            "preToolUse",
+            "preCompact",
+        )
+        .unwrap();
         assert!(!g.contains("--compact-hook") && g.contains("echo mine"));
     }
 }
