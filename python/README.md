@@ -4,30 +4,34 @@ For local use, start with MCP over stdio. The native engine communicates with yo
 
 ## Install the engine and fetch the model
 
-On a supported Linux or macOS platform, use a shell with curl and Python 3.9 or later. On Debian or Ubuntu, install the `python3-venv` package if Python cannot create a virtual environment. Run these commands in the same shell.
+Use Python 3.9 or later. On Debian or Ubuntu, install `python3-venv` if needed. On Linux x86_64 with glibc, use Bash, curl, GNU coreutils, tar and gzip to install the verified release in your home directory. For macOS, download the matching [v0.3.2 archive](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.2), verify it against the release checksums and unpack it in `~/.augmem` instead.
 
 ```bash
-mkdir -p "$HOME/.augmem"
-cd "$HOME/.augmem"
-python3 -m venv "$HOME/.augmem/venv"
-curl -fsSL https://augmentationai.com/download/install.sh -o install.sh
-AUG_INSTALL_PYTHON="$HOME/.augmem/venv/bin/python" sh install.sh augmem --version v0.3.2 --prefix "$HOME/.local"
-export AUGMEM_BIN="$HOME/.local/bin/augmem"
-"$AUGMEM_BIN" --version
-export AUGMEM_MODELS="${AUGMEM_MODELS:-$HOME/.augmem/models}"
-bash "$HOME/.local/share/augmem/scripts/fetch-models.sh"
+mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" && curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz && curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/SHA256SUMS && grep -F '  augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS | sha256sum -c - && tar -xzf augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-The example sets `AUGMEM_BIN` to select the installed executable even when `$HOME/.local/bin` is outside your `PATH`. This variable is optional. The SDK looks there first, then for `augmem` or `augmem-engine` on `PATH`, then in the Python environment’s executable directory, and finally in a source checkout’s `target/release` directory.
+On either platform, continue in the same shell.
+
+```bash
+python3 -m venv "$HOME/.augmem/venv"
+export AUGMEM_BIN="$HOME/.augmem/augmem"
+"$AUGMEM_BIN" --version
+export AUGMEM_MODELS="${AUGMEM_MODELS:-$HOME/.augmem/models}"
+bash "$HOME/.augmem/scripts/fetch-models.sh"
+```
+
+The example sets `AUGMEM_BIN` to select the installed executable even when `$HOME/.augmem` is outside your `PATH`. This variable is optional. The SDK looks there first, then for `augmem` or `augmem-engine` on `PATH`, then in the Python environment’s executable directory, and finally in a source checkout’s `target/release` directory.
 
 The fetch script verifies the Nomic model and tokenizer. If you already have both files under `nomic-embed-text-v1.5`, set `AUGMEM_MODELS` to its parent directory before running the commands.
 
-In your MCP client, select the executable at `$HOME/.local/bin/augmem` with arguments `--mcp --store $HOME/.augmem/memory.store`. Use absolute paths when the client does not expand shell variables.
+In your MCP client, select the executable at `$HOME/.augmem/augmem` with arguments `--mcp --store $HOME/.augmem/memory.store`. Use absolute paths when the client does not expand shell variables.
 
 ## Use the Python client
 
+The PyPI command pins the 0.3.1 client. The native engine above is v0.3.2.
+
 ```bash
-"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.3.2
+"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.3.1
 "$HOME/.augmem/venv/bin/python" - <<'PYTHON'
 from pathlib import Path
 from augmem import Memory

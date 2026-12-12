@@ -592,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
     elif not args.quiet or not report["ok"]:
         if report["ok"]:
             print(f"PASS: verified {report['verified_files']} hashed files and all receipt/clean-room checks.")
-            print(f"  Deployed LongMemEval-S QA: {report['summary']['deployed_score']}")
+            print(f"  Historical hosted LongMemEval-S QA: {report['summary']['deployed_score']}")
             print(f"  Public retrieval harness SHA-256: {report['summary']['public_retrieval_script_sha256']}")
         else:
             print(f"FAIL: {len(report['errors'])} verification error(s):", file=sys.stderr)

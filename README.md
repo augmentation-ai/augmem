@@ -9,21 +9,44 @@
 [![Companion: VPQN v0.1.1](https://img.shields.io/badge/companion-VPQN%20v0.1.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)
 [![M8ven score: B](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem)
 
-**A local, self-hosted long-term memory engine for AI agents.** Single native Rust binary, zero LLM calls in the memory or retrieval path, loopback-only, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
+**A local, self-hosted long-term memory engine for AI agents.** Single native Rust binary, zero LLM calls in the memory or retrieval path, loopback by default, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
 
-## 60-Second Quick Install & 1-Line MCP Setup
+## Linux quickstart
 
-Use MCP over stdio for local access. Start `augmem --mcp --store ~/.augmem/memory.store` from your MCP client. It communicates over standard input and output without opening an HTTP listener.
+**98.0% (490/500) on LongMemEval-S** for the [hosted system](#hosted-longmemeval-s-results), including a private adapter and Claude reader. The local example below tests retrieval with public weights.
 
-At-rest encryption is opt-in. To create an encrypted store, run `augmem keygen --out ~/.augmem/store.key` and add `--key-file ~/.augmem/store.key` when opening a new store. For an existing plaintext store, follow the offline rekey instructions below. HTTP bearer authentication is also opt-in. For HTTP, start the engine with `--auth-token-file PATH` and configure the client with the same owner-readable token file.
+### Option A — Prebuilt release for Linux x86_64
 
-**Linux (`x86_64`) — verified prebuilt binary + `nomic-embed-text-v1.5` weights:**
+Use Bash, curl, GNU coreutils, tar, gzip and Python 3.9+ on a glibc system. Run this line as your regular user to download, verify and unpack v0.3.2 in `~/.augmem`. It replaces existing release files there. To compile locally, see [Option B](#option-b--build-from-source).
 
 ```bash
-mkdir -p ~/.augmem && cd ~/.augmem && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz && curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS && tar -xzf augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz && ./scripts/fetch-models.sh
+mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" && curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz && curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/SHA256SUMS && grep -F '  augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS | sha256sum -c - && tar -xzf augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-**Connect your coding agent in 1 line (zero env vars — auto-discovers `./models` or `~/.augmem/models`):**
+In the same shell, fetch the public embedding weights, then run the example with the bundled Python client.
+
+```bash
+./scripts/fetch-models.sh
+PYTHONPATH=./python/src AUGMEM_BIN="$PWD/augmem" python3 examples/quickstart.py
+```
+
+The example saves three notes in a temporary store. Look for a beagle, Tuesday at 9am and Lisbon.
+
+### Check the evidence
+
+Tag `v0.3.2` predates `bench/longmemeval-s-20261212/`. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of `main` and runs the verifier locally.
+
+```bash
+git clone --depth 1 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
+```
+
+Expect `Overall 490/500 98.00%`. The [proof files](bench/longmemeval-s-20261212/README.md) include [verify.py](bench/longmemeval-s-20261212/verify.py) for offline verification and [regrade.py](bench/longmemeval-s-20261212/regrade.py) for optional paid grading with the official evaluator. The offline check verifies the file hashes and recounts the saved labels.
+
+For the commands below, add the installed binary to this shell’s path with `export PATH="$HOME/.augmem:$PATH"`. Run repository scripts from the root of the `augmem-proof` checkout.
+
+### Connect an MCP client
+
+Use stdio for local access. Encryption at rest and HTTP bearer authentication are opt-in. See [the security policy](SECURITY.md) before sharing a machine or enabling HTTP.
 
 ```bash
 # Claude Code
@@ -36,27 +59,13 @@ codex mcp add augmem -- ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 ```
 
-- **Cursor / Windsurf / Claude Desktop / Cline / Zed:** paste the 4-line JSON config from [INTEGRATIONS.md](INTEGRATIONS.md) or [`templates/`](templates/).
+- **Cursor / Windsurf / Claude Desktop / Cline / Zed:** use the client-specific JSON config from [INTEGRATIONS.md](INTEGRATIONS.md) or [`templates/`](templates/).
 - **macOS & Windows:** `scripts/fetch-models.sh` works natively on macOS (`shasum -a 256` / `python3` fallback), and `scripts/fetch-models.ps1` (`Get-FileHash -Algorithm SHA256`) supports Windows PowerShell. Build natively on macOS/Windows from source with `scripts/build.sh`. From the repository root the same build is `cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem` (there is no root `Cargo.toml`). Multi-platform archives are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
-
-## Production Scale Efficiency (Measured)
-
-| Metric | Measured Production Number |
-|---|---|
-| **Binary footprint** | **`14,713,832 bytes` (`14.7 MB`)** stripped `augmem` inside the `v0.3.0` Linux `x86_64` archive (`augmem-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`). Zero Python/Node runtime required |
-| **Idle RAM** | **`0 MB`** idle RAM when closed — zero background daemons, zero external vector DB |
-| **Store / record open** | **`1 ms`** lazy store/record opens |
-| **Active RAM** | **`~6.2 MiB`** `VmRSS` before encoder load; **`~547 MiB`** RSS after first `memory_save` (**`~1.06 GiB`** RSS / **`~1.55 GiB`** peak `VmHWM` during dense `memory_context` queries with default `nomic-embed-text-v1.5`; **`~6.0–9.8 MiB`** RSS with `AUGMEM_ENCODER=none`) |
-| **Exact dense scan** | **`~37 ms`** exact cosine scan at **`1.03M x 384`** vectors (zero ANN recall loss) |
-| **LLM calls in memory/retrieval** | **`0`** — purely deterministic BM25 + in-process Rust dense vectors (`candle`) |
-
-- **Write-time organisation:** namespaces, classes, additive supersession/corrections, and immutable provenance on every record.
-- **One binary, one local store file:** runs on Linux, Windows, and macOS. Nothing leaves your machine.
 
 ## Live Demo Video (103s, 1080p)
 
 - **Watch / download:** [`augmem-v0.1.0-live-hub-demo.mp4`](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4) (1080p, 30 fps, `faststart` MP4)
-- Real multi-model workflow across three fresh threads (**DeepSeek**, **Qwen**, and **Gemini**) sharing one local `./business.store` via `augmem v0.1.0` (*Ridgeline Electrical & HVAC*): saving immutable decisions in `18–27 ms`, additive supersession preserving full history, zero-keyword semantic recall in `0–25 ms`, honest abstention, and a live memory health & footprint readout (`116.0 KB` on disk for 7 records, **`0 MB` idle RAM**, `14,183,064 bytes` (`14.18 MB`) native Rust binary).
+- The video shows three clients sharing one store, updating earlier decisions and retrieving notes across sessions.
 
 ## What's included, and what's not
 
@@ -64,7 +73,7 @@ This repository is the **memory engine**: the native Rust core, MCP `stdio` serv
 
 - Hybrid retrieval (BM25 + dense vectors, fused, optional cross-encoder rerank).
 - Write-time organisation: namespaces, classes, additive supersession/corrections, provenance on every record, and a built-in secret guard that refuses credential-shaped saves.
-- One local store file, loopback-only, zero telemetry, zero LLM calls in the retrieval path, and `0 MB` idle RAM between sessions.
+- One local store file, loopback by default, zero telemetry, zero LLM calls in the retrieval path and no persistent daemon.
 - The open-source memory engine used in our [hosted benchmark](bench/longmemeval-s-20261212/).
 
 ## Hosted LongMemEval-S results
@@ -82,54 +91,33 @@ This measures our hosted system, including a private encoder adapter and the rea
 Verify local hybrid retrieval directly on your own machine (zero proprietary adapter weights, zero API keys, nothing leaves your host):
 
 ```bash
-curl -LO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
+export AUGMEM_BIN="$HOME/.augmem/augmem"
+curl -fLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
 PYTHONPATH=./python/src python3 bench/longmemeval_retrieval.py --data longmemeval_s_cleaned.json --limit 500 --k 10 --out retrieval-500.jsonl --resume
 ```
-
-### Standalone public `v0.1.0` clean-machine retrieval check (`$0.00`, public encoder only)
-
-Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only the public `nomic-embed-text-v1.5` weights (zero proprietary adapter weights, zero API keys, zero LLM calls):
-
-- **`examples/quickstart.py`:** `3/3` PASS (`0 MB` idle RAM after exit).
-- **Multi-session MCP `stdio` (`augmem --mcp`):** save across sessions, supersession recall, zero-keyword semantic recall, and honest abstention (`ids=[]`) PASS (`0 MB` idle RAM between sessions).
-- **Sequential 10-question `bench/longmemeval_retrieval.py --limit 10 --k 10`:** **`recall_any@10 = 10/10 (100.00%)`**, **`recall_all@10 = 10/10 (100.00%)`**, single-worker latency `p50 = 44.0 s`, `p95 = 47.5 s` (~50 haystack sessions ingested + embedded per question), `0 MB` idle RAM after exit.
-- **8-worker tester slice of `longmemeval_s_cleaned.json` (`k=10`):** **`recall_any@10 = 149/149 (100.00%)`** across `single-session-user` (`64/64`), `multi-session` (`62/62`), and `single-session-preference` (`23/23`); flushed JSONL subset `recall_all@10 = 107/113 (94.69%)`. `11` ShareGPT coding-example distractor sessions were refused by `augmem`'s built-in secret guard (`0/11` gold).
 
 More on the [encoder adapter](MODELS.md) and [benchmark methods](https://augmentationai.com/benchmarks/).
 
 ## Quickstart & Python Client
 
-### Option A: Prebuilt Release Archive (~1 minute)
+### Option B — Build from source
 
-The `v0.3.2` GitHub Release has prebuilt archives for Linux `x86_64` (`augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz`), Windows `x86_64` (`augmem-v0.3.2-x86_64-pc-windows-msvc.zip`), macOS Apple silicon (`augmem-v0.3.2-aarch64-apple-darwin.tar.gz`) and macOS Intel (`augmem-v0.3.2-x86_64-apple-darwin.tar.gz`). The commands below are for Linux; on other platforms download the matching archive. Needs Python 3.9+ (for the optional Python client) and about 1 GB of disk (for the `nomic-embed-text-v1.5` weights). The prebuilt archive is self-contained (`augmem`, `python/`, `scripts/fetch-models.sh`, `examples/quickstart.py`, `bench/longmemeval_retrieval.py`, `INTEGRATIONS.md`, `templates/`, `LICENSE`). Note: when the fetched `nomic-embed-text-v1.5` weights are present, this release binary runs hybrid BM25 plus that public in-process encoder. The optional proprietary encoder adapter is not included (see [MODELS.md](MODELS.md)).
+On Debian or Ubuntu, install the build prerequisites as root.
 
 ```bash
-mkdir -p augmem-v0.3.2 && cd augmem-v0.3.2
-curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz
-curl -fLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz
-export AUGMEM_BIN="$PWD/augmem"
-./augmem --help
-./scripts/fetch-models.sh        # nomic-embed-text-v1.5 from Hugging Face, SHA-256 checked
-
-# Debian/Ubuntu prerequisite for system Python: sudo apt install python3-venv
-# PEP-668 safe (Debian/Ubuntu/Arch/macOS Homebrew):
-python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
-# Or zero-install with stdlib-only Python client:
-PYTHONPATH=./python/src python3 examples/quickstart.py
+apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config python3 python3-venv
 ```
 
-### Option B: Build from Source (Linux, macOS, Windows)
+Install [rustup](https://rustup.rs/) as your regular user, then build in a fresh directory.
 
-Needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and about 1 GB of disk. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
+The build needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and several GB of free disk space. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
 
 ```bash
-git clone https://github.com/augmentation-ai/augmem && cd augmem
-scripts/build.sh                 # first build takes several minutes: target/release/augmem
+git clone --depth 1 --branch v0.3.2 https://github.com/augmentation-ai/augmem.git && cd augmem
+scripts/build.sh                 # first build produces target/release/augmem
 export AUGMEM_BIN="$PWD/target/release/augmem"
 scripts/fetch-models.sh          # Linux/macOS (Windows PowerShell: .\scripts\fetch-models.ps1)
-python3 -m venv .venv && .venv/bin/pip install ./python && .venv/bin/python examples/quickstart.py
+PYTHONPATH=./python/src python3 examples/quickstart.py
 ```
 
 ```text
@@ -204,7 +192,7 @@ Full cryptographic specification, threat model, and OS Keychain design: [SECURIT
 
 Three clean-checkout verification paths are documented in full in [`bench/README.md`](bench/README.md):
 
-### Path A — Offline Cryptographic Receipt Verification ($0, ~5 seconds)
+### Path A — Historical offline Cryptographic Receipt Verification ($0)
 
 Verify pinned SHA-256 commitments, exact counts, Wilson 95% confidence intervals, and open-core disclosures from [`bench/receipts/`](bench/receipts/README.md) with zero external dependencies:
 
@@ -220,7 +208,7 @@ No API keys, nothing leaves the machine. Download the pinned LongMemEval-S clean
 # 1. Download the pinned LongMemEval-S cleaned dataset
 curl -fLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
 
-# 2. Build from source (or point AUGMEM_BIN at a downloaded v0.3.2 release binary)
+# 2. Build from source
 ./scripts/build.sh
 # Equivalent direct cargo build:
 #   CARGO_TARGET_DIR=./target cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem
@@ -263,7 +251,7 @@ scripts/build.sh
 scripts/test.sh
 ```
 
-Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), and [CHANGELOG.md](CHANGELOG.md).
+Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), [v0.3.1](RELEASE-NOTES-v0.3.1.md), [v0.3.2](RELEASE-NOTES-v0.3.2.md), and [CHANGELOG.md](CHANGELOG.md).
 
 ## Privacy
 
