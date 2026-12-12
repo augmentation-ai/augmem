@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.2 - 2026-12-12
+
+### Security
+
+- **The local HTTP server refuses requests a web page could have made.** `augmem start` (and the Python client's own server) answers only `Host` values for the address it is bound to (`localhost`, `127.0.0.1`, `[::1]`, with or without its port), refuses any request whose `Origin` is not the server's own, requires `Content-Type: application/json` on every write, and sends no `Access-Control-*` headers. Before this, a web page open in your browser could write a note with a `text/plain` POST to `/save`, and a DNS-rebinding name could read nodes and context. Reverse proxies in front of a loopback server must pass the original `Host`; a server bound to another address still needs its bearer token.
+- **`augmem init` writes hooks that cannot block your editor.** The 0.3.1 hooks called commands that do not exist and exited with status 2, which Claude Code treats as a blocking error. Each hook now runs `augmem --version`, prints nothing and always exits 0; the binary path is shell-quoted. Re-running `augmem init` removes the 0.3.1 hook entries and keeps every hook you wrote yourself.
+- A header written with whitespace before the colon (`Host : x`) is refused with `400`, as RFC 9112 requires, so a proxy and the server can never read one request two ways. A refused request now answers at once instead of waiting up to 200 ms for a body that has already arrived.
+
+### Linux
+
+- **The Linux x86_64 release binary runs on Debian 12 and Ubuntu 22.04 without a warning.** It is now built on Ubuntu 22.04, and the release workflow fails if the binary needs a glibc newer than 2.36 or if `--version` or `--help` print anything on Debian 12. Before this, v0.3.0 and v0.3.1 printed `weak version GLIBC_2.39 not found` on every run on Debian 12.
+
+### Installer
+
+- **`install.sh` no longer says `INSTALL_OK` for an install that cannot run.** If a release does not publish a native engine for your platform (for example Linux ARM64, which has no archive yet), the installer stops with a clear message and installs nothing, instead of installing only the Python files. Releases before 0.3.1 keep their old behaviour.
+- **An upgrade can no longer leave you without a working install.** The new version is built and checked in a private folder first and swapped in with one atomic exchange, or two renames on filesystems that have no exchange; if the swap fails it is undone and the previous install is kept. One previous install is kept for a manual rollback and older ones are removed. The Python wheel is unpacked and checked against its `RECORD` without `pip`, so it also works on systems without `pip`.
+- `scripts/install.sh` in this repository is the same file the website serves at `https://augmentationai.com/download/install.sh`.
+
 ## 0.3.1
 
 - Fresh stores report missing models immediately. Local MCP saves remain searchable by keyword and report when no vectors were written.
