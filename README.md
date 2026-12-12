@@ -65,24 +65,17 @@ This repository is the **memory engine**: the native Rust core, MCP `stdio` serv
 - Hybrid retrieval (BM25 + dense vectors, fused, optional cross-encoder rerank).
 - Write-time organisation: namespaces, classes, additive supersession/corrections, provenance on every record, and a built-in secret guard that refuses credential-shaped saves.
 - One local store file, loopback-only, zero telemetry, zero LLM calls in the retrieval path, and `0 MB` idle RAM between sessions.
-- The engine core from the build that posted `94.60%` on LongMemEval-S (see the open-core benchmark disclosure below; the in-house encoder adapter is not part of this release).
+- The open-source memory engine used in our [hosted benchmark](bench/longmemeval-s-20261212/).
 
-It does **not** include the hosted platform suite we run at [augmentationai.com](https://augmentationai.com): cross-assistant hosted memory, deterministic scripted tools, zero-knowledge Vault, wiki and knowledge-base generation, multi-agent orchestration, and **VPQN (Virtual Post-Quantum Network)** — our post-quantum private network linking your PC, phone, and workspaces (standalone open-source release now live at [augmentation-ai/VPQN](https://github.com/augmentation-ai/VPQN) — [v0.1.1 Release](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)). The `augmem` engine is open under `AGPL-3.0-or-later` and runs fully standalone; the hosted suite is offered separately under a commercial licence. (The engine itself can also be licensed commercially; see Licence below.)
+## Hosted LongMemEval-S results
 
-## Benchmark: LongMemEval-S, 94.60%, and exactly what that number means
+**98.0% (490/500) on LongMemEval-S**, self-reported on December 12, 2026. Augmentation AI retrieved and packed the evidence. Claude (`claude-opus-5-5`) answered. The unmodified official `evaluate_qa.py` graded every answer using `gpt-4o-2024-08-06`.
 
-### Deployed system end-to-end QA score
+We pre-registered a miss-study. We used Lab-233 errors to design the fixes and never tuned on Fresh-267. We scored **228/233 on Lab** and **262/267 on Fresh**. The earlier reader scored 473/500 (94.6%). We gained 21 and lost four on the same IDs. We kept both known label issues among the ten misses and fell short of our 98.8% target.
 
-On the **official LongMemEval-S 500-question set**, our deployed system scored **473 / 500 = 94.60%** (95% Wilson CI `92.26–96.26%`), graded 2026-12-02 CST (2026-12-03 UTC), sealed 2026-12-03 CST.
+This measures our hosted system, including a private encoder adapter and the reader. The public download provides the engine for local retrieval tests.
 
-| | |
-|---|---|
-| Grader | official `evaluate_qa.py` from [xiaowu0162/LongMemEval](https://github.com/xiaowu0162/LongMemEval), **0 edits** |
-| Judge model | `gpt-4o-2024-08-06` (the official judge), 500/500 scored, 0 errors. Judge cost was under $1 |
-| Reader (answer) model | a hosted LLM answering from `augmem`'s retrieved context |
-| Retrieval | `augmem`, top-50 candidates per question |
-
-Per-category: `single-session-assistant` 98.2%, `single-session-user` 97.1%, `knowledge-update` 94.9%, `temporal-reasoning` 94.7%, `single-session-preference` 93.3%, `multi-session` 91.7%, `abstention` 90.0%.
+[Check the 500 labels, download the answers or re-grade them](https://github.com/augmentation-ai/augmem/tree/main/bench/longmemeval-s-20261212).
 
 ### Reproducible 500-question LongMemEval-S retrieval command (`$0.00`, zero API keys)
 
@@ -102,12 +95,7 @@ Running the prebuilt `v0.1.0` binary on a clean Rust-free Linux host with only t
 - **Sequential 10-question `bench/longmemeval_retrieval.py --limit 10 --k 10`:** **`recall_any@10 = 10/10 (100.00%)`**, **`recall_all@10 = 10/10 (100.00%)`**, single-worker latency `p50 = 44.0 s`, `p95 = 47.5 s` (~50 haystack sessions ingested + embedded per question), `0 MB` idle RAM after exit.
 - **8-worker tester slice of `longmemeval_s_cleaned.json` (`k=10`):** **`recall_any@10 = 149/149 (100.00%)`** across `single-session-user` (`64/64`), `multi-session` (`62/62`), and `single-session-preference` (`23/23`); flushed JSONL subset `recall_all@10 = 107/113 (94.69%)`. `11` ShareGPT coding-example distractor sessions were refused by `augmem`'s built-in secret guard (`0/11` gold).
 
-**Things you should know before quoting 94.60%:**
-
-1. **233 of the 500 questions were used during development** (that subset scores `98.7%`). On the **267 questions we had not tuned on, the score is `91.0%`** (`243/267`). The held-out number is the more honest estimate of how it generalises.
-2. `94.60%` is an **end-to-end QA** score: retrieval *and* a reader LLM *and* the GPT-4o judge. It is not a retrieval-only number, and it is not free to reproduce (the reader and judge are paid APIs, though cheap).
-3. **Open-core boundary:** Where standalone public `augmem` scores below our deployed `94.60%` (`91.0%` held-out) LongMemEval-S score, the rest of the lift comes from our proprietary in-house encoder adapter kept closed for now (see [MODELS.md](MODELS.md)). We explicitly do not claim that this public download alone reproduces `94.60%`. **Build your own on top of augmem, or sign up at [augmentationai.com](https://augmentationai.com).** Receipts and split disclosure: <https://augmentationai.com/benchmarks/>.
-4. Leaderboard numbers from other vendors are mostly self-reported and use different readers; compare like with like.
+More on the [encoder adapter](MODELS.md) and [benchmark methods](https://augmentationai.com/benchmarks/).
 
 ## Quickstart & Python Client
 
@@ -251,9 +239,9 @@ AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
 
 This builds a fresh store per question from that question's haystack and reports `recall_any@k` (plus `refused_credential_sessions` from the built-in secret guard). It measures standalone open-source retrieval recall, not the end-to-end QA score.
 
-### Path C — Hosted `473/500` (`94.60%`) End-to-End QA Open-Core Boundary
+### Path C · Verify hosted answers
 
-The sealed **`473/500` (`94.60%`, 95% CI `[92.26%, 96.26%]`)** LongMemEval-S end-to-end QA score (and `91.0%` held-out score) was produced by the **hosted Augmentation AI platform pipeline**—combining this open-source `augmem` engine with our proprietary hosted encoder adapter and answer-synthesis orchestration, graded with official `evaluate_qa.py` and `gpt-4o-2024-08-06` (~3.8 h retrieval + ~11 h reader time on CPU). Standalone open-source `augmem` runs 100% locally with open weights (`nomic-embed-text-v1.5`); see [`bench/README.md`](bench/README.md) and [`bench/receipts/README.md`](bench/receipts/README.md) for the exact open-core boundary and signed receipts.
+Run `python3 bench/longmemeval-s-20261212/verify.py` offline to recompute the 98.0% score. [Re-grading](bench/longmemeval-s-20261212/) requires an external judge and incurs charges.
 
 ## Layout
 
