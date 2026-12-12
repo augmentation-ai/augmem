@@ -3,7 +3,7 @@
 //! "writes" means a node is really there. wire.rs declares this module:
 //!     #[cfg(test)] #[path = "http_guard_tests.rs"] mod http_guard_tests;
 //!
-//! Requirement map (Gbot 1's audit of 0.3.1, H2)
+//! Requirement map (v0.3.1 browser guard review, H2)
 //!   cross-origin text/plain POST /save writes ... cross_origin_text_plain_save_writes_nothing
 //!   DNS-rebinding Host reads /node and /context . rebinding_host_reads_nothing
 //!   no CORS allow headers, no preflight ......... no_cors_headers_and_preflight_is_refused
