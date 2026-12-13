@@ -3,7 +3,7 @@
 //! during copying; this is a consistent committed snapshot, not a promised timestamp.
 use crate::node::Node;
 use crate::store::{FORMAT_VERSION, MAGIC};
-use heed::{types::Bytes, CompactionOption, Database, Env, EnvFlags, EnvOpenOptions};
+use heed::{types::Bytes, CommitOrAbort, CompactionOption, Env, EnvFlags, EnvOpenOptions};
 use serde::Serialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -82,29 +82,41 @@ fn open_readonly(path: &Path) -> Result<Env> {
 }
 
 fn validate(env: &Env) -> Result<(u64, u64, u64)> {
+    // heed 0.23: databases are opened inside open_databases_and_commit and
+    // become usable handles only after that read transaction commits. The
+    // header check stays in the same closure so error precedence is unchanged.
     let txn = env.read_txn().map_err(|e| e.to_string())?;
-    let meta: Database<Bytes, Bytes> = env
-        .open_database(&txn, Some("meta"))
-        .map_err(|e| e.to_string())?
-        .ok_or("missing meta table")?;
-    let header = meta
-        .get(&txn, b"header")
-        .map_err(|e| e.to_string())?
-        .ok_or("missing header")?;
-    if header.len() != 20
-        || &header[..16] != MAGIC
-        || header[16..20] != FORMAT_VERSION.to_le_bytes()
-    {
-        return Err("unrecognized store format".into());
-    }
-    let nodes: Database<Bytes, Bytes> = env
-        .open_database(&txn, Some("nodes"))
-        .map_err(|e| e.to_string())?
-        .ok_or("missing nodes table")?;
-    let relations: Database<Bytes, Bytes> = env
-        .open_database(&txn, Some("relations"))
-        .map_err(|e| e.to_string())?
-        .ok_or("missing relations table")?;
+    let opened = env
+        .open_databases_and_commit(txn, |dbo, rtxn| -> std::result::Result<_, heed::Error> {
+            let Some(meta) = dbo.open_database::<Bytes, Bytes>(rtxn, Some("meta"))? else {
+                return Ok(CommitOrAbort::Abort("missing meta table".to_string()));
+            };
+            let Some(header) = meta.get(rtxn, b"header")? else {
+                return Ok(CommitOrAbort::Abort("missing header".to_string()));
+            };
+            if header.len() != 20
+                || &header[..16] != MAGIC
+                || header[16..20] != FORMAT_VERSION.to_le_bytes()
+            {
+                return Ok(CommitOrAbort::Abort(
+                    "unrecognized store format".to_string(),
+                ));
+            }
+            let Some(nodes) = dbo.open_database::<Bytes, Bytes>(rtxn, Some("nodes"))? else {
+                return Ok(CommitOrAbort::Abort("missing nodes table".to_string()));
+            };
+            let Some(relations) = dbo.open_database::<Bytes, Bytes>(rtxn, Some("relations"))?
+            else {
+                return Ok(CommitOrAbort::Abort("missing relations table".to_string()));
+            };
+            Ok(CommitOrAbort::Commit((meta, nodes, relations)))
+        })
+        .map_err(|e| e.to_string())?;
+    let (meta, nodes, relations) = match opened {
+        CommitOrAbort::Commit(dbs) => dbs,
+        CommitOrAbort::Abort(msg) => return Err(msg),
+    };
+    let txn = env.read_txn().map_err(|e| e.to_string())?;
     for item in nodes.iter(&txn).map_err(|e| e.to_string())? {
         let (key, value) = item.map_err(|e| e.to_string())?;
         let node: Node = serde_json::from_slice(value).map_err(|e| e.to_string())?;
