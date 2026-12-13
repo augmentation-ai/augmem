@@ -32,15 +32,16 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates libgcc-s1 \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin augmem \
-    && mkdir -p /data \
-    && chown 10001:10001 /data
+    && groupadd --system --gid 10001 augmem \
+    && useradd --system --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin augmem \
+    && install -d -m 0700 -o 10001 -g 10001 /data
 
 COPY --from=builder /src/target/release/augmem /usr/local/bin/augmem
 COPY --from=builder /src/LICENSE /usr/share/doc/augmem/LICENSE
 COPY --from=builder /src/NOTICE /usr/share/doc/augmem/NOTICE
+COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-USER augmem
+USER 10001:10001
 WORKDIR /data
 VOLUME ["/data"]
 
@@ -53,4 +54,4 @@ LABEL org.opencontainers.image.title="augmem" \
 
 ENV AUGMEM_STORE=/data/memory.store
 
-ENTRYPOINT ["/usr/local/bin/augmem", "--mcp"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
