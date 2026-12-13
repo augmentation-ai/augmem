@@ -146,6 +146,26 @@ Add to Zed `settings.json` (`templates/zed.settings.json`):
 }
 ```
 
+## 9. Docker / OCI (MCP Registry)
+
+When running `ghcr.io/augmentation-ai/augmem` in MCP `stdio` mode, mount `/data` persistently so your memory store survives `--rm` container restarts. On immutable `v0.3.2`, always pass `--mount` explicitly; starting in `v0.4.0+` (alongside the Local Recall Index release), `server.json` declares `--mount type=volume,src={volume_name},dst=/data` (`volume_name` default `augmem-data`), the image initializes `/data` with mode `0700` for `10001:10001`, and the entrypoint refuses `uid 0` while checking `store.mdbx` permissions before launch. At release composition, keep `server.json` `version`, `packages[0].identifier` tag, and `engine/Cargo.toml` synchronized at `0.4.0` (never retag `0.3.2`).
+
+- **Named volume (recommended -- works cleanly with default `uid 10001`):**
+  ```bash
+  docker run -i --rm \
+    --mount type=volume,src=augmem-data,dst=/data \
+    ghcr.io/augmentation-ai/augmem:0.4.0 --store /data/memory.store
+  ```
+- **Linux host bind mount (avoids `uid 1000` vs `uid 10001` `EACCES` without changing host home ownership):**
+  ```bash
+  mkdir -p ~/.augmem && chmod 700 ~/.augmem
+  docker run -i --rm \
+    --user "$(id -u):$(id -g)" \
+    --mount "type=bind,src=$HOME/.augmem,dst=/data" \
+    ghcr.io/augmentation-ai/augmem:0.4.0 --store /data/memory.store
+  ```
+  (Alternatively, use a dedicated directory recursively chowned with `sudo chown -R 10001:10001 /path/to/dir`.)
+
 ## Optional `AUGMEM_*` Environment Overrides
 
 No environment variables are needed if models live in `<binary_dir>/models`, `./models`, or `~/.augmem/models`. To place models elsewhere, set `AUGMEM_MODELS=/path/to/models` (or override `AUGMEM_MODEL_PATH`, `AUGMEM_TOKENIZER_PATH`, `AUGMEM_ENCODER`, `AUGMEM_DIM`).
@@ -161,4 +181,4 @@ Every saved decision stays local on your disk with immutable provenance, and ano
 
 ## Open-Core Note
 
-Standalone open-source `augmem` runs 100% locally with open weights (`nomic-embed-text-v1.5`). Where standalone public `augmem` scores below our deployed `94.60%` (`91.0%` held-out) LongMemEval-S score, the rest of the lift comes from our proprietary in-house encoder adapter kept closed for now — **Build your own on top of augmem, or sign up at augmentationai.com.**
+Standalone open-source `augmem` runs 100% locally with open weights (`nomic-embed-text-v1.5`). Where standalone public `augmem` scores below our deployed `94.60%` (`91.0%` held-out) LongMemEval-S score, the rest of the lift comes from our proprietary in-house encoder adapter kept closed for now -- **Build your own on top of augmem, or sign up at augmentationai.com.**
