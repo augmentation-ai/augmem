@@ -26,6 +26,22 @@
       "transport": {
         "type": "stdio"
       },
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--mount",
+          "value": "type=volume,src={volume_name},dst=/data",
+          "description": "Mount a persistent Docker named volume at /data so the store survives container stops and --rm runs.",
+          "isRequired": true,
+          "variables": {
+            "volume_name": {
+              "description": "Docker named volume name for persistent /data storage.",
+              "default": "augmem-data",
+              "isRequired": true
+            }
+          }
+        }
+      ],
       "packageArguments": [
         {
           "type": "named",

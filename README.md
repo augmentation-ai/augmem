@@ -163,6 +163,26 @@ The binary speaks the [Model Context Protocol](https://modelcontextprotocol.io/s
 augmem --mcp --store ~/.augmem/memory.store
 ```
 
+### Docker / OCI Container Persistence
+
+Always mount persistent storage at `/data` when running `ghcr.io/augmentation-ai/augmem` with `--rm`; without a volume or bind mount, the container's writable layer is discarded when it stops. Starting in `v0.4.0+` (with the Local Recall Index release), `server.json` declares a default Docker named volume (`augmem-data`) via `runtimeArguments`, the image initializes `/data` as `0700` owned by `10001:10001`, and the entrypoint validates non-root write access (on immutable `v0.3.2`, pass `--mount` explicitly and never retag `0.3.2`; when cutting `v0.4.0`, bump `server.json` `version`, `packages[0].identifier`, and `engine/Cargo.toml` together):
+
+```bash
+# Recommended (`v0.3.2` manual mount; default in `v0.4.0+` MCP Registry manifest)
+docker run -i --rm \
+  --mount type=volume,src=augmem-data,dst=/data \
+  ghcr.io/augmentation-ai/augmem:0.4.0 --store /data/memory.store
+
+# Linux host bind mount: match your host UID so uid 1000 does not hit EACCES against uid 10001
+mkdir -p ~/.augmem && chmod 700 ~/.augmem
+docker run -i --rm \
+  --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$HOME/.augmem,dst=/data" \
+  ghcr.io/augmentation-ai/augmem:0.4.0 --store /data/memory.store
+```
+
+If you prefer keeping the default container user (`10001:10001`) with a host directory, point `--mount` at a dedicated `0700` folder recursively owned by `10001:10001` (`sudo chown -R 10001:10001 /path/to/augmem-data`, including existing `memory.store/store.mdbx`). Never run the container as `root` (`uid 0`).
+
 `tools/list` advertises three tools:
 
 | Tool | Use it for |
