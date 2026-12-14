@@ -1,6 +1,6 @@
 // P4-FIX-1: backfill valid_from on migrated g2 stores. The v2 ingest migration stamped every node
 // valid_from = ingest-time now() (envelope.rs:495), so all rows share ONE timestamp: the temporal
-// lane boosts everything equally (net no-op) and supersession chains carry no order. This verb
+// lane boosts everything equally (net no-op) and supersession chains carry no order. This command
 // derives valid_from from the namespace's session date when parseable (ns 'lab/<x>/<y>' has none)
 // and otherwise from created_at, preserving RELATIVE order where the corpus has any. Lab-fenced.
 

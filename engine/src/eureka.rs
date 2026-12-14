@@ -55,9 +55,9 @@
 //! `Stage::Eureka` variant, `implemented()` arm, and a call to
 //! [`pass`] in `run_cycle` next to the consolidation stage — once findings
 //! have been graded, not before. Today it is reachable as
-//! `substrate eureka --store <path>`.
+//! `augmem eureka --store <path>`.
 //!
-//! RELATION TO LIVE EUREKA (uos-substrate container): V2 eureka is a
+//! RELATION TO LIVE EUREKA (legacy container): V2 eureka is a
 //! CORRELATION MINER; live eureka (`eureka_decision_worker`) is a
 //! CONTRADICTION CHECKER. Different jobs. Both stay. See the wiki page.
 

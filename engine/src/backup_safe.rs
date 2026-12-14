@@ -11,22 +11,22 @@
 //! cursor commits), so it is a pre-stop drain aid for the operator, never a backup precondition.
 //!  * `--quiescent` on the CLI stays REQUIRED (tests/native_policy.rs pins exit 2): it is only the operator's
 //!    acknowledgement. The tool proves quiescence itself instead of trusting it (next points).
-//!  * It takes the same flock as `AugmemDb::open` with a NON-BLOCKING try_lock. A running engine (or any CLI verb
+//!  * It takes the same flock as `AugmemDb::open` with a NON-BLOCKING try_lock. A running engine (or any CLI subcommand
 //!    holding the store) makes it refuse at once. It never waits, polls, retries, steals or bypasses the lock, so it
-//!    cannot deadlock against the engine, its freshness pump, an index rebuild or `substrate compact`.
+//!    cannot deadlock against the engine, its freshness pump, an index rebuild or `augmem compact`.
 //!  * It holds the lock only from before the first byte is read until after verification: bounded IO, no waiting
 //!    loops, released by drop on every return path and by the kernel if the process dies or is killed (release builds
 //!    use panic=abort; a partial copy keeps its `.backup-incomplete` marker). While it holds the lock an engine START
 //!    fails fast with Busy after SUBSTRATE_STORE_LOCK_WAIT_MS (default 0, capped at 60 s, store.rs:474-481), so the
 //!    engine must stay stopped for the whole window and that variable must NOT be raised for the window.
 //!    `lock_held_ms` in the receipt records the measured window. The operator wraps the run in `timeout`.
-//!  * Lock-free readers (`open_readonly`, `Store::open_native_readonly_file`) are unaffected. `substrate inventory`
+//!  * Lock-free readers (`open_readonly`, `Store::open_native_readonly_file`) are unaffected. `augmem inventory`
 //!    (inventory.rs:270-280) takes a SHARED try_lock and refuses while this tool holds the exclusive one: do not run both.
 //!
 //! What the previous `backup_lab` did NOT do, and this module does:
 //!  * The TOOL excludes writers: an exclusive advisory flock on `store.mdbx` (the same lock
 //!    `AugmemDb::open` takes) is held from before the first byte is copied until after the
-//!    copy is verified. A live engine or any CLI verb holding the store => refuse (never wait).
+//!    copy is verified. A live engine or any CLI subcommand holding the store => refuse (never wait).
 //!  * flock only binds cooperating processes (an older engine build took none, see the
 //!    twincensus.rs header), so a Linux /proc scan also refuses when another process has the
 //!    file open for writing or mapped shared-writable. Readers are recorded, not refused.
@@ -87,7 +87,7 @@ pub struct StoreSummary {
     pub change_stamp_present: bool,
     pub tables: BTreeMap<String, u64>,
     /// BLAKE3 over every `nodes` row: len(key) u64le, key, len(val) u64le, val, in key order
-    /// (same construction as `substrate nodes-digest` digest_all; cross-check UNVERIFIED).
+    /// (same construction as `augmem nodes-digest` digest_all; cross-check UNVERIFIED).
     pub nodes_digest_blake3: String,
     /// BLAKE3 over ALL tables (name, row count, every row), tables in name order.
     pub content_blake3: String,

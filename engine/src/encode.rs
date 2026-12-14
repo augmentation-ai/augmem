@@ -449,8 +449,8 @@ impl EncoderEra {
     ///
     /// FOUND THE HARD WAY. The first version hashed the whole
     /// record, `producer` and `created_utc` included. `created_utc` is the
-    /// current epoch second, so EVERY INVOCATION MINTED A NEW ERA: `substrate
-    /// encode` wrote era ed56906cf0d942f1 and `substrate query --semantic`
+    /// current epoch second, so EVERY INVOCATION MINTED A NEW ERA: `augmem
+    /// encode` wrote era ed56906cf0d942f1 and `augmem query --semantic`
     /// built era 6b38e6303c75773d from the same model, same cap, same mean --
     /// and the query refused itself. The refusal was correct behaviour on a
     /// wrong definition, which is the good way round for that to fail: it
@@ -521,7 +521,7 @@ impl Representation {
 
     /// NATIVE-SAVE: production constructor for the wire /save path. The vector comes from the SAME
     /// resident encoder queries use (encode_query_with_retry), so era-stamping is identical to a
-    /// store built by the `encode` verb; this only re-assembles the parts.
+    /// store built by `encode`; this only re-assembles the parts.
     pub fn from_encoder_vector(era: EraId, v: &[f32]) -> Self {
         Self::from_parts(era, v)
     }
@@ -800,7 +800,7 @@ pub fn blake3_file_hex(p: &Path) -> std::io::Result<String> {
 /// may participate:
 ///
 /// * tags recipe  -> the node's text plus its manual tags (`tags:` line), so
-///   a tag written through the public verb reaches the encoder and a
+///   a tag written through the public tool reaches the encoder and a
 ///   semantic query for the tag can hit.
 /// * other recipes -> exactly `EncoderEra::doc_text` (which ignores tags by
 ///   design): an existing era's vectors must keep meaning what they meant
@@ -861,7 +861,7 @@ pub struct Sidecar {
     ///
     /// FOUND. The sidecar has counted this from the first version
     /// (`self.n_at_cap`, reported per batch as `n_at_cap`) and the Rust side
-    /// simply never read the field, so `substrate encode`'s receipt reported
+    /// simply never read the field, so `augmem encode`'s receipt reported
     /// `truncated_rows: UNKNOWN-CAP-REACHED` about a number it was being
     /// handed on every batch. Worse, it wrote that bare token UNQUOTED into
     /// the JSON receipt, so `encode.json` was not parseable and the watcher
@@ -2241,7 +2241,7 @@ pub fn choice_for_era(era: &EncoderEra) -> EncoderChoice {
 
 /// Build the configured encoder. The granite arm will FAIL, loudly, if the mean vector is missing
 /// -- it will not quietly fall back to uncentred. LAB HELPER: embed a list of texts with the
-/// environment-configured encoder and return raw f32 vectors. Used by the p4d verb to get REAL dense
+/// environment-configured encoder and return raw f32 vectors. Used by the p4d command to get REAL dense
 /// vectors for its pool. Lab-only caller.
 pub fn embed_texts_for_lab(texts: &[String]) -> std::result::Result<Vec<Vec<f32>>, EncodeError> {
     let choice = EncoderChoice::from_env();
@@ -2292,7 +2292,7 @@ pub fn open_encoder_for_ingest(
 
 /// delta-write: the document text a NEW node is encoded from. Equal to
 /// `doc_text_for_node` for a node with no tags (a node being ingested has
-/// none yet — tags are written by a separate verb after it exists), so the
+/// none yet — tags are written by a separate command after it exists), so the
 /// live path needs no store handle and can encode OUTSIDE the store lock.
 pub fn doc_text_for_new_node(n: &crate::node::Node, recipe: &'static str) -> String {
     if recipe != EncoderEra::TAGS_TEXT_RECIPE {
@@ -2316,7 +2316,7 @@ pub fn open_encoder(
             let c = Centring::load(&p).map_err(|e| {
                 EncodeError::BadCentring(format!(
                     "{e}\n  granite REQUIRES a fitted mean and there is no uncentred fallback. \
-                     Fit one with `substrate encode --fit-mu` first."
+                     Fit one with `augmem encode --fit-mu` first."
                 ))
             })?;
             Ok(Some(Box::new(Granite97mR2::new(
@@ -2505,17 +2505,14 @@ mod tests {
             .unwrap()
         };
         assert_eq!(
-            mk("substrate encode", "epoch:1").id(),
-            mk("substrate query", "epoch:999999").id(),
+            mk("augmem encode", "epoch:1").id(),
+            mk("augmem query", "epoch:999999").id(),
             "producer and created_utc are PROVENANCE, not identity -- two vectors \
              from the same model, cap, pooling, normalisation and text recipe ARE \
              comparable regardless of which subcommand wrote them or when"
         );
         // ...but they are still recorded and still readable.
-        assert_eq!(
-            mk("substrate encode", "epoch:1").producer,
-            "substrate encode"
-        );
+        assert_eq!(mk("augmem encode", "epoch:1").producer, "augmem encode");
     }
 
     /// NEGTEST for the above: a rule that ignores everything is not a rule.
@@ -2859,7 +2856,7 @@ mod tests {
             m.native_ctx,
             m.pooling,
             centring.clone(),
-            "substrate/0.1.0 encode (native)",
+            "augmem/0.1.0 encode (native)",
             EncoderEra::TEXT_RECIPE,
             "epoch:native",
         )
@@ -2872,7 +2869,7 @@ mod tests {
             n.native_ctx,
             n.pooling,
             centring,
-            "substrate/0.1.0 encode",
+            "augmem/0.1.0 encode",
             EncoderEra::TEXT_RECIPE,
             "epoch:sidecar",
         )

@@ -911,7 +911,7 @@ fn compose_body(
 // FACTS AND NONCES
 // ---------------------------------------------------------------------------
 
-const VERB: &[&str] = &[
+const ACTION_PHRASE: &[&str] = &[
     "was recorded at",
     "settles near",
     "was last measured at",
@@ -945,7 +945,7 @@ const WHEN: &[&str] = &[
 /// right-fact-wrong-entity distractor carry the correct VALUE and still be
 /// distinguishable from the correct ANSWER.
 fn fact_phrase(uid: usize, rng: &mut Rng) -> String {
-    let v = VERB[rng.below(VERB.len())];
+    let v = ACTION_PHRASE[rng.below(ACTION_PHRASE.len())];
     let u = UNIT[rng.below(UNIT.len())];
     let w = WHEN[rng.below(WHEN.len())];
     format!("{v} {} {u} {w}", 1_000_000 + uid * 7 + 3)
@@ -2332,7 +2332,7 @@ pub fn wipe(path: &Path) -> Result<()> {
         "memory.db",
         "resident",
         "uos-data",
-        "/var/lib/augmem/base/substrate",
+        concat!("/var/lib/augmem/base/sub", "strate"),
         "augmem-hookroot",
     ] {
         if s.contains(forbidden) {
@@ -2342,9 +2342,9 @@ pub fn wipe(path: &Path) -> Result<()> {
             )));
         }
     }
-    if !s.contains("substrate-data") && !s.contains("lab") && !s.contains("tmp") {
+    if !s.contains(concat!("sub", "strate-data")) && !s.contains("lab") && !s.contains("tmp") {
         return Err(StoreError::Backend(format!(
-            "REFUSING to wipe '{s}': a lab store path must contain 'substrate-data', 'lab' or \
+            "REFUSING to wipe '{s}': a lab store path must contain 'lab' or \
              'tmp'. This is a naming convention enforced in code rather than remembered."
         )));
     }

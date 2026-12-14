@@ -824,6 +824,33 @@ pub fn v3_companion_hit_ids(input: &serde_json::Value) -> Vec<u64> {
         .collect()
 }
 
+/// Extract ordered hit IDs from structured V3 input whose final hit entry
+/// actually rendered in full (`state == "ok"`, `!shown_earlier`, and a non-empty,
+/// non-placeholder excerpt matching `v3_companion_anchor_ids` semantics).
+pub fn v3_delivered_full_hit_ids(input: &serde_json::Value) -> Vec<u64> {
+    if input["state"].as_str() != Some("ok") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for hit in input["hits"].as_array().into_iter().flatten() {
+        if hit["shown_earlier"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        if !hit["excerpt"]
+            .as_str()
+            .is_some_and(crate::recall_adjust::skip_seen::is_non_placeholder_excerpt)
+        {
+            continue;
+        }
+        if let Some(id) = hit["id"].as_u64() {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
 /// `render` with an explicit navigation policy (registry + requester). Default policy = flag off.
 pub fn render_with(
     nodes: &[(Node, f64)],
@@ -5151,5 +5178,25 @@ mod answer_side_tests {
             None
         );
         assert_eq!(v3_evidence_gate("q", "plain note with no header"), None);
+    }
+
+    #[test]
+    fn v3_delivered_full_hit_ids_filters_placeholders_non_ok_and_shown_earlier() {
+        let ok_doc = serde_json::json!({
+            "state": "ok",
+            "hits": [
+                {"id": 10, "shown_earlier": false, "excerpt": "Actual full note."},
+                {"id": 11, "shown_earlier": true, "excerpt": "Should stay excluded"},
+                {"id": 12, "excerpt": "..."},
+                {"id": 13, "excerpt": ""},
+                {"id": 14, "excerpt": "Second real note."}
+            ]
+        });
+        assert_eq!(v3_delivered_full_hit_ids(&ok_doc), vec![10, 14]);
+        let partial_doc = serde_json::json!({
+            "state": "partial",
+            "hits": [{"id": 10, "excerpt": "Actual full note."}]
+        });
+        assert!(v3_delivered_full_hit_ids(&partial_doc).is_empty());
     }
 }

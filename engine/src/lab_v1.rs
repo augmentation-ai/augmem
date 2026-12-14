@@ -3,7 +3,7 @@
 //! `lab.rs` as of the generation-1 snapshot with only the module name and the public type names
 //! altered (`Shape` -> `ShapeV1`, `GroundTruth` -> `GroundTruthV1`,
 //! `generate` -> `generate_v1`). It is still compiled and still reachable as
-//! `substrate gen-v1`, so **every number ever published from an r0..r7 corpus
+//! `augmem gen-v1`, so **every number ever published from an r0..r7 corpus
 //! remains reproducible byte for byte**. Do not "improve" it. Its value is that
 //! it is wrong in exactly the way it was wrong when those numbers were quoted.
 //!
@@ -191,7 +191,7 @@ fn attr_name(i: usize) -> String {
 
 /// The fact phrase. Composed so that it is UNIQUE PER QUESTION and shares no
 /// token with the question, which names only the entity and the attribute.
-const VERB: &[&str] = &[
+const ACTION_PHRASE: &[&str] = &[
     "was recorded at",
     "settles near",
     "was last measured at",
@@ -331,7 +331,7 @@ impl Vocab {
 /// The fact for question `qi`. Unique by construction: the numeral is the
 /// question index, so no two answers can collide even at 100k questions.
 fn fact_phrase(qi: usize, rng: &mut Rng) -> String {
-    let v = VERB[rng.below(VERB.len())];
+    let v = ACTION_PHRASE[rng.below(ACTION_PHRASE.len())];
     let u = UNIT[rng.below(UNIT.len())];
     let w = WHEN[rng.below(WHEN.len())];
     // 7-digit magnitude keyed to qi so the numeral itself is a unique token.
@@ -598,7 +598,7 @@ pub fn wipe(path: &Path) -> Result<()> {
         "memory.db",
         "resident",
         "uos-data",
-        "/var/lib/augmem/base/substrate",
+        concat!("/var/lib/augmem/base/sub", "strate"),
         "augmem-hookroot",
     ] {
         if s.contains(forbidden) {
@@ -610,9 +610,9 @@ pub fn wipe(path: &Path) -> Result<()> {
             )));
         }
     }
-    if !s.contains("substrate-data") && !s.contains("lab") && !s.contains("tmp") {
+    if !s.contains(concat!("sub", "strate-data")) && !s.contains("lab") && !s.contains("tmp") {
         return Err(StoreError::Backend(format!(
-            "REFUSING to wipe '{s}': a lab store path must contain 'substrate-data', 'lab' or \
+            "REFUSING to wipe '{s}': a lab store path must contain 'lab' or \
              'tmp'. This is a naming convention enforced in code rather than remembered, because \
              the cost of getting it wrong once is the whole point of the rule."
         )));

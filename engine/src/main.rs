@@ -4,13 +4,13 @@
 //! no DBA. Installation is copying one file, which keeps onboarding simple for
 //! tenants.
 //!
-//! The five deployment verbs are designed in now, not retrofitted
+//! The five deployment subcommands are designed in now, not retrofitted
 //! once instances exist in the wild: START / HEALTH / BACKUP / UPGRADE / TEARDOWN.
 //! The Go control plane provisions these later and the engine must never know it
 //! is being provisioned.
 //!
-//! THE LIVE SUBSTRATE IS NOT TOUCHED BY ANYTHING IN THIS BINARY. New store path,
-//! new port, new container. `uos-substrate`, `augmem-mcp-live` and the semantic
+//! THE LIVE STORE IS NOT TOUCHED BY ANYTHING IN THIS BINARY. New store path,
+//! new port, new container. `augmem-service`, `augmem-mcp-live` and the semantic
 //! recall service on :7411 are somebody else's business and stay that way.
 
 mod acl;
@@ -70,11 +70,13 @@ mod lanes_reserved;
 mod lanes_s2;
 mod lanes_temporal;
 mod lanes_window;
+mod lesson_memory;
 mod lineage;
 /// Build row I-9: native MCP over stdio, entered via `augmem --mcp`.
 mod mcp;
 mod memory_record;
 mod mods;
+mod myelination;
 mod navigation;
 mod node;
 mod organization;
@@ -91,7 +93,7 @@ mod propose;
 mod reach;
 mod recall_adjust;
 mod recall_feedback;
-/// THE FIRST-TOUCH ALIAS-CAPTURE VERB ("autocorrect seam"): appends the
+/// THE FIRST-TOUCH ALIAS-CAPTURE TOOL ("autocorrect seam"): appends the
 /// resolved user phrasing to a node's content at resolution time. One line per alias, learned once,
 /// forever; idempotent by construction.
 mod resolve;
@@ -108,6 +110,7 @@ mod srs_weld;
 mod store;
 mod supersede;
 mod tagsfiles;
+mod temporal_events;
 mod tiers;
 mod topology;
 mod tune;
@@ -151,7 +154,7 @@ fn usage_text() -> String {
         "augmem {} -- local-first memory engine
 
 USAGE:
-  augmem start   [--store PATH] [--port N] [--key-file PATH | --passphrase-file PATH]
+  augmem start   [--store PATH] [--port N] [--port-file PATH] [--key-file PATH | --passphrase-file PATH]
                                                 start the local HTTP API (loopback only)
   augmem --mcp   [--store PATH] [--key-file PATH | --passphrase-file PATH]
                                                 run the Model Context Protocol server on stdio
@@ -209,8 +212,8 @@ fn usage() -> ! {
 }
 
 fn help(args: &[String]) -> ! {
-    let verb = args.first().map(String::as_str).unwrap_or("");
-    let text = match verb {
+    let cmd = args.first().map(String::as_str).unwrap_or("");
+    let text = match cmd {
         "encode" => "augmem encode [--store PATH] [--batch N] [--only-missing]\n                   [--dump-units PATH] [--fit-mu] [--sample N]\n\nEncode every live scoring unit in the selected native store with the configured encoder.\n--only-missing skips units that already carry this exact representation era.\n--dump-units writes the exact prepared text without invoking the encoder.\n--fit-mu embeds a deterministic sample and writes the configured centering mean.\nThis command does not support filtering by namespace.\n",
         "ingest" => "augmem ingest --from PATH.jsonl [--store PATH] [--conf PATH] [--batch N]\n\nIngest JSONL documents into a native store, applying configured classification and chunking.\n",
         "query" => "augmem query \"TEXT\" [--store PATH] [--k N] [--backend native]\n\nSearch the selected native store and return ranked evidence rows.\n",
@@ -410,7 +413,7 @@ fn main() {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         help(&args);
     }
-    let verb = args.first().map(String::as_str).unwrap_or("");
+    let cmd = args.first().map(String::as_str).unwrap_or("");
     // Native is the only operational backend. --native is a compatibility alias.
     // Legacy access belongs to explicitly enabled offline migration tooling.
     let mut backend = None;
@@ -438,7 +441,7 @@ fn main() {
         .unwrap_or(wire::DEFAULT_PORT);
 
     // Handle external CLI/IDE bot bootstrap & rule-file sync (`augmem init`, Decision #24640).
-    if verb == "init" {
+    if cmd == "init" {
         let Some(raw_client) = arg_value(&args, "--client") else {
             eprintln!("augmem init: requires --client claude|cursor|codex|windsurf");
             std::process::exit(2);
@@ -481,7 +484,7 @@ fn main() {
     }
 
     // Handle offline crypto admin subcommands before loading default process key config.
-    if verb == "keygen" {
+    if cmd == "keygen" {
         let Some(out) = arg_value(&args, "--out") else {
             eprintln!("augmem keygen: requires --out PATH");
             std::process::exit(2);
@@ -502,7 +505,7 @@ fn main() {
         return;
     }
 
-    if verb == "encrypt-store" {
+    if cmd == "encrypt-store" {
         let Some(store_arg) = arg_value(&args, "--store") else {
             eprintln!("augmem encrypt-store: requires --store PATH");
             std::process::exit(2);
@@ -621,7 +624,7 @@ fn main() {
         return;
     }
 
-    if verb == "rekey" {
+    if cmd == "rekey" {
         let Some(store_arg) = arg_value(&args, "--store") else {
             eprintln!("augmem rekey: requires --store PATH");
             std::process::exit(2);
@@ -1041,7 +1044,7 @@ fn main() {
     };
     let _ = PROCESS_KEY.set(resolved_key);
 
-    match verb {
+    match cmd {
         "version" => {
             // It now reports the CONFIGURED choice, and `encoder_era` reports what the store at
             // `--store` is actually in -- which are different questions, and conflating them is how
@@ -1084,7 +1087,7 @@ fn main() {
             );
         }
 
-        // RECLASS. The remediation verb for stores written before a class rule existed (the arXiv-
+        // RECLASS. The remediation command for stores written before a class rule existed (the arXiv-
         // atlas mislabel: 395k rows failed open to memory). Walks the store; for every node whose
         // namespace a classes.conf row CLAIMS but whose stored class disagrees, rewrites the node
         // with the table's class. Same-key put_node overwrite, batched commits, original timestamps
@@ -1494,13 +1497,16 @@ fn main() {
                     rep.nodes_scanned, rep.written, rep.already_present
                 );
             }
+            let port_file = arg_value(&args, "--port-file").map(PathBuf::from);
             let shared = Arc::new(Mutex::new(st));
             // RERANK-CACHE-PERSIST: optional SSD-tier warmer; no-op unless KALM_WARM=1.
             #[cfg(feature = "kalm")]
             kalm_wire::start_background_warmer_blocks(Some(Arc::clone(&shared)), port);
             #[cfg(feature = "kalm")]
             kalm_wire::recall_init_background(); // LAB: KaLM explicit-recall seat (SUBSTRATE_KALM_RERANK=1 only)
-            if let Err(e) = wire::serve_with_policy(shared, port, policy) {
+            if let Err(e) =
+                wire::serve_with_policy_and_port_file(shared, port, policy, port_file.as_deref())
+            {
                 eprintln!("augmem: serve failed: {e}");
                 std::process::exit(1);
             }
@@ -1596,7 +1602,7 @@ fn main() {
         }
 
         "lineage-commit" => {
-            // I-18 substrate-native git: commit a node to a branch. Usage:
+            // I-18 engine-native git: commit a node to a branch. Usage:
             // augmem lineage-commit --store <p> --node <id> --branch <name> --summary <s> [--author <a>]
             let node: u64 = arg_value(&args, "--node")
                 .unwrap_or_default()
@@ -1770,7 +1776,7 @@ fn main() {
                     "digest_non_derived": base.finalize().to_hex().to_string()})
             );
         }
-        // S13 store.stats/1: read-only operational stats. Engine-side verb (wire.rs is frozen for
+        // S13 store.stats/1: read-only operational stats. Engine-side scripted tool (wire.rs is frozen for
         // F4; Root owns the /stats wire route).
         "store-stats" => {
             let st = open_or_die(&store_path);
@@ -1795,7 +1801,7 @@ fn main() {
             };
             // dead_ratio_estimate: only honest when a probe compact ran
             // without one it stays null. Probe runs on a COPY (lab
-            // discipline) — never the live file — so this verb never mutates.
+            // discipline) — never the live file — so this subcommand never mutates.
             // Probe compact runs on a COPY (lab discipline), never the live file.
             let mut dead_ratio_estimate: Option<f64> = None;
             if args.iter().any(|a| a == "--probe-compact") && path_len > 0 {
@@ -1838,14 +1844,14 @@ fn main() {
             );
         }
         "inventory" => {
-            std::process::exit(substrate::inventory::run(&args[1..]));
+            std::process::exit(augmem::inventory::run(&args[1..]));
         }
         "verify-store" => verify_store_cli(&args),
         "verify" if arg_value(&args, "--store").is_some() => verify_store_cli(&args),
         "verify" => {
             // Invariant battery (ADDENDUM 3): corruption injection on scratch
             // stores inside the lab; never touches a real store.
-            let report = substrate::verify::run();
+            let report = augmem::verify::run();
             println!("{}", report.summary());
             if !report.ok() {
                 std::process::exit(1);
@@ -1917,7 +1923,7 @@ fn main() {
             // different numerical stack produces a different pin.
             let out =
                 arg_value(&args, "--out").unwrap_or_else(|| "models/nomic-profile.json".into());
-            match substrate::encode::nomic_inprocess::write_profile(std::path::Path::new(&out)) {
+            match augmem::encode::nomic_inprocess::write_profile(std::path::Path::new(&out)) {
                 Ok(pin) => {
                     println!("{pin}");
                 }
@@ -1935,7 +1941,7 @@ fn main() {
         // experiment and not a simulation: a node that is retrieved at width 9 and lost at width 6
         // IS less stably retrievable than one held at both, and that is exactly the quantity
         // `stability` is supposed to carry. P4 COMPLETION: the HDC amplification curve. Pure lab
-        // verb, no store access. Returns the recovery table.
+        // command, no store access. Returns the recovery table.
         "p4-completion" => {
             let dims: Vec<usize> = arg_value(&args, "--dims")
                 .map(|v| v.split(',').filter_map(|d| d.parse().ok()).collect())
@@ -2152,7 +2158,7 @@ fn main() {
         }
         // SRS-WELD: live learning loop closure.
         // --drain: read ratings.db read-only, advance FSRS memory per node.
-        // --due: emit due set (R < target), weakest first. Pure verbs: they
+        // --due: emit due set (R < target), weakest first. Pure scripted tools: they
         // never write the canon store; the env-gated seam boost is separate.
         "srs-weld" => {
             let now = std::time::SystemTime::now()
@@ -2167,7 +2173,7 @@ fn main() {
                     Ok(r) => {
                         if json_mode {
                             println!(
-                                "{{\"verb\": \"srs-weld-drain\", \"ratings_seen\": {}, \"nodes_advanced\": {}, \"now\": {}}}",
+                                "{{\"tool\": \"srs-weld-drain\", \"ratings_seen\": {}, \"nodes_advanced\": {}, \"now\": {}}}",
                                 r.ratings_seen, r.nodes_advanced, now
                             );
                         } else {
@@ -2197,7 +2203,7 @@ fn main() {
                                 .map(|(id, r)| format!("{{\"id\": {id}, \"r\": {r:.4}}}"))
                                 .collect();
                             println!(
-                                "{{\"verb\": \"srs-weld-due\", \"target\": {target}, \"due\": [{}]}}",
+                                "{{\"tool\": \"srs-weld-due\", \"target\": {target}, \"due\": [{}]}}",
                                 ids.join(", ")
                             );
                         } else {
@@ -2344,7 +2350,7 @@ fn main() {
 
         // ---- THE LABORATORY --------------------------------
         // "inject as many test nodes as we want and not worry about polluting
-        // it". Ingest and wipe are first-class verbs, not afterthoughts.
+        // it". Ingest and wipe are first-class subcommands, not afterthoughts.
         //
         // GENERATION 2. Builds the corpus AND the family of
         // independently-scoreable question sets in one pass, then refuses to
@@ -2761,7 +2767,7 @@ fn main() {
         // SPEC 3.9 + 3.2 + 6/M2c. The shipped half of the migration: class at
         // write, chunk at write, into a PARALLEL store. The live augmem is
         // not read by this binary and not written by it -- the extraction is
-        // `infra/substrate-v2/export-ambient.sh`, read-only, and it hands over
+        // `infra/augmem-v2/export-ambient.sh`, read-only, and it hands over
         // a JSONL file.
         "ingest" => {
             let Some(from) = arg_value(&args, "--from") else {
@@ -2845,7 +2851,7 @@ fn main() {
                 println!("{{\"twins_linked\":{}}}", rep.twins_linked);
             }
         }
-        // E3. ASSIGN REPRESENTATIONS. The verb that took v2 from "can store and
+        // E3. ASSIGN REPRESENTATIONS. The subcommand that took v2 from "can store and
         // rank lexically" to "can do semantic retrieval".
         //
         // Two modes, and the order between them is not optional:
@@ -3240,7 +3246,7 @@ fn main() {
         // source path / both) in a store COPY. Never opens a store a running process holds; never
         // touches a socket; never uses the default (live) store path -- --store is mandatory. Exit
         // codes: 0 ok, 1 failed, 2 usage, 3 refused (held / unsafe store). W3-P6 REPLICATION
-        // primary -> replica (ship.rs). --store is mandatory on every sub-verb; nothing here
+        // primary -> replica (ship.rs). --store is mandatory on every subcommand; nothing here
         // defaults to a live store.
         "ship" => ship_cli(&args),
 
@@ -3555,7 +3561,7 @@ fn main() {
 
         // THE GRADER (G1). Answer-bearing, with its controls in the code.
         "grade" | "labcal" => {
-            let calibrating = verb == "labcal";
+            let calibrating = cmd == "labcal";
             let k: usize = arg_value(&args, "--k")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(6);
@@ -3935,7 +3941,7 @@ fn main() {
             // THE DENSE-RRF LANE FLAG. . Boolean: `--dense-rrf` arms the port of the query path's
             // hybrid RRF lane into the grader. Off (no flag) = the lexical path, byte-identical to
             // a pre-lane binary. The rrf_k constant is FIXED at 60.0 by the prereg (the query
-            // verb's own value), not a CLI knob -- there is no grid to sweep.
+            // command's own value), not a CLI knob -- there is no grid to sweep.
             let dense_rrf_on = args.iter().any(|a| a == "--dense-rrf");
             // GRAPH ARMS: bench honours the same PPR/relations/expansion knobs as grade so A/B arms
             // run through the LME suite without a separate harness.
@@ -4055,7 +4061,7 @@ fn main() {
 
             // ---- THE RERANK LANE, armed only by --rerank-sidecar ---------
             // . Two-pass protocol: pass 1 `--dump-pools F` writes each item's top-20 parent pool
-            // for the external JEV scorer; pass 2 `--rerank-sidecar F` reloads the scored table and
+            // for the external offline evaluation scorer; pass 2 `--rerank-sidecar F` reloads the scored table and
             // reranks before the k-cut. No flag = the lane is absent and behavior is byte-identical
             // to stock.
             let rerank_shuffle = args.iter().any(|a| a == "--rerank-shuffle");
@@ -4218,7 +4224,7 @@ fn main() {
             }
 
             // ---- THE DENSE-RRF LANE, armed only by --dense-rrf ----------------
-            // . The query verb's hybrid block, ported: era off the index, encoder rebuilt BY THAT
+            // . The query subcommand's hybrid block, ported: era off the index, encoder rebuilt BY THAT
             // ERA, REFUSAL on era mismatch (a query embedded in a different geometry than the
             // corpus returns plausible nonsense). The encoder opens ONCE; every adjudicated item's
             // question is embedded up front (build_text -> encode -> to_f32), keyed (set name, item
@@ -4682,7 +4688,7 @@ fn main() {
         }
 
         // =====================================================================
-        // THE BENCH VERB. External-suite scoring for the landscape comparison: LME-S as SCOPED
+        // THE BENCH SUBCOMMAND. External-suite scoring for the landscape comparison: LME-S as SCOPED
         // GOLD-RETRIEVAL and LoCoMo as answer-bearing rank diagnostics. FENCED to
         // the lab root -- bench ingests and appends to runs.jsonl, and neither belongs near
         // a live store. It reuses the grader's own machinery (index::grade_set) with the grade
@@ -5200,7 +5206,7 @@ fn main() {
             std::process::exit(mods::mods_cli(&args));
         }
 
-        // W3-P5 VAULT v2. Both verbs open the store READ-ONLY (snapshot file).
+        // W3-P5 VAULT v2. Both subcommands open the store READ-ONLY (snapshot file).
         "vault-export" => {
             // S11: Vault IO gate (default OFF). Refuses before any store open / filesystem write.
             if let Err(reason) = crate::build_lanes::s11_check_gate_or_refuse(
@@ -5791,7 +5797,7 @@ fn selftest() {
     // again, and a unit test on either half cannot see that.
     // -----------------------------------------------------------------------
     println!("\n[3.2] chunk at write / return the parent -- the write path end to end");
-    let tmp2 = std::env::temp_dir().join(format!("substrate-chunkpath-{}", std::process::id()));
+    let tmp2 = std::env::temp_dir().join(format!("augmem-chunkpath-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp2);
     match store::Store::open(&tmp2, 1) {
         Err(e) => {
@@ -5923,8 +5929,7 @@ fn selftest() {
             //
             // The real control stores the SAME document unchunked, which is
             // what the live system does, and truncates that.
-            let tmp3 =
-                std::env::temp_dir().join(format!("substrate-nochunk-{}", std::process::id()));
+            let tmp3 = std::env::temp_dir().join(format!("augmem-nochunk-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp3);
             let unchunked_finds = match store::Store::open(&tmp3, 1) {
                 Ok(mut s3) => {
@@ -6362,7 +6367,7 @@ fn selftest() {
         }
 
         // --- THE CENSUS ASSERTION. Every demotion reversible; none invalidated.
-        let tmpc = std::env::temp_dir().join(format!("substrate-cls-{}", std::process::id()));
+        let tmpc = std::env::temp_dir().join(format!("augmem-cls-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmpc);
         if let Ok(mut sc) = store::Store::open(&tmpc, 1) {
             let mut n1 = node::Node::new(

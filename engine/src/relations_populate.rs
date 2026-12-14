@@ -24,7 +24,7 @@
 //! rows), so repeated starts converge to the same table.
 //!
 //! Flag: SUBSTRATE_RELATIONS_POPULATE=1 arms the pass (default off —
-//! byte-identical starts). It runs at `substrate start` BEFORE the index
+//! byte-identical starts). It runs at `augmem start` BEFORE the index
 //! builds, on store copies only; never on live stores (deployment writes
 //! are out of scope per policy).
 
