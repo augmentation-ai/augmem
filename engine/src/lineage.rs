@@ -2,7 +2,7 @@ use crate::node::{Class, Node};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 
-/// I-18: substrate-native lineage — the internal git. Commits are nodes
+/// I-18: engine-native lineage — the internal git. Commits are nodes
 /// (Class::Derived, provenance via derived_from), branch heads live in the
 /// `meta` table as serialized refs, and history is QUERYABLE — the surface
 /// git cannot offer: "which branches died and what do they share" is a
@@ -215,7 +215,7 @@ pub fn log(store: &Store, branch: &str, limit: usize) -> Result<Vec<Commit>, Str
 }
 
 /// Create a branch. `counterfactual` marks imagination-layer lines that
-/// exist only in-substrate (designs not yet materialized on disk).
+/// exist only in-store (designs not yet materialized on disk).
 pub fn create_branch(
     store: &mut Store,
     name: &str,

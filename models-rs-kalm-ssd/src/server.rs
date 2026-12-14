@@ -6,7 +6,7 @@
 //!   VERBATIM-KEEP (RERANK_VERBATIM=1): pool #1 covers all query content tokens -> identity order, no model call;
 //!   MARGIN GUARD  (RERANK_GUARD_T=1.5): pool #1 keeps rank 1 unless the best challenger beats it by > t;
 //!   texts cut to 1500 chars, pool cap RERANK_POOL_CAP=10; any error -> identity order (fail-open).
-//! Extra verbs (additive, for the Resident seat and for receipts):
+//! Extra commands (additive, for the Resident seat and for receipts):
 //!   "M\t<query>\n" + lines + "END\n"  -> "<id>\t<raw margin>\n" ... "END\n" in pool order (no policy);
 //!   "PING\n" -> "PONG kalm-native <precision>\n".
 //! One forward at a time (mutex): concurrent requests queue; the caller's DeadlineRunner bounds waiting.
@@ -20,7 +20,7 @@ pub struct Policy {
     pub guard_t: f32,
     pub verbatim: bool,
     pub pool_cap: usize,
-    /// "M" verb (raw margins; ALIVE3 seat contract): pool cap and per-doc char cut. ALIVE3 used 48 / 1200.
+    /// "M" command (raw margins; ALIVE3 seat contract): pool cap and per-doc char cut. ALIVE3 used 48 / 1200.
     pub m_cap: usize,
     pub m_chars: usize,
 }

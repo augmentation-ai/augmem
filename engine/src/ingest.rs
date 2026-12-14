@@ -1,6 +1,6 @@
 //! INGEST -- class at write + chunk at write.
 //!
-//! The shipped half of the migration. `infra/substrate-v2/export-ambient.sh`
+//! The shipped half of the migration. the v2 migration ambient export helper
 //! pulls the partition out of the live master read-only as JSONL; everything
 //! that decides what a row IS happens here, in Rust, in the write path.
 //!
@@ -844,8 +844,7 @@ mod v2write1_ingest_tests {
 
     #[test]
     fn commit_prepared_is_durable_and_unchunked() {
-        let p =
-            std::env::temp_dir().join(format!("substrate-v2write1-commit-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("augmem-v2write1-commit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         let t = ClassTable::parse(CONF).unwrap();
         let long = "word ".repeat(400); // > min_tokens_to_chunk: must NOT chunk live

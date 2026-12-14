@@ -1,7 +1,7 @@
 name: Publish to MCP Registry
 
 # Manual only. This workflow has no push, tag, or pull_request trigger.
-# It builds the released v0.3.2 commit, not the branch the dispatch was started from.
+# It builds the released v0.4.0 commit, not the branch the dispatch was started from.
 # The publish job does not run unless the image push and the public-read check succeed.
 
 on:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-mcp-augmem-0.3.2
+  group: publish-mcp-augmem-0.4.0
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/augmentation-ai/augmem:0.3.2
+  IMAGE: ghcr.io/augmentation-ai/augmem:0.4.0
   RELEASE_TAG: v0.3.2
   RELEASE_SHA: ${{ github.sha }}
   SERVER_NAME: io.github.augmentation-ai/augmem

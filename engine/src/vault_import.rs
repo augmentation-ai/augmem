@@ -23,7 +23,7 @@
 //! `base_rev` as the signed old revision. An `edit` whose `base_rev` no
 //! longer matches is refused there (409) -- the same guard, twice.
 //!
-//! Disable: `SUBSTRATE_VAULT_IMPORT=0` refuses the verb (rollback flag).
+//! Disable: `SUBSTRATE_VAULT_IMPORT=0` refuses the tool (rollback flag).
 
 use crate::store::Store;
 use crate::vault_export::{

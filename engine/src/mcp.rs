@@ -17,10 +17,10 @@
 //!
 //! NO PLACEHOLDER IN THE QUERY PATH. `memory_query` runs the engine's real
 //! ranker: `index::Index::build` + `query_parents`, the same BM25 lane with
-//! the same default `Weights` the `substrate query` verb serves. A save->query
+//! the same default `Weights` the `augmem query` scripted tool serves. A save->query
 //! round trip through this file and one through the CLI are the same path,
 //! so they cannot disagree. (Cost, stated honestly: the index is built per
-//! request, exactly as the `query` verb builds it per invocation -- O(corpus)
+//! request, exactly as the `query` subcommand builds it per invocation -- O(corpus)
 //! per call. Fine at MCP request rates; revisit if a long-lived session ever
 //! makes it hot.)
 //!
@@ -48,7 +48,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-/// Default emit width, matching the `query` verb's default `--k`.
+/// Default emit width, matching the `query` subcommand's default `--k`.
 pub const DEFAULT_QUERY_LIMIT: usize = 6;
 /// Ceiling on a caller-supplied limit. An unbounded k is an unbounded
 /// response buffer on a loopback pipe; 100 is far past any sane consumer.
@@ -1040,7 +1040,7 @@ fn encode_saved_targets(
 }
 
 /// `memory_query {query, limit?} -> {results: [...]}` over the REAL ranker
-/// (see the module header: Index::build + query_parents, the `query` verb's
+/// (see the module header: Index::build + query_parents, the `query` subcommand's
 /// own lane; not a placeholder scan). Returns PARENTS per SPEC 3.2 -- a chunk
 /// competes as itself and is reported as its document.
 fn memory_query(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> {
@@ -1178,7 +1178,7 @@ fn normalize_query_project_scope(raw: Option<&str>) -> Option<String> {
 
 /// `memory_export_envelope {namespace_prefix?, content_id?} -> {count, envelopes}`.
 ///
-/// The replication interface's EXPORT side, surfaced over MCP. Produces substrate-independent
+/// The replication interface's EXPORT side, surfaced over MCP. Produces store-independent
 /// semantic envelopes for every live node matching the filter, via `envelope::envelope_from_node`
 /// -- the same exporter `apply_envelope` round-trips against, so MCP and
 /// library consumers cannot drift. Envelopes carry NO source-native ids,
@@ -1345,8 +1345,8 @@ fn unix_now() -> i64 {
 }
 
 // ---------------------------------------------------------------------------
-// ORGAN VERBS: the whole engine, MCP-reachable. Every organ that has a CLI verb now has a wire verb
-// — agents on ANY surface can drive the substrate's own cognition: commit lineage, mine eureka, run
+// ENGINE SCRIPTED TOOLS: the whole engine, MCP-reachable. Every capability with a CLI subcommand now has a wire tool
+// — agents on ANY surface can drive augmem's memory engine: commit lineage, mine eureka, run
 // a sleep cycle, verify integrity, and watch which floor is serving.
 // ---------------------------------------------------------------------------
 
@@ -1364,7 +1364,7 @@ mod native_tools_tests {
 
     fn fixture(name: &str) -> (PathBuf, Arc<Mutex<Store>>) {
         let dir =
-            std::env::temp_dir().join(format!("substrate-mcp-tools-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("augmem-mcp-tools-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = Store::open(&dir, 1).unwrap();
         (dir, Arc::new(Mutex::new(store)))

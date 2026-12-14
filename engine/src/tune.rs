@@ -164,7 +164,7 @@ impl Tunables {
         }
     }
 
-    /// The introspection surface. `substrate knobs` prints this.
+    /// The introspection surface. `augmem knobs` prints this.
     pub fn enumerate(&self) -> Vec<Knob> {
         vec![
             Knob { name: "title_weight", value: self.title_weight, min: 0.0, max: 10.0,

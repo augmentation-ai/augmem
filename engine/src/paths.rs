@@ -896,7 +896,7 @@ fn state_str(n: &Node) -> &'static str {
 fn not_built() -> (u16, serde_json::Value) {
     (
         409,
-        serde_json::json!({"error": "paths not built", "hint": "run `substrate paths-backfill --store DIR` with the serving engine stopped"}),
+        serde_json::json!({"error": "paths not built", "hint": "run `augmem paths-backfill --store DIR` with the serving engine stopped"}),
     )
 }
 

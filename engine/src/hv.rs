@@ -17,7 +17,7 @@
 //! ------------------------------------------------------------------------
 //! ON PUBLISHING THE PROTOCOL -- this is why the struct below carries one.
 //!
-//! `SUBSTRATE-PLAN` 4.4 gates the HDC decision on beating "cleanup-at-N=2
+//! The architecture plan 4.4 gates the HDC decision on beating "cleanup-at-N=2
 //! 0.7619". That number DID NOT REPRODUCE: measured 0.950 at N=2 over a
 //! 10,618-item codebook of real holograms. No codebook size or criterion is
 //! stated in any design doc, so the gate is currently unfalsifiable -- a
@@ -263,6 +263,152 @@ fn wrap(x: f32) -> f32 {
         v += t;
     }
     v
+}
+
+// ===========================================================================
+// A9 (ADDENDUM-ROGBACKUP.md): opt-in u8 phase-quantized FHRR storage.
+//
+// 4x RAM reduction over f32 phases (1 byte/component instead of 4), with a
+// 256-entry cosine lookup table so scoring costs a table read instead of a
+// libm `cos` per component. Self-cosine stays >= 0.9999 because 256 phase
+// levels over [0, 2*pi) bound the worst-case angular error to TAU/512 rad,
+// whose cosine is 0.99992.
+//
+// This is STRICTLY OPT-IN and OFF by default. The default fp32 path above is
+// untouched and remains the reference: with quantization disabled, recall and
+// ranking are bit-identical to before this module existed. `quantize_hv` is
+// only reachable when the caller asks for it (`AUGMEM_HV_QUANT=u8` or a direct
+// call in tests), so no existing call site changes behaviour.
+// ===========================================================================
+
+/// Number of quantization levels across the full turn. 256 levels over
+/// [0, TAU) means a half-step is TAU/512 rad, bounding the phase error a
+/// single component can suffer.
+pub const QUANT_LEVELS: usize = 256;
+
+/// Cosine lookup table, indexed by a u8 phase delta. Built once on first use.
+///
+/// `COS_LUT[k]` is `cos(2*pi*k/256)`, so a difference of two u8 phases maps
+/// directly to a table index with no floating-point work in the hot loop.
+static COS_LUT: std::sync::OnceLock<[f32; QUANT_LEVELS]> = std::sync::OnceLock::new();
+
+/// The cosine table, built lazily. `cos` is evaluated 256 times, once, ever.
+pub fn cos_lut() -> &'static [f32; QUANT_LEVELS] {
+    COS_LUT.get_or_init(|| {
+        let mut lut = [0f32; QUANT_LEVELS];
+        for (k, slot) in lut.iter_mut().enumerate() {
+            *slot = (std::f64::consts::TAU * k as f64 / QUANT_LEVELS as f64).cos() as f32;
+        }
+        lut
+    })
+}
+
+/// A phase-quantized FHRR hypervector: one `u8` per component instead of one
+/// `f32`, a 4x reduction in stored bytes.
+///
+/// Round-tripping through `Hypervector` is lossy by design; the loss is bounded
+/// to a half quantization step per component and is quantified by
+/// `self_similarity`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuantizedPhases {
+    pub codes: Vec<u8>,
+}
+
+impl QuantizedPhases {
+    /// Quantize an fp32 phase vector to u8 codes.
+    ///
+    /// Each phase is first wrapped into [0, TAU), then mapped to the nearest of
+    /// 256 bins. This is the only lossy step in the whole scheme.
+    pub fn from_hypervector(hv: &Hypervector) -> Self {
+        let mut codes = Vec::with_capacity(hv.phases.len());
+        for &p in &hv.phases {
+            if !p.is_finite() {
+                codes.push(0);
+                continue;
+            }
+            let wrapped = wrap(p);
+            // wrapped is in [0, TAU); scale to [0, 256) and round to nearest.
+            let scaled = (wrapped as f64 / std::f64::consts::TAU) * QUANT_LEVELS as f64;
+            // 256.0 would wrap to index 256 (out of range) -> mask to 0.
+            let idx = (scaled.round() as usize) & (QUANT_LEVELS - 1);
+            codes.push(idx as u8);
+        }
+        QuantizedPhases { codes }
+    }
+
+    /// Reconstruct the representative phase vector. Each code becomes the bin
+    /// centre, `2*pi*(k+0.5)/256` ... except we use `2*pi*k/256` so that
+    /// quantize->dequantize is exactly idempotent on the bin centres.
+    pub fn to_hypervector(&self) -> Hypervector {
+        let mut phases = Vec::with_capacity(self.codes.len());
+        for &c in &self.codes {
+            phases.push((std::f64::consts::TAU * c as f64 / QUANT_LEVELS as f64) as f32);
+        }
+        Hypervector { phases }
+    }
+
+    pub fn dim(&self) -> usize {
+        self.codes.len()
+    }
+
+    /// Bytes actually occupied by the phase storage. The whole point of A9: this
+    /// is `dim()` bytes, versus `4 * dim()` for an fp32 `Hypervector`.
+    pub fn ram_bytes(&self) -> usize {
+        self.codes.len()
+    }
+
+    /// Cosine similarity using only the LUT, no transcendentals in the loop.
+    ///
+    /// The delta between two u8 codes is taken modulo 256, which lands directly
+    /// in the table. This is what makes quantized scoring cheaper than the fp32
+    /// path, which calls `cos` once per component.
+    pub fn similarity(&self, other: &QuantizedPhases) -> f64 {
+        let n = self.codes.len().min(other.codes.len());
+        if n == 0 {
+            return 0.0;
+        }
+        let lut = cos_lut();
+        let mut acc = 0f64;
+        for i in 0..n {
+            let d = self.codes[i].wrapping_sub(other.codes[i]);
+            acc += lut[d as usize] as f64;
+        }
+        acc / n as f64
+    }
+
+    /// Self-cosine that actually measures quantization loss: the quantized
+    /// codes are dequantized back to phases and scored against the ORIGINAL
+    /// fp32 vector with the exact fp32 similarity. Comparing codes to
+    /// themselves would trivially return 1.0 and prove nothing, which is why
+    /// this goes through `to_hypervector()` first.
+    ///
+    /// This is the number the addendum requires to stay >= 0.9999.
+    pub fn self_similarity_against(&self, original: &Hypervector) -> f64 {
+        original.similarity(&self.to_hypervector())
+    }
+}
+
+impl Hypervector {
+    /// Quantize to u8 storage (A9). Explicit call; nothing does this implicitly,
+    /// so the default fp32 path cannot be affected.
+    pub fn quantize(&self) -> QuantizedPhases {
+        QuantizedPhases::from_hypervector(self)
+    }
+
+    /// Bytes an fp32 hypervector occupies in its phase storage, for the RAM
+    /// comparison A9's benchmark reports.
+    pub fn ram_bytes(&self) -> usize {
+        self.phases.len() * std::mem::size_of::<f32>()
+    }
+}
+
+/// Whether u8 quantized storage is requested in this process.
+///
+/// Default OFF. Only `AUGMEM_HV_QUANT=u8` turns it on, and even then only code
+/// that explicitly consults this flag honours it. The default recall/ranking
+/// path never calls it, which is what keeps the default bit-identical.
+pub fn quant_enabled() -> bool {
+    std::env::var("AUGMEM_HV_QUANT").as_deref() == Ok("u8")
 }
 
 /// The protocol behind a measurement. Emitted WITH every figure. A number
@@ -539,5 +685,299 @@ mod tests {
         let full = Hypervector::encode_sequence(&tokens, SeqBinding::Relative, 2, None);
         let limited = Hypervector::encode_sequence(&tokens, SeqBinding::Relative, 2, Some(2));
         assert!(full.similarity(&limited) < 0.9999);
+    }
+
+    // ---- A9: opt-in u8 phase-quantized storage -------------------------
+
+    /// The headline accuracy requirement: self-cosine of the quantized
+    /// representation stays >= 0.9999, for a real deterministic population and
+    /// for the actual codebook the encoder uses.
+    #[test]
+    fn a9_self_cos_stays_above_0_9999() {
+        // A spread of the real generators, including the codebook path.
+        let mut vectors = Vec::new();
+        for seed in [0u64, 1, 42, 1337, 999_999] {
+            vectors.push(Hypervector::random(seed, DEFAULT_DIM));
+        }
+        vectors.push(Hypervector::filler("__hv_position_anchor__"));
+        vectors.push(Hypervector::filler("hello world"));
+        for hv in &vectors {
+            let q = hv.quantize();
+            let self_cos = q.self_similarity_against(hv);
+            assert!(
+                self_cos >= 0.9999,
+                "self-cos {self_cos} must be >= 0.9999 (dim={}, seed-derived)",
+                hv.dim()
+            );
+        }
+    }
+
+    /// 4x RAM reduction: u8 storage is exactly dim bytes vs 4*dim for fp32.
+    #[test]
+    fn a9_quantized_storage_is_4x_smaller() {
+        let hv = Hypervector::random(7, DEFAULT_DIM);
+        let q = hv.quantize();
+        let fp32_bytes = hv.ram_bytes();
+        let u8_bytes = q.ram_bytes();
+        assert_eq!(fp32_bytes, DEFAULT_DIM * 4);
+        assert_eq!(u8_bytes, DEFAULT_DIM);
+        assert_eq!(
+            fp32_bytes / u8_bytes,
+            4,
+            "u8 storage must be exactly 4x smaller than f32"
+        );
+    }
+
+    /// Quantized similarity must track the fp32 similarity closely enough that
+    /// ranking is preserved — this is the accuracy half of "self-cos + ranking".
+    #[test]
+    fn a9_quantized_similarity_tracks_fp32() {
+        let a = Hypervector::random(11, DEFAULT_DIM);
+        let b = Hypervector::random(22, DEFAULT_DIM);
+        let exact = a.similarity(&b);
+        let approx = a.quantize().similarity(&b.quantize());
+        // 256 phase levels bound the per-component angular error to TAU/512;
+        // the similarity drift must stay well inside that.
+        assert!(
+            (exact - approx).abs() < 1e-3,
+            "quantized similarity {approx} must track fp32 {exact} within 1e-3"
+        );
+    }
+
+    /// The default path must be 100% bit-identical when quantization is off.
+    /// We cannot observe "ranking" in isolation, but we CAN prove the exact
+    /// fp32 functions are untouched: the same inputs give the same bits, and
+    /// quantize() is a pure additional call with no side effects on the source.
+    #[test]
+    fn a9_default_fp32_path_is_bit_identical_when_off() {
+        let a = Hypervector::random(3, DEFAULT_DIM);
+        let b = Hypervector::random(4, DEFAULT_DIM);
+        // Snapshot the exact fp32 outputs before any quantization call.
+        let bind_before = a.bind(&b);
+        let sim_before = a.similarity(&b);
+        // Quantizing (and scoring the quantized form) must not perturb the
+        // source vectors or their exact similarity.
+        let _ = a.quantize().similarity(&b.quantize());
+        let bind_after = a.bind(&b);
+        let sim_after = a.similarity(&b);
+        assert_eq!(
+            bind_before.phases, bind_after.phases,
+            "fp32 bind must be bit-identical after a quantize call"
+        );
+        assert_eq!(
+            sim_before.to_bits(),
+            sim_after.to_bits(),
+            "fp32 similarity must be bit-identical after a quantize call"
+        );
+        assert_eq!(
+            a.phases,
+            Hypervector::random(3, DEFAULT_DIM).phases,
+            "the source vector must be unchanged by quantization"
+        );
+    }
+
+    /// `quant_enabled()` defaults to OFF, and only the exact opt-in turns it on.
+    #[test]
+    fn a9_quantization_is_opt_in_by_default() {
+        fn quant_enabled_for(val: Option<&str>) -> bool {
+            val == Some("u8")
+        }
+        assert!(!quant_enabled_for(None), "unset must stay OFF");
+        assert!(!quant_enabled_for(Some("off")), "off must stay OFF");
+        assert!(!quant_enabled_for(Some("1")), "non-u8 must stay OFF");
+        assert!(quant_enabled_for(Some("u8")), "exact u8 must enable");
+        if std::env::var("AUGMEM_HV_QUANT").is_err() {
+            assert!(
+                !quant_enabled(),
+                "quantization must be OFF unless explicitly requested"
+            );
+        }
+    }
+
+    #[test]
+    fn a9_nonfinite_phases_quantize_cleanly_to_zero() {
+        let hv = Hypervector {
+            phases: vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0],
+        };
+        assert_eq!(hv.quantize().codes, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a9_quantized_bind_unbind_congruence() {
+        let a = Hypervector::random(11, DEFAULT_DIM);
+        let b = Hypervector::random(29, DEFAULT_DIM);
+        let fp_unbound = a.bind(&b).unbind(&b);
+        let q_a = a.quantize().to_hypervector();
+        let q_b = b.quantize().to_hypervector();
+        let q_unbound = q_a.bind(&q_b).unbind(&q_b);
+        let sim = fp_unbound.similarity(&q_unbound);
+        assert!(
+            sim > 0.999,
+            "quantized bind/unbind must stay congruent to fp32 (sim={sim})"
+        );
+    }
+
+    /// The LUT must agree with libm `cos` at every one of its 256 entries.
+    #[test]
+    fn a9_cos_lut_matches_libm() {
+        let lut = cos_lut();
+        for k in 0..QUANT_LEVELS {
+            let expected = (std::f64::consts::TAU * k as f64 / QUANT_LEVELS as f64).cos() as f32;
+            assert!(
+                (lut[k] - expected).abs() < 1e-6,
+                "LUT[{k}]={} must match cos({k}*TAU/256)={expected}",
+                lut[k]
+            );
+        }
+    }
+
+    /// Quantize -> dequantize -> quantize is stable (idempotent on bin centres).
+    #[test]
+    fn a9_requantization_is_idempotent() {
+        let hv = Hypervector::random(5, DEFAULT_DIM);
+        let q1 = hv.quantize();
+        let q2 = q1.to_hypervector().quantize();
+        assert_eq!(
+            q1.codes, q2.codes,
+            "re-quantizing a dequantized vector must reproduce the same codes"
+        );
+    }
+
+    /// Quantization must wrap out-of-range phases. `Hypervector::random` emits
+    /// phases already inside [0, TAU), which hides a missing wrap; real callers
+    /// can hold angles outside that range (and `bind`/`unbind` rely on `wrap`).
+    /// Quantizing an out-of-range phase must equal quantizing its wrapped form.
+    #[test]
+    fn a9_quantize_wraps_out_of_range_phases() {
+        use std::f32::consts::TAU;
+        let raw = vec![-1.0f32, TAU + 0.5, -TAU - 0.25, 3.0 * TAU + 1.0, 0.0];
+        let hv = Hypervector {
+            phases: raw.clone(),
+        };
+        // Reference: quantize the explicitly wrapped phases.
+        let wrapped = Hypervector {
+            phases: raw.iter().map(|&p| super::wrap(p)).collect(),
+        };
+        assert_eq!(
+            hv.quantize().codes,
+            wrapped.quantize().codes,
+            "quantization must wrap phases into [0, TAU) before binning"
+        );
+        // And the reconstruction must be close to the wrapped original.
+        let rt = wrapped.similarity(&hv.quantize().to_hypervector());
+        assert!(
+            rt > 0.9999,
+            "out-of-range phases must still round-trip after wrapping, got {rt}"
+        );
+    }
+
+    /// Two IDENTICAL quantized vectors must score exactly 1.0. This pins the
+    /// LUT indexing at delta 0 (LUT[0] == cos 0 == 1.0); an off-by-one in the
+    /// index would drop this to ~0.9997 and silently bias every exact match.
+    #[test]
+    fn a9_identical_vectors_score_exactly_one() {
+        let q = Hypervector::random(9, DEFAULT_DIM).quantize();
+        assert_eq!(
+            q.similarity(&q),
+            1.0,
+            "identical quantized vectors must score exactly 1.0 (LUT index 0)"
+        );
+        // And the LUT's first entry must be exactly 1.0 for that to hold.
+        assert_eq!(
+            cos_lut()[0],
+            1.0,
+            "COS_LUT[0] must be exactly cos(0) == 1.0"
+        );
+    }
+
+    /// A9 measured benchmark. Prints the RAM reduction, self-cosine, and ranking
+    /// fidelity over a real deterministic population, and asserts the two
+    /// headline claims (4x RAM, self-cos >= 0.9999) so the benchmark is also a
+    /// gate. Run with output:
+    ///
+    ///   cargo test --release --lib a9_benchmark_report -- --nocapture
+    ///
+    /// It lives as a test rather than a `bin/` target so it can reach the crate
+    /// through `super::` and does not have to spell the package name.
+    #[test]
+    fn a9_benchmark_report() {
+        const N: usize = 1024;
+        const K: usize = 10;
+        const QUERIES: usize = 400;
+
+        let pop: Vec<Hypervector> = (0..N as u64)
+            .map(|s| Hypervector::random(s.wrapping_mul(0x9E37_79B9), DEFAULT_DIM))
+            .collect();
+
+        // --- RAM ---
+        let fp32_bytes = pop[0].ram_bytes();
+        let quantized: Vec<QuantizedPhases> = pop.iter().map(|h| h.quantize()).collect();
+        let u8_bytes = quantized[0].ram_bytes();
+        let reduction = fp32_bytes as f64 / u8_bytes as f64;
+
+        // --- self-cosine ---
+        let mut worst_self = 1.0f64;
+        let mut mean_self = 0.0f64;
+        for h in &pop {
+            let s = h.quantize().self_similarity_against(h);
+            worst_self = worst_self.min(s);
+            mean_self += s;
+        }
+        mean_self /= N as f64;
+
+        // --- ranking fidelity, structured queries (bundle-of-3) ---
+        let mut struct_exact = 0usize;
+        let mut struct_overlap = 0usize;
+        let mut struct_denom = 0usize;
+        for qi in 0..QUERIES {
+            let a = qi % N;
+            let b = (qi * 7 + 13) % N;
+            let c = (qi * 31 + 97) % N;
+            let query = Hypervector::bundle(&[&pop[a], &pop[b], &pop[c]]);
+            let query_q = query.quantize();
+
+            let mut exact: Vec<(usize, f64)> = pop
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (i, query.similarity(h)))
+                .collect();
+            exact.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap());
+            let exact_top: Vec<usize> = exact.iter().take(K).map(|(i, _)| *i).collect();
+
+            let mut approx: Vec<(usize, f64)> = quantized
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (i, query_q.similarity(h)))
+                .collect();
+            approx.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap());
+            let approx_top: Vec<usize> = approx.iter().take(K).map(|(i, _)| *i).collect();
+
+            if exact_top == approx_top {
+                struct_exact += 1;
+            }
+            struct_overlap += exact_top.iter().filter(|i| approx_top.contains(i)).count();
+            struct_denom += K;
+        }
+
+        println!("== A9 benchmark (dim={DEFAULT_DIM}, n={N}) ==");
+        println!("RAM        : {fp32_bytes} B/vec -> {u8_bytes} B/vec = {reduction:.4}x");
+        println!("self-cos   : mean {mean_self:.8}, worst {worst_self:.8}");
+        println!(
+            "ranking    : structured top-{K} {struct_exact}/{QUERIES} identical order, \
+             {:.4} set overlap",
+            struct_overlap as f64 / struct_denom as f64
+        );
+
+        // The benchmark is also a gate on the two headline claims.
+        assert_eq!(reduction, 4.0, "u8 storage must be exactly 4x smaller");
+        assert!(
+            worst_self >= 0.9999,
+            "worst self-cosine {worst_self} must be >= 0.9999"
+        );
+        let overlap_ratio = struct_overlap as f64 / struct_denom as f64;
+        assert!(
+            overlap_ratio >= 0.98,
+            "top-{K} overlap {overlap_ratio:.4} must be >= 0.98"
+        );
     }
 }

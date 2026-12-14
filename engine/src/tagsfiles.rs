@@ -1,7 +1,7 @@
 //! Tags + file manifests.
 //!
-//! Two small organs, same doctrine as lineage: substrate-native records in
-//! the meta table, MCP/CLI verbs, provenance-free but provenance-adjacent
+//! Two small organs, same doctrine as lineage: store-native records in
+//! the meta table, MCP/CLI scripted tools, provenance-free but provenance-adjacent
 //! (they reference nodes; they do not mutate them).
 //!
 //! TAGS: a free-form multi-label lane. `tags:<tag>` rows hold the sorted
@@ -13,7 +13,7 @@
 //! file (path, blake3, size, mtime, kind), stored under `files/` namespace,
 //! with a `file:<blake3>` meta row pointing at the manifest node id so
 //! content-addressed lookup is a point read. Bodies stay on disk (the
-//! designs-in-substrate, bodies-on-disk doctrine); the substrate holds the
+//! designs-in-store, bodies-on-disk doctrine); the store holds the
 //! searchable, taggable, lineage-able handle.
 
 use crate::augmemdb::crc32;

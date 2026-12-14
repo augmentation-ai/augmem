@@ -44,7 +44,7 @@ fn cli_keychain_encrypt_rekey_migrate_and_pending_crash_recovery() {
 
     // 1. Seed a plaintext v1 store (using `meta` table so `version` index scan passes cleanly).
     {
-        let mut db = substrate::augmemdb::AugmemDb::open(&store_file).unwrap();
+        let mut db = augmem::augmemdb::AugmemDb::open(&store_file).unwrap();
         db.put("meta", b"doc1", b"KEYCHAIN_E2E_SECRET_ALPHA")
             .unwrap();
         db.put("meta", b"doc2", b"KEYCHAIN_E2E_SECRET_BETA")
@@ -87,7 +87,7 @@ fn cli_keychain_encrypt_rekey_migrate_and_pending_crash_recovery() {
     assert_eq!(enc_json["keychain"]["backend"], "sandbox-keychain");
     assert_eq!(
         enc_json["keychain"]["service"],
-        substrate::keychain::KEYCHAIN_SERVICE
+        augmem::keychain::KEYCHAIN_SERVICE
     );
     let account = enc_json["keychain"]["account"]
         .as_str()
@@ -97,9 +97,8 @@ fn cli_keychain_encrypt_rekey_migrate_and_pending_crash_recovery() {
     let uuid_1 = enc_json["store_uuid"].as_str().unwrap().to_string();
 
     // Ensure key bytes never appear in stdout/stderr and store/keychain files are 0600/0700.
-    let slot_file = kc_dir.join(
-        format!("{}__{account}.key", substrate::keychain::KEYCHAIN_SERVICE).replace(':', "_"),
-    );
+    let slot_file = kc_dir
+        .join(format!("{}__{account}.key", augmem::keychain::KEYCHAIN_SERVICE).replace(':', "_"));
     let k1_hex = std::fs::read_to_string(&slot_file)
         .unwrap()
         .trim()
@@ -173,7 +172,7 @@ fn cli_keychain_encrypt_rekey_migrate_and_pending_crash_recovery() {
     let pending_file = kc_dir.join(
         format!(
             "{}__{account}:pending.key",
-            substrate::keychain::KEYCHAIN_SERVICE
+            augmem::keychain::KEYCHAIN_SERVICE
         )
         .replace(':', "_"),
     );
@@ -246,12 +245,12 @@ fn cli_keychain_encrypt_rekey_migrate_and_pending_crash_recovery() {
     assert!(slot_file.exists());
 
     // Final read verification via KeyProvider
-    let provider = substrate::keychain::OsKeychainProvider::with_backend(std::sync::Arc::new(
-        substrate::keychain::FileSandboxKeychainBackend::new(kc_dir.clone()).unwrap(),
+    let provider = augmem::keychain::OsKeychainProvider::with_backend(std::sync::Arc::new(
+        augmem::keychain::FileSandboxKeychainBackend::new(kc_dir.clone()).unwrap(),
     ));
-    let final_key = substrate::crypto::KeyProvider::load_key(&provider, &store_file).unwrap();
-    let ro = substrate::augmemdb::AugmemDb::open_readonly_with_key(&store_file, Some(&final_key))
-        .unwrap();
+    let final_key = augmem::crypto::KeyProvider::load_key(&provider, &store_file).unwrap();
+    let ro =
+        augmem::augmemdb::AugmemDb::open_readonly_with_key(&store_file, Some(&final_key)).unwrap();
     assert_eq!(
         ro.get("meta", b"doc1").as_deref(),
         Some(&b"KEYCHAIN_E2E_SECRET_ALPHA"[..])

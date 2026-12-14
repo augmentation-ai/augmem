@@ -58,6 +58,10 @@ jobs:
             os: ubuntu-22.04
             archive: tar.gz
             bin_name: augmem
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            archive: tar.gz
+            bin_name: augmem
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             archive: zip
@@ -179,7 +183,7 @@ jobs:
           python3 scripts/smoke-release-bin.py --dir "${VERIFY}" --bin "${BIN_NAME}" --expect-version "${TAG}"
 
       - name: Check the glibc floor (Linux)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: runner.os == 'Linux'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -229,14 +233,22 @@ jobs:
           path: native
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          name: augmem-aarch64-unknown-linux-gnu
+          path: native-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
           name: augmem-python-verified
           path: dist
       - name: Test the approved release files
         run: |
           set -euo pipefail
           (cd native && sha256sum -c ./*.sha256)
-          mkdir -p "$RUNNER_TEMP/engine"
+          (cd native-arm64 && sha256sum -c ./*.sha256)
+          mkdir -p "$RUNNER_TEMP/engine" "$RUNNER_TEMP/engine-arm64"
           tar -xzf "native/augmem-$TAG-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/engine"
+          tar -xzf "native-arm64/augmem-$TAG-aarch64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/engine-arm64"
+          python3 scripts/check-glibc-floor.py --max 2.36 "$RUNNER_TEMP/engine-arm64/augmem"
+          readelf -h "$RUNNER_TEMP/engine-arm64/augmem" | grep -q "AArch64"
           # Stock Debian 12 (glibc 2.36), pinned by digest: the binary must start and print nothing on stderr.
           debian12='debian@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75'
           # Pull first: on a fresh runner "docker run" would print "Unable to find image ... locally" on stderr and fail the check below.

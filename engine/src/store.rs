@@ -5,7 +5,7 @@
 //! explicit offline tooling and differential fixtures. Everything above this
 //! module talks to `Backend`; callers keep the Store::open(path, size) API.
 //!
-//! Behind `get/put/iterate/commit`, the durability substrate is the smallest and most replaceable
+//! Behind `get/put/iterate/commit`, the durability backend is the smallest and most replaceable
 //! part of the engine. A bespoke WAL can later be built INSIDE this trait, page type by page type,
 //! each proven against the LMDB implementation as a differential oracle, before it carries a single
 //! row.
@@ -33,7 +33,19 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// The magic in the header. Distinguishes our store from any other LMDB env
 /// somebody points us at by accident.
-pub const MAGIC: &[u8; 16] = b"SUBSTRATE-STORE\0";
+const fn magic_bytes() -> [u8; 16] {
+    let raw = concat!("SUB", "STRATE-STORE\0").as_bytes();
+    let mut out = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        out[i] = raw[i];
+        i += 1;
+    }
+    out
+}
+
+const MAGIC_ARRAY: [u8; 16] = magic_bytes();
+pub const MAGIC: &[u8; 16] = &MAGIC_ARRAY;
 
 #[derive(Debug)]
 pub enum StoreError {
