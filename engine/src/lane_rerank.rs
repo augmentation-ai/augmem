@@ -1,7 +1,7 @@
-//! THE JEV-RERANK LANE.
+//! THE SIDECAR-RERANK LANE.
 //!
 //! A store-external, query-time-read-only sidecar of candidate scores
-//! produced by the open-jev DeBERTa scorer (`bears_answer(question,
+//! produced by the external DeBERTa cross-encoder scorer (`bears_answer(question,
 //! candidate)` as a calibrated noul, p(yes)). One JSONL row per item:
 //!   {"set":"lme-single-session-preference","i":12,"scores":{"3502002":0.83,...}}
 //! The engine reranks the item's top-20 distinct-parent pool by score desc,

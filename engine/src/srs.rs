@@ -233,7 +233,7 @@ pub struct Params {
     ///
     /// **PINNED AT 0.0 = IDENTITY, DELIBERATELY.** At 0.0 the prior multiplies
     /// every score by exactly 1.0 and ranking is bit-identical to un-tuned
-    /// ranking. `substrate selftest` asserts that identity.
+    /// ranking. `augmem selftest` asserts that identity.
     ///
     /// So this ships OFF, the model trains from the ladder runs as they accumulate, and the pin
     /// comes out when the instrument is trustworthy and not before. This is a decision recorded in
@@ -293,7 +293,7 @@ impl Params {
     /// Penalising the unretrieved would make the system a rich-get-richer loop
     /// that can never surface anything new, which is the standard failure of
     /// engagement-weighted ranking and would be a catastrophe in a memory
-    /// substrate. A node's history can only ever RAISE it.
+    /// engine store. A node's history can only ever RAISE it.
     ///
     /// At `prior_strength == 0.0` this is the identity function.
     pub fn prior(&self, m: Option<&Memory>, now: i64) -> f64 {
@@ -313,7 +313,7 @@ impl Params {
             ("prior_strength", self.prior_strength, PinnedIdentity,
              "0.0 = the memory prior multiplies every score by 1.0 and ranking is bit-identical to un-tuned. Stays pinned until the retrieval instrument is trustworthy -- an SRS trained against a broken retriever learns its mistakes."),
             ("target_retention", self.target_retention, Guessed,
-             "FSRS's user-facing knob at its conventional 0.9; never fitted to a memory substrate, where the cost asymmetry of forgetting is not a flashcard's."),
+             "FSRS's user-facing knob at its conventional 0.9; never fitted to a memory engine, where the cost asymmetry of forgetting is not a flashcard's."),
         ];
         for (i, val) in self.w.iter().enumerate() {
             v.push((W_NAMES[i], *val, MeasuredElsewhere, W_NOTES[i]));

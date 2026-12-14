@@ -565,7 +565,7 @@ pub fn run(conf_path: &Path, once: bool) -> i32 {
     // BUILT ONCE. The index build is ~2 s and the v2 semantic scan is ~1.5 s;
     // doing either per query would make per-query cost unbounded in the only
     // way that matters. The whole reason this is a resident worker and not a
-    // shell loop around `substrate query` is that a shell loop pays 2 s of
+    // shell loop around `augmem query` is that a shell loop pays 2 s of
     // index build per question forever.
     let t_idx = Instant::now();
     let idx = match index::Index::build(&st) {

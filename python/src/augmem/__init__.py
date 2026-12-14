@@ -5,6 +5,7 @@ from .client import (
     EngineError,
     Hit,
     Memory,
+    AsyncMemory,
     Receipt,
     Record,
     TypedMatch,
@@ -16,10 +17,12 @@ from .client import (
     match_records,
     rate_record,
     save_record,
+    create_auth_token_file,
 )
 
 __all__ = [
     "Memory",
+    "AsyncMemory",
     "Hit",
     "Receipt",
     "Record",
@@ -35,5 +38,6 @@ __all__ = [
     "import_markdown",
     "export_markdown",
     "init_shim",
+    "create_auth_token_file",
 ]
-__version__ = "0.3.2"
+__version__ = "0.4.0"

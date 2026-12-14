@@ -1736,7 +1736,7 @@ fn codeverb_adjust(q: &str, texts: &[String], order: &[usize]) -> Vec<usize> {
 
 /// KALMTUNE: per-request policy override for the lab sweep — the python_live() defaults were tuned
 /// on 10-wide pools; the armed pool is now 40 wide and margins compress differently. ?pol= carries
-/// guard/verb/orig/slm through the wire into the serve policy.
+/// guard/command/orig/slm through the wire into the serve policy.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PolOv {
     /// W1-P4: total caller budget in ms (elapsed + remaining) so tier 1 can apply the 40% rule. None = unknown.

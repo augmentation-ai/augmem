@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn persist_and_read_back_round_trips() {
         let root =
-            std::env::temp_dir().join(format!("substrate-coh-{}-{}", std::process::id(), line!()));
+            std::env::temp_dir().join(format!("augmem-coh-{}-{}", std::process::id(), line!()));
         let _ = std::fs::create_dir(&root);
         let mut store = Store::open(&root, 1).expect("open");
         let report = evaluate(&store, 12345);

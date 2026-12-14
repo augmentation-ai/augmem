@@ -166,7 +166,7 @@ mod tests {
     use crate::node::{Class, Node};
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("substrate-reach-{name}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("augmem-reach-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }

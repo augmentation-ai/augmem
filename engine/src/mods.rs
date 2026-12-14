@@ -4,11 +4,11 @@
 //! A MOD here is a small deterministic reader that runs over the store at turn
 //! time and surfaces what a text block missed. Doctrine: NO LLM in the core, NO
 //! Python sidecar, ONE engine — same Index, same store, same lexical lane a
-//! `substrate query` uses. This replaces the V1-era path where the same idea
+//! `augmem query` uses. This replaces the V1-era path where the same idea
 //! lived in a 39k-node FTS5/MiniLM sidecar behind a bash script.
 //!
 //! Mods are pure functions over (Index, text) -> Vec<ModHit>, registered in
-//! `registry()`, invoked by the `substrate mods run <id>` verb and the
+//! `registry()`, invoked by the `augmem mods run <id>` subcommand and the
 //! `/mods/run` wire route. Adding a mod = one enum arm + one function + tests.
 
 use serde::Serialize;
@@ -57,7 +57,7 @@ pub fn registry() -> Vec<ModEntry> {
             id: "neighbor-tools",
             name: "Neighbor tools",
             description: "Task-bearing text surfaces the fleet tools that serve its \
-                          verbs (run/search/build/...) before the agent improvises. \
+                          commands (run/search/build/...) before the agent improvises. \
                           Storeless; spec-graded on 5 task + 5 chatty fixtures.",
         },
     ]
@@ -81,7 +81,7 @@ const STOP: &[&str] = &[
 ];
 
 /// Distinctive content terms: lowercase alpha tokens, stoplist dropped,
-/// deduped, longest-first so domain words outrank short verbs, capped at k.
+/// deduped, longest-first so domain words outrank short action words, capped at k.
 pub fn content_terms(text: &str, k: usize) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out: Vec<String> = Vec::new();
@@ -102,7 +102,7 @@ pub fn content_terms(text: &str, k: usize) -> Vec<String> {
 const ALIASES: &[(&str, &str)] = &[
     (r"\bgui\b", "ui console wiki"),
     (r"\bencoder\b", "encode re-encode v2 native-encoder"),
-    (r"\bsubstrate\b", "substrate v2 canon"),
+    (r"\baugmem\b", "augmem v2 canon"),
     (r"\beureka\b", "eureka unsolved"),
     (r"\blibraries\b", "library corpus"),
     (r"\bkeyboard\b", "keyboard heliboard"),
@@ -369,20 +369,20 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// MOD: neighbor-tools — verb→tool surface.
+// MOD: neighbor-tools — action→tool surface.
 //
-// Storeless: the verb table is baked at compile time from the fleet's tool surface.
+// Storeless: the action table is baked at compile time from the fleet's tool surface.
 //
-// SPEC DEVIATION (documented): the grade spec's ">=2 distinct verbs" hit rule
+// SPEC DEVIATION (documented): the grade spec's ">=2 distinct actions" hit rule
 // contradicts its own falsifier — fixtures 2/4/5 ("search the codebase...",
 // "benchmark the query planner", "generate openapi spec") each carry exactly
-// ONE qualifying verb and are required to HIT. The falsifier (task must hit,
-// chatty must not) outranks the rule, so the threshold is >=1 verb with the
-// score scaled by verb count. All ten spec fixtures pass under this reading.
+// ONE qualifying action and are required to HIT. The falsifier (task must hit,
+// chatty must not) outranks the rule, so the threshold is >=1 action with the
+// score scaled by action count. All ten spec fixtures pass under this reading.
 // ---------------------------------------------------------------------------
 
-/// Verb stems → tools that serve them (curated from this deployment's surface).
-const VERB_TO_TOOLS: &[(&str, &[&str])] = &[
+/// Action stems -> tools that serve them (curated from this deployment's surface).
+const ACTION_TO_TOOLS: &[(&str, &[&str])] = &[
     ("run", &["terminal", "execute_code"]),
     ("search", &["search_files", "web_search"]),
     ("create", &["write_file", "skill_manage"]),
@@ -394,7 +394,7 @@ const VERB_TO_TOOLS: &[(&str, &[&str])] = &[
     ("migrate", &["terminal", "execute_code"]),
     ("lint", &["terminal", "patch"]),
     ("format", &["patch", "write_file"]),
-    ("analyze", &["execute_code", "substrate_memory"]),
+    ("analyze", &["execute_code", "augmem_memory"]),
     ("extract", &["web_extract", "read_file"]),
     ("transform", &["execute_code", "patch"]),
     ("validate", &["execute_code", "terminal"]),
@@ -405,33 +405,33 @@ const VERB_TO_TOOLS: &[(&str, &[&str])] = &[
     ("debug", &["terminal", "execute_code"]),
 ];
 
-/// Distinct verb stems present in the text (word-boundary prefix match,
+/// Distinct action stems present in the text (word-boundary prefix match,
 /// so "linter"/"linting" match "lint"; "running" matches "run").
-pub fn task_verbs(text: &str) -> Vec<&'static str> {
+pub fn task_actions(text: &str) -> Vec<&'static str> {
     let toks: Vec<String> = text
         .to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| t.len() >= 4)
         .map(|t| t.to_string())
         .collect();
-    VERB_TO_TOOLS
+    ACTION_TO_TOOLS
         .iter()
-        .filter(|(verb, _)| toks.iter().any(|t| t.starts_with(verb)))
-        .map(|(verb, _)| *verb)
+        .filter(|(act, _)| toks.iter().any(|t| t.starts_with(act)))
+        .map(|(act, _)| *act)
         .collect()
 }
 
-/// Neighbor-tools mod: >=1 task verb surfaces the tools serving them.
-/// Chatty text (no verbs) yields nothing.
+/// Neighbor-tools mod: >=1 task action surfaces the tools serving them.
+/// Chatty text (no actions) yields nothing.
 pub fn neighbor_tools(text: &str, k: usize) -> Vec<ModHit> {
-    let verbs = task_verbs(text);
-    if verbs.is_empty() {
+    let actions = task_actions(text);
+    if actions.is_empty() {
         return Vec::new();
     }
-    let score = (0.35 * verbs.len() as f64).min(1.0);
+    let score = (0.35 * actions.len() as f64).min(1.0);
     let mut tools: Vec<&str> = Vec::new();
-    for v in &verbs {
-        if let Some((_, ts)) = VERB_TO_TOOLS.iter().find(|(verb, _)| verb == v) {
+    for v in &actions {
+        if let Some((_, ts)) = ACTION_TO_TOOLS.iter().find(|(act, _)| act == v) {
             for t in ts.iter() {
                 if !tools.contains(t) {
                     tools.push(t);
@@ -447,8 +447,8 @@ pub fn neighbor_tools(text: &str, k: usize) -> Vec<ModHit> {
         score,
         namespace: "tools".to_string(),
         why: format!(
-            "task verbs [{}] -> tools [{}] (score {:.2})",
-            verbs.join(", "),
+            "task actions [{}] -> tools [{}] (score {:.2})",
+            actions.join(", "),
             tools.join(", "),
             score
         ),
@@ -786,14 +786,14 @@ mod tests {
 }
 
 // ---------------------------------------------------------------------------
-// CLI: `substrate mods you-should-know --store <path> --text "..."`
-//       `substrate mods names --text "..."`
-//       `substrate mods list`
-// Read-only against the store. Zero-arg verbs are storeless.
+// CLI: `augmem mods you-should-know --store <path> --text "..."`
+//       `augmem mods names --text "..."`
+//       `augmem mods list`
+// Read-only against the store. Zero-arg subcommands are storeless.
 // ---------------------------------------------------------------------------
 pub fn mods_cli(args: &[String]) -> i32 {
     // args here is the FULL argv (same convention as kev_verdict_cli):
-    // [bin, verb, sub, ...]; find the sub-verb after "mods".
+    // [bin, subcmd, sub, ...]; find the subcommand after "mods".
     let sub = args
         .iter()
         .position(|a| a == "mods")
@@ -1080,7 +1080,7 @@ pub fn mods_cli(args: &[String]) -> i32 {
         }
         _ => {
             eprintln!(
-                "mods: unknown sub-verb '{}'\nusage:\n  substrate mods list\n  substrate mods names --text \"...\"\n  substrate mods condense --text \"...\"\n  substrate mods you-should-know --wire <url>|--store <path> --text \"...\" [--k 4]",
+                "mods: unknown subcommand '{}'\nusage:\n  augmem mods list\n  augmem mods names --text \"...\"\n  augmem mods condense --text \"...\"\n  augmem mods you-should-know --wire <url>|--store <path> --text \"...\" [--k 4]",
                 sub
             );
             2

@@ -1,7 +1,7 @@
 //! organize-backfill v2.
 //!
 //! One-time organizational backfill over a STOPPED store COPY:
-//!   substrate organize-backfill --store PATH [--dry-run|--apply]
+//!   augmem organize-backfill --store PATH [--dry-run|--apply]
 //!             [--tenant T] [--registry-seed FILE] [--report OUT]
 //!
 //! Filing rules:

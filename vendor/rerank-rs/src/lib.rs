@@ -393,13 +393,13 @@ fn sv6_is_fragment(q: &str) -> bool {
     if t.len() <= 5 {
         return true;
     }
-    const VERBS: &[&str] = &[
+    const ACTION_WORDS: &[&str] = &[
         "did", "do", "was", "were", "is", "are", "had", "has", "have", "get", "got", "go", "went",
         "make", "made", "take", "took", "find", "found", "fix", "fixed", "deploy", "deployed",
         "build", "built", "run", "ran", "work", "worked", "see", "saw", "say", "said", "use",
         "used", "give", "gave", "keep", "kept", "put", "set", "start", "stop", "kill", "mean",
     ];
-    if t.iter().any(|x| VERBS.contains(&x.as_str())) {
+    if t.iter().any(|x| ACTION_WORDS.contains(&x.as_str())) {
         return false;
     }
     let up = q.chars().filter(|c| c.is_uppercase()).count();

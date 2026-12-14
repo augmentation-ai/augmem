@@ -19,8 +19,8 @@
 //! > /census?wait, tenant, allow-list read-only principal decision fn +
 //! > owner-controls split (write family 405 like reader.py:120).
 //! > S11 — Wiki/Vault IO gate (cutover flag AUG_DOCS_VAULT_IO=0): the
-//! > import/export verbs already exist (vault_import/vault_export); this
-//! > lane provides the single gate decision fn both verbs must consult.
+//! > import/export commands already exist (vault_import/vault_export); this
+//! > lane provides the single gate decision fn both commands must consult.
 //!
 //! Each lane: pure decision fns + fixtures inline. No HTTP wiring here —
 //! wiring is a separate flag-gated commit per lane after fixtures land.
@@ -384,14 +384,14 @@ pub fn chunk_overlap_norm(a: &str, b: &str) -> f64 {
 // ============================ S11: VAULT IO GATE ==============================
 
 /// S11 gate (cutover flag AUG_DOCS_VAULT_IO, default 0/off at cutover).
-/// Both vault verbs must consult this BEFORE any filesystem write.
+/// Both vault commands must consult this BEFORE any filesystem write.
 pub fn s11_vault_io_allowed(flag_value: Option<&str>) -> bool {
     matches!(flag_value, Some("1"))
 }
 
-/// S11 wiring helper: the CLI verb calls this BEFORE opening the store /
+/// S11 wiring helper: the CLI handler calls this BEFORE opening the store /
 /// touching the vault directory. Returns Err(reason) when the gate is
-/// off — the verb prints the reason and exits nonzero without any
+/// off — the command prints the reason and exits nonzero without any
 /// filesystem write (fixture-tested).
 pub fn s11_check_gate_or_refuse(flag_value: Option<&str>) -> Result<(), String> {
     if s11_vault_io_allowed(flag_value) {

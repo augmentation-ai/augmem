@@ -63,7 +63,7 @@ pub const DEMOTE_FLOOR: f64 = 0.5;
 pub const SLEEP_LAST_KEY: &[u8] = b"sleep-last";
 
 /// W3-P4: which stages a cycle may run. `Full` is the pre-W3-P4 cycle, unchanged. `StandbySafe` is
-/// what `substrate-sleep.timer` runs: ONLY the evidence-gated demote stage (FSRS arm). Every
+/// what the sleep timer runs: ONLY the evidence-gated demote stage (FSRS arm). Every
 /// importance / topology / dedup / gist writer stays off, so on a store with no retrieval evidence
 /// a cycle writes no node at all. Drift and gist reconciliation stay with the frontier drift job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

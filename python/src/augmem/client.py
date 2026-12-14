@@ -4,13 +4,16 @@ The engine binds 127.0.0.1 only. This client never talks to any other host.
 """
 from __future__ import annotations
 
+import asyncio
 import errno
 import ipaddress
 import json
 import math
 import os
+import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -278,6 +281,10 @@ def _find_binary() -> str:
     env = os.environ.get("AUGMEM_BIN")
     if env:
         return env
+    exe_name = "augmem.exe" if os.name == "nt" else "augmem"
+    bundled = Path(__file__).resolve().parent / "bin" / exe_name
+    if bundled.is_file() and (os.name == "nt" or os.access(bundled, os.X_OK)):
+        return str(bundled)
     for name in ("augmem", "augmem-engine"):
         found = shutil.which(name)
         if found:
@@ -287,13 +294,30 @@ def _find_binary() -> str:
         return str(venv_bin)
     here = Path(__file__).resolve()
     for parent in here.parents:
-        for name in ("augmem",):
-            cand = parent / "target" / "release" / name
-            if cand.exists():
-                return str(cand)
+        cand = parent / "target" / "release" / exe_name
+        if cand.exists():
+            return str(cand)
     raise EngineError(
         "engine binary not found: build it with scripts/build.sh or set AUGMEM_BIN"
     )
+
+
+def _supports_port_file(binary: str) -> bool:
+    """Return True if the engine CLI advertises --port-file support."""
+    resolved = binary if Path(binary).is_file() else shutil.which(binary)
+    if not resolved:
+        return False
+    try:
+        out = subprocess.run(
+            [resolved, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        return False
+    combined = (out.stdout or "") + "\n" + (out.stderr or "")
+    return "--port-file" in combined
 
 
 def default_engine_env(models_dir: Optional[str] = None) -> Dict[str, str]:
@@ -326,7 +350,7 @@ def _run(binary: str, args: List[str], env: Dict[str, str], deadline: Optional[f
     except subprocess.TimeoutExpired as exc:
         raise EngineError(f"engine startup timed out in {args[0]}") from exc
     if out.returncode != 0:
-        # Older engines print the top-level usage for an unknown verb. A typed
+        # Older engines print the top-level usage for an unknown subcommand. A typed
         # operation that the engine recognizes keeps its own diagnostic.
         cmd = ""
         if args[:2] == ["init", "--shim"] and out.stderr.startswith("augmem init: requires --client "):
@@ -477,9 +501,60 @@ def _assert_loopback_host(hostname: Optional[str], port: Optional[int]) -> None:
         raise EngineError("augmem only talks to a loopback engine")
 
 
+def create_auth_token_file(
+    path: Union[str, os.PathLike[str]],
+    token: Optional[str] = None,
+    *,
+    overwrite: bool = False,
+) -> Path:
+    """Create a 0600 regular bearer-token file without following symlinks."""
+    dest = Path(path)
+    if dest.is_symlink():
+        raise EngineError(f"augmem refuses to write auth_token_file to a symlink: {dest}")
+    if token is None:
+        secret_tok = secrets.token_urlsafe(32)
+    else:
+        if not isinstance(token, str) or not token.strip() or "\n" in token or "\r" in token or "\x00" in token:
+            raise EngineError("augmem auth token must be a single-line non-empty string")
+        secret_tok = token.strip()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    payload = (secret_tok + "\n").encode("utf-8")
+    if not overwrite:
+        try:
+            fd = os.open(dest, flags, 0o600)
+        except FileExistsError as exc:
+            raise EngineError(f"auth token file already exists: {dest}") from exc
+        except OSError as exc:
+            raise EngineError(f"failed to create auth token file {dest}: {exc}") from exc
+        try:
+            os.write(fd, payload)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return dest
+    tmp_path = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        os.write(fd, payload)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    if dest.is_symlink():
+        tmp_path.unlink(missing_ok=True)
+        raise EngineError(f"augmem refuses to write auth_token_file to a symlink: {dest}")
+    os.replace(tmp_path, dest)
+    return dest
+
+
 def _load_auth_token(
     auth_token: Optional[str],
     auth_token_file: Optional[str],
+    *,
+    strict_token_perms: Optional[bool] = None,
 ) -> Optional[str]:
     """Load optional HTTP bearer token from explicit arg, file, or environment."""
     if auth_token is not None:
@@ -492,6 +567,21 @@ def _load_auth_token(
         p = Path(token_path)
         if p.is_symlink():
             raise EngineError("augmem refuses to read auth_token_file from a symlink")
+        try:
+            st = p.lstat()
+        except OSError as exc:
+            raise EngineError(f"augmem failed to read auth_token_file: {exc}") from None
+        if not stat.S_ISREG(st.st_mode):
+            raise EngineError("augmem refuses to read auth_token_file from a non-regular file")
+        strict = (
+            strict_token_perms
+            if strict_token_perms is not None
+            else os.environ.get("AUGMEM_STRICT_TOKEN_PERMS", "").strip() == "1"
+        )
+        if strict and os.name == "posix" and (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+            raise EngineError(
+                "augmem refuses to read auth_token_file with group/world permissions (expected 0600)"
+            )
         try:
             tok = p.read_text(encoding="utf-8").rstrip("\r\n")
         except OSError as exc:
@@ -527,11 +617,14 @@ class Memory:
         extra_env: Optional[Dict[str, str]] = None,
         auth_token: Optional[str] = None,
         auth_token_file: Optional[str] = None,
+        strict_token_perms: Optional[bool] = None,
     ) -> None:
         deadline = time.monotonic() + _validate_startup_timeout(startup_timeout)
         self._proc: Optional[subprocess.Popen] = None
         self._stderr = None
-        self._auth_token: Optional[str] = _load_auth_token(auth_token, auth_token_file)
+        self._auth_token: Optional[str] = _load_auth_token(
+            auth_token, auth_token_file, strict_token_perms=strict_token_perms
+        )
         if url:
             parsed = urllib.parse.urlparse(url)
             if parsed.scheme not in ("http", "https"):
@@ -558,10 +651,28 @@ class Memory:
                 if not store_path.exists() or store_path.stat().st_size == 0:
                     _bootstrap_store(binary, env, store_path, meta, deadline=deadline)
             _remaining(deadline)
-            port = _free_port()
+            use_port_file = _supports_port_file(binary)
             # stderr goes to a temp file, not a pipe, so a chatty engine can never block on a full pipe
             self._stderr = tempfile.TemporaryFile()
-            cmd = [binary, "start", "--store", str(store_path), "--port", str(port)]
+            port_dir: Optional[tempfile.TemporaryDirectory[str]] = None
+            port_file: Optional[Path] = None
+            if use_port_file:
+                port_dir = tempfile.TemporaryDirectory(prefix="augmem-port-")
+                port_file = Path(port_dir.name) / "engine.port"
+                port = 0
+                cmd = [
+                    binary,
+                    "start",
+                    "--store",
+                    str(store_path),
+                    "--port",
+                    "0",
+                    "--port-file",
+                    str(port_file),
+                ]
+            else:
+                port = _free_port()
+                cmd = [binary, "start", "--store", str(store_path), "--port", str(port)]
             if auth_token_file:
                 cmd.extend(["--auth-token-file", str(auth_token_file)])
             elif self._auth_token is not None and not env.get("AUGMEM_AUTH_TOKEN_FILE"):
@@ -572,6 +683,31 @@ class Memory:
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr,
             )
+            if port_file is not None:
+                try:
+                    bound_port = 0
+                    while _remaining(deadline) > 0:
+                        if self._proc.poll() is not None:
+                            self._stderr.seek(0)
+                            err_tail = self._stderr.read().decode("utf-8", errors="replace")[-2000:]
+                            raise EngineError(f"augmem engine exited during startup: {err_tail}")
+                        if port_file.is_file() and not port_file.is_symlink():
+                            raw_port = port_file.read_text(encoding="utf-8").strip()
+                            if raw_port.isdigit():
+                                candidate = int(raw_port)
+                                if 1 <= candidate <= 65535:
+                                    bound_port = candidate
+                                    break
+                        time.sleep(min(0.02, max(0.001, _remaining(deadline))))
+                    if bound_port == 0:
+                        raise EngineError("augmem engine timed out writing --port-file")
+                    port = bound_port
+                except Exception:
+                    self.close()
+                    raise
+                finally:
+                    if port_dir is not None:
+                        port_dir.cleanup()
             self.url = f"http://127.0.0.1:{port}"
         try:
             self._wait_ready(deadline)
@@ -773,6 +909,99 @@ class Memory:
 
 TYPED_KINDS = ("rule", "skill", "decision", "project", "runbook")
 FEEDBACK_OUTCOMES = ("helpful", "harmful", "used")
+
+
+class AsyncMemory:
+    """Async wrapper over :class:`Memory` using ``asyncio.to_thread``."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._args = args
+        self._kwargs = kwargs
+        self._mem: Optional[Memory] = None
+        self._open_lock: Optional[asyncio.Lock] = None
+
+    @classmethod
+    async def connect(cls, *args: Any, **kwargs: Any) -> "AsyncMemory":
+        client = cls(*args, **kwargs)
+        await client.open()
+        return client
+
+    async def open(self) -> "AsyncMemory":
+        if self._mem is not None:
+            return self
+        if self._open_lock is None:
+            self._open_lock = asyncio.Lock()
+        async with self._open_lock:
+            if self._mem is None:
+                self._mem = await asyncio.to_thread(Memory, *self._args, **self._kwargs)
+        return self
+
+    async def _ensure_open(self) -> Memory:
+        await self.open()
+        if self._mem is None:
+            raise EngineError("AsyncMemory failed to initialize underlying Memory client")
+        return self._mem
+
+    @property
+    def url(self) -> str:
+        if self._mem is None:
+            raise EngineError("AsyncMemory is not opened yet; await open() or use async with")
+        return self._mem.url
+
+    async def store(
+        self,
+        text: str,
+        namespace: str = "default",
+        actor: Optional[str] = None,
+        retries: int = 60,
+    ) -> Receipt:
+        mem = await self._ensure_open()
+        return await asyncio.to_thread(mem.store, text, namespace=namespace, actor=actor, retries=retries)
+
+    async def search(
+        self,
+        query: str,
+        k: int = 5,
+        namespace: Optional[str] = None,
+        project_id: Optional[str] = None,
+    ) -> List[Hit]:
+        mem = await self._ensure_open()
+        return await asyncio.to_thread(
+            mem.search, query, k=k, namespace=namespace, project_id=project_id
+        )
+
+    async def retrieve(self, node_id: int) -> Optional[Record]:
+        mem = await self._ensure_open()
+        return await asyncio.to_thread(mem.retrieve, node_id)
+
+    async def context(
+        self,
+        query: str,
+        k: int = 8,
+        namespace: Optional[str] = None,
+        project_id: Optional[str] = None,
+        render: Optional[str] = None,
+    ) -> Any:
+        mem = await self._ensure_open()
+        return await asyncio.to_thread(
+            mem.context, query, k=k, namespace=namespace, project_id=project_id, render=render
+        )
+
+    async def health(self) -> Any:
+        mem = await self._ensure_open()
+        return await asyncio.to_thread(mem.health)
+
+    async def close(self) -> None:
+        mem = self._mem
+        self._mem = None
+        if mem is not None:
+            await asyncio.to_thread(mem.close)
+
+    async def __aenter__(self) -> "AsyncMemory":
+        return await self.open()
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.close()
 
 
 @dataclass

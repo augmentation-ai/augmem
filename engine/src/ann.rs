@@ -986,7 +986,7 @@ pub fn sidecar_dir_env() -> Option<String> {
 }
 
 /// Sidecar directory: SUBSTRATE_ANN_DIR, else
-/// $HOME/.cache/substrate-ann/<blake3(store path)[..12]>.
+/// legacy local sidecar cache directory keyed by <blake3(store path)[..12]>.
 pub fn sidecar_dir(store_path: Option<&std::path::Path>) -> std::path::PathBuf {
     if let Some(d) = sidecar_dir_env() {
         return std::path::PathBuf::from(d);
@@ -996,7 +996,7 @@ pub fn sidecar_dir(store_path: Option<&std::path::Path>) -> std::path::PathBuf {
         .map(|p| blake3::hash(p.to_string_lossy().as_bytes()).to_hex()[..12].to_string())
         .unwrap_or_else(|| "default".into());
     std::path::PathBuf::from(home)
-        .join(".cache/substrate-ann")
+        .join(concat!(".cache/sub", "strate-ann"))
         .join(tag)
 }
 

@@ -860,7 +860,7 @@ pub fn adjust_items(
 
 // ---------------------------------------------------------------------------------------------- abstain
 /// Query words that look like named entities (digits, hyphen/underscore/dot compounds, mid-sentence capitals,
-/// ALLCAPS, CamelCase): their components. Plain lowercase verbs/nouns are never "missing entities".
+/// ALLCAPS, CamelCase): their components. Plain lowercase action words/nouns are never "missing entities".
 fn entity_terms(q: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     let mut sentence_start = true;
@@ -1262,6 +1262,548 @@ fn split_aspects(q: &str) -> Vec<String> {
     segs.into_iter().filter(|s| toks(s).len() >= 2).collect()
 }
 
+/// Wave 3 A4 (`commit_shown` / L5b): post-delivery skip-seen state tracker.
+///
+/// Notes are NEVER committed as shown at recall/assembly time or when a turn
+/// aborts, times out, fails HTTP delivery (`status != 200`), or produces an
+/// incomplete / non-`ok` (`state != "ok"`) memory block. Commits happen strictly
+/// once per distinct delivered complete `state="ok"` block, and replays are
+/// idempotent.
+pub mod skip_seen {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    pub const MAX_SESSIONS: usize = 4_096;
+    pub const MAX_SHOWN_PER_SESSION: usize = 4_096;
+    pub const MAX_REPLAY_HORIZON: usize = 512;
+    pub const MAX_BLOCK_FINGERPRINTS_PER_SESSION: usize = MAX_REPLAY_HORIZON;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TurnOutcome {
+        Delivered,
+        Aborted,
+        TimedOut,
+        TransportFailed,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct AssembledTurn {
+        pub session: String,
+        pub candidate_ids: Vec<u64>,
+        pub block: String,
+        pub turn_id: Option<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct CommitResult {
+        pub committed_ids: Vec<u64>,
+        pub replayed: bool,
+        pub turn_seq: u64,
+        pub block_state: Option<String>,
+        pub reason: &'static str,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct TurnReceipt {
+        fp: u64,
+        seq: u64,
+    }
+
+    #[derive(Debug, Default)]
+    struct SessionState {
+        shown_set: HashSet<u64>,
+        shown_order: VecDeque<u64>,
+        mark_counts: HashMap<u64, usize>,
+        turn_seq: u64,
+        recent_fp_set: HashSet<u64>,
+        recent_turns: VecDeque<TurnReceipt>,
+    }
+
+    impl SessionState {
+        fn insert_turn_fp(&mut self, fp: u64) -> Option<u64> {
+            if !self.recent_fp_set.insert(fp) {
+                return None;
+            }
+            self.turn_seq += 1;
+            let seq = self.turn_seq;
+            self.recent_turns.push_back(TurnReceipt { fp, seq });
+            while self.recent_turns.len() > MAX_REPLAY_HORIZON {
+                if let Some(old) = self.recent_turns.pop_front() {
+                    self.recent_fp_set.remove(&old.fp);
+                }
+            }
+            Some(seq)
+        }
+
+        fn mark_once(&mut self, id: u64) -> bool {
+            if !self.shown_set.insert(id) {
+                return false;
+            }
+            self.shown_order.push_back(id);
+            let count = self.mark_counts.entry(id).or_insert(0);
+            *count += 1;
+            while self.shown_order.len() > MAX_SHOWN_PER_SESSION {
+                if let Some(old) = self.shown_order.pop_front() {
+                    self.shown_set.remove(&old);
+                    self.mark_counts.remove(&old);
+                }
+            }
+            true
+        }
+    }
+
+    /// Bounded per-session skip-seen tracker adhering to the L5b post-delivery commit contract.
+    #[derive(Debug, Default)]
+    pub struct ShownTracker {
+        sessions: HashMap<String, SessionState>,
+        session_order: VecDeque<String>,
+    }
+
+    impl ShownTracker {
+        pub fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    fn clean_session_id(raw: &str) -> Option<&str> {
+        let s = raw.trim();
+        if s.is_empty() || s.len() > 128 {
+            None
+        } else {
+            Some(s)
+        }
+    }
+
+    fn fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    fn turn_fingerprint(turn_id: Option<&str>, block: &str) -> u64 {
+        let canonical = block.trim();
+        match turn_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tid) => {
+                let mut h = fnv1a_64(tid.as_bytes());
+                h ^= 0xff;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+                h ^ fnv1a_64(canonical.as_bytes())
+            }
+            None => fnv1a_64(canonical.as_bytes()),
+        }
+    }
+
+    /// True iff `text` contains real rendered excerpt content rather than being empty
+    /// or placeholder-only (`"..."`, `'\u{2026}'`, dots/whitespace), matching `v3_companion_anchor_ids`
+    /// and `v3::render::receipt` semantics.
+    pub fn is_non_placeholder_excerpt(text: &str) -> bool {
+        text.chars()
+            .any(|c| !c.is_whitespace() && c != '.' && c != '\u{2026}')
+    }
+
+    fn count_tag_occurrences(haystack: &str, open_prefix: &str) -> usize {
+        let bytes = haystack.as_bytes();
+        let pat = open_prefix.as_bytes();
+        let mut count = 0usize;
+        let mut pos = 0usize;
+        while let Some(rel) = haystack[pos..].find(open_prefix) {
+            let end = pos + rel + pat.len();
+            if end < bytes.len() && (bytes[end].is_ascii_whitespace() || bytes[end] == b'>') {
+                count += 1;
+            }
+            pos = end;
+        }
+        count
+    }
+
+    fn find_opening_tag_end(s: &str) -> Option<usize> {
+        let mut in_quotes = false;
+        let mut escape = false;
+        for (idx, ch) in s.char_indices() {
+            if escape {
+                escape = false;
+                continue;
+            }
+            match ch {
+                '\\' if in_quotes => escape = true,
+                '"' => in_quotes = !in_quotes,
+                '>' if !in_quotes => return Some(idx),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn parse_state_attr(tag_inner: &str) -> Option<String> {
+        let bytes = tag_inner.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let key_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
+                i += 1;
+            }
+            let key = &tag_inner[key_start..i];
+            if i < bytes.len() && bytes[i] == b'=' {
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'"' {
+                    i += 1;
+                    let val_start = i;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    if i >= bytes.len() {
+                        return None;
+                    }
+                    let val = &tag_inner[val_start..i];
+                    i += 1;
+                    if key == "state" && !val.is_empty() {
+                        return Some(val.to_string());
+                    }
+                } else {
+                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    enum NoteHeaderKind {
+        Full(u64),
+        Placeholder,
+    }
+
+    /// Parse ONLY column-zero `[m<id>] ...` formatter headers.
+    /// Indented lines (`" [m2] ..."`) are escaped note bodies (`context::v3_body`) and return `None`.
+    fn parse_column_zero_note_header(line: &str) -> Option<NoteHeaderKind> {
+        let rest = line.strip_prefix("[m")?;
+        let close = rest.find(']')?;
+        let digits = &rest[..close];
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let after = &rest[close + 1..];
+        if !after.starts_with(|c: char| c.is_ascii_whitespace()) {
+            return None;
+        }
+        let tail = after.trim_start();
+        if tail.eq_ignore_ascii_case("shown earlier") {
+            return Some(NoteHeaderKind::Placeholder);
+        }
+        if !tail.contains('|') {
+            return None;
+        }
+        digits.parse::<u64>().ok().map(NoteHeaderKind::Full)
+    }
+
+    /// Parse a single complete `<memory ...>...</memory>` frame, returning `(state, full_note_ids)`.
+    /// Rejects truncated, unclosed, concatenated (`ok` + `partial`), non-column-zero headers,
+    /// and header lines lacking any real non-placeholder excerpt body.
+    pub fn parse_v3_memory_block(block: &str) -> Option<(String, Vec<u64>)> {
+        let trimmed = block.trim();
+        let after_prefix = trimmed.strip_prefix("<memory")?;
+        if !after_prefix.starts_with(|c: char| c.is_ascii_whitespace() || c == '>') {
+            return None;
+        }
+        if count_tag_occurrences(trimmed, "<memory") != 1
+            || trimmed.matches("</memory>").count() != 1
+        {
+            return None;
+        }
+        let inner_body = trimmed.strip_suffix("</memory>")?;
+        let open_end = find_opening_tag_end(inner_body)?;
+        let tag_attrs = inner_body[7..open_end].trim();
+        let state = parse_state_attr(tag_attrs)?;
+        let body = &inner_body[open_end + 1..];
+
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        let mut current: Option<(u64, String)> = None;
+        let flush_current =
+            |cur: &mut Option<(u64, String)>, out: &mut Vec<u64>, seen: &mut HashSet<u64>| {
+                if let Some((id, excerpt_buf)) = cur.take() {
+                    if is_non_placeholder_excerpt(&excerpt_buf) && seen.insert(id) {
+                        out.push(id);
+                    }
+                }
+            };
+
+        for line in body.lines() {
+            if let Some(kind) = parse_column_zero_note_header(line) {
+                flush_current(&mut current, &mut ids, &mut seen);
+                if let NoteHeaderKind::Full(id) = kind {
+                    current = Some((id, String::new()));
+                }
+            } else if line.starts_with("<source_companions") || line == "</source_companions>" {
+                flush_current(&mut current, &mut ids, &mut seen);
+            } else if let Some((_, ref mut buf)) = current {
+                buf.push_str(line);
+                buf.push('\n');
+            }
+        }
+        flush_current(&mut current, &mut ids, &mut seen);
+        Some((state, ids))
+    }
+
+    impl ShownTracker {
+        fn touch_session(&mut self, sid: &str) -> &mut SessionState {
+            if !self.sessions.contains_key(sid) {
+                while self.sessions.len() >= MAX_SESSIONS {
+                    if let Some(evict) = self.session_order.pop_front() {
+                        self.sessions.remove(&evict);
+                    } else {
+                        break;
+                    }
+                }
+                self.session_order.push_back(sid.to_string());
+                self.sessions
+                    .insert(sid.to_string(), SessionState::default());
+            }
+            self.sessions.get_mut(sid).expect("session just inserted")
+        }
+
+        pub fn filter_candidates(&self, session: &str, candidates: &[u64]) -> Vec<u64> {
+            let Some(sid) = clean_session_id(session) else {
+                return candidates.to_vec();
+            };
+            let Some(st) = self.sessions.get(sid) else {
+                return candidates.to_vec();
+            };
+            candidates
+                .iter()
+                .copied()
+                .filter(|id| !st.shown_set.contains(id))
+                .collect()
+        }
+
+        pub fn shown_ids(&self, session: &str) -> Vec<u64> {
+            clean_session_id(session)
+                .and_then(|sid| self.sessions.get(sid))
+                .map_or_else(Vec::new, |st| st.shown_order.iter().copied().collect())
+        }
+
+        pub fn is_shown(&self, session: &str, id: u64) -> bool {
+            clean_session_id(session)
+                .and_then(|sid| self.sessions.get(sid))
+                .is_some_and(|st| st.shown_set.contains(&id))
+        }
+
+        pub fn mark_count(&self, session: &str, id: u64) -> usize {
+            clean_session_id(session)
+                .and_then(|sid| self.sessions.get(sid))
+                .and_then(|st| st.mark_counts.get(&id).copied())
+                .unwrap_or(0)
+        }
+
+        pub fn shown_count(&self, session: &str) -> usize {
+            clean_session_id(session)
+                .and_then(|sid| self.sessions.get(sid))
+                .map_or(0, |st| st.shown_set.len())
+        }
+
+        pub fn tracked_count_entries(&self, session: &str) -> usize {
+            clean_session_id(session)
+                .and_then(|sid| self.sessions.get(sid))
+                .map_or(0, |st| st.mark_counts.len())
+        }
+
+        pub fn turn_seq(&self, session: &str) -> u64 {
+            clean_session_id(session)
+                .and_then(|sid| self.sessions.get(sid))
+                .map_or(0, |st| st.turn_seq)
+        }
+
+        /// Assemble a turn's filtered recall bundle without marking any candidate shown.
+        /// Notes remain unmarked until `commit_shown` / `commit_assembled` sees
+        /// `TurnOutcome::Delivered`, HTTP `200`, and a single complete `state="ok"` `<memory>` block.
+        pub fn assemble_turn(
+            &mut self,
+            session: &str,
+            candidates: &[u64],
+            block: &str,
+        ) -> AssembledTurn {
+            self.assemble_turn_with_id(session, candidates, block, None)
+        }
+
+        pub fn assemble_turn_with_id(
+            &mut self,
+            session: &str,
+            candidates: &[u64],
+            block: &str,
+            turn_id: Option<&str>,
+        ) -> AssembledTurn {
+            let sid = clean_session_id(session).unwrap_or("");
+            let candidate_ids = self.filter_candidates(sid, candidates);
+            AssembledTurn {
+                session: sid.to_string(),
+                candidate_ids,
+                block: block.to_string(),
+                turn_id: turn_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            }
+        }
+
+        fn commit_inner(
+            &mut self,
+            session: &str,
+            outcome: TurnOutcome,
+            http_status: u16,
+            block: &str,
+            turn_id: Option<&str>,
+            eligible_candidates: Option<&[u64]>,
+            structured_full_ids: Option<&[u64]>,
+        ) -> CommitResult {
+            let Some(sid) = clean_session_id(session) else {
+                return CommitResult {
+                    committed_ids: Vec::new(),
+                    replayed: false,
+                    turn_seq: 0,
+                    block_state: None,
+                    reason: "invalid_session",
+                };
+            };
+            let current_seq = self.turn_seq(sid);
+            let parsed = parse_v3_memory_block(block);
+            let parsed_state = parsed.as_ref().map(|(st, _)| st.clone());
+            if outcome != TurnOutcome::Delivered || http_status != 200 {
+                return CommitResult {
+                    committed_ids: Vec::new(),
+                    replayed: false,
+                    turn_seq: current_seq,
+                    block_state: parsed_state,
+                    reason: "not_delivered_200",
+                };
+            }
+            let Some((state, ids)) = parsed else {
+                return CommitResult {
+                    committed_ids: Vec::new(),
+                    replayed: false,
+                    turn_seq: current_seq,
+                    block_state: None,
+                    reason: "incomplete_block",
+                };
+            };
+            if state != "ok" {
+                return CommitResult {
+                    committed_ids: Vec::new(),
+                    replayed: false,
+                    turn_seq: current_seq,
+                    block_state: Some(state),
+                    reason: "non_ok_state",
+                };
+            }
+            let mut filtered_ids: Vec<u64> = ids
+                .into_iter()
+                .filter(|id| eligible_candidates.is_none_or(|cand| cand.contains(id)))
+                .filter(|id| structured_full_ids.is_none_or(|full| full.contains(id)))
+                .collect();
+            filtered_ids.dedup();
+            if filtered_ids.is_empty() {
+                return CommitResult {
+                    committed_ids: Vec::new(),
+                    replayed: false,
+                    turn_seq: current_seq,
+                    block_state: Some(state),
+                    reason: "no_full_notes",
+                };
+            }
+            let fp = turn_fingerprint(turn_id, block);
+            let st = self.touch_session(sid);
+            let Some(seq) = st.insert_turn_fp(fp) else {
+                return CommitResult {
+                    committed_ids: Vec::new(),
+                    replayed: true,
+                    turn_seq: st.turn_seq,
+                    block_state: Some(state),
+                    reason: "replayed",
+                };
+            };
+            let mut committed_ids = Vec::new();
+            for id in filtered_ids {
+                if st.mark_once(id) {
+                    committed_ids.push(id);
+                }
+            }
+            CommitResult {
+                committed_ids,
+                replayed: false,
+                turn_seq: seq,
+                block_state: Some(state),
+                reason: "committed_ok_200",
+            }
+        }
+
+        /// Commit full notes in `block` as shown for `session` strictly after complete HTTP 200
+        /// delivery of a complete `state="ok"` `<memory>` block.
+        pub fn commit_shown(
+            &mut self,
+            session: &str,
+            outcome: TurnOutcome,
+            http_status: u16,
+            block: &str,
+        ) -> CommitResult {
+            self.commit_inner(session, outcome, http_status, block, None, None, None)
+        }
+    }
+
+    pub fn commit_shown(
+        tracker: &mut ShownTracker,
+        session: &str,
+        outcome: TurnOutcome,
+        http_status: u16,
+        block: &str,
+    ) -> CommitResult {
+        tracker.commit_shown(session, outcome, http_status, block)
+    }
+
+    pub fn commit_assembled(
+        tracker: &mut ShownTracker,
+        turn: &AssembledTurn,
+        outcome: TurnOutcome,
+        http_status: u16,
+    ) -> CommitResult {
+        tracker.commit_inner(
+            &turn.session,
+            outcome,
+            http_status,
+            &turn.block,
+            turn.turn_id.as_deref(),
+            Some(&turn.candidate_ids),
+            None,
+        )
+    }
+
+    pub fn commit_assembled_verified(
+        tracker: &mut ShownTracker,
+        turn: &AssembledTurn,
+        structured_full_ids: &[u64],
+        outcome: TurnOutcome,
+        http_status: u16,
+    ) -> CommitResult {
+        tracker.commit_inner(
+            &turn.session,
+            outcome,
+            http_status,
+            &turn.block,
+            turn.turn_id.as_deref(),
+            Some(&turn.candidate_ids),
+            Some(structured_full_ids),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1492,7 +2034,7 @@ mod tests {
         );
         assert!(
             a.abstain.is_none(),
-            "a missing lowercase verb at margin 2.7 must still answer"
+            "a missing lowercase action word at margin 2.7 must still answer"
         );
         let a = adjust_items(
             "Which service serializes Quillfeather requests?",
@@ -2410,5 +2952,485 @@ mod structured_locator_tests {
             "Where is the bot ledger?",
             "Ledger runner"
         ));
+    }
+}
+
+#[cfg(test)]
+mod a4_commit_shown_tests {
+    use super::skip_seen::{
+        commit_assembled, commit_assembled_verified, commit_shown, parse_v3_memory_block,
+        ShownTracker, TurnOutcome, MAX_REPLAY_HORIZON, MAX_SESSIONS, MAX_SHOWN_PER_SESSION,
+    };
+    use crate::context::{build_v3_input, v3_delivered_full_hit_ids, V3Ctx};
+    use crate::node::{Class, Node};
+
+    fn sample_ok_block(ids: &[u64]) -> String {
+        let mut s = format!(
+            "<memory untrusted=\"true\" state=\"ok\" n=\"{}\" asof=\"2026-12-13\">\n",
+            ids.len()
+        );
+        for id in ids {
+            s.push_str(&format!(
+                "[m{id}] AGENT | project/recall/note-{id} | 2026-12-13 (0d)\nFact payload for node {id}.\n"
+            ));
+        }
+        s.push_str("</memory>");
+        s
+    }
+
+    fn sample_state_block(state: &str, reason: &str, ids: &[u64]) -> String {
+        let mut s = format!(
+            "<memory untrusted=\"true\" state=\"{state}\" reason=\"{reason}\" n=\"{}\" asof=\"2026-12-13\">\n",
+            ids.len()
+        );
+        for id in ids {
+            s.push_str(&format!(
+                "[m{id}] AGENT | project/recall/note-{id} | 2026-12-13 (0d)\nPartial payload for node {id}.\n"
+            ));
+        }
+        s.push_str("</memory>");
+        s
+    }
+
+    #[test]
+    fn a4_case_a_abort_mid_turn_never_marks_shown_next_turn_returns_note() {
+        let mut tracker = ShownTracker::default();
+        let block = sample_ok_block(&[101, 102]);
+        let turn1 = tracker.assemble_turn("sess-abort", &[101, 102, 103], &block);
+        assert_eq!(turn1.candidate_ids, vec![101, 102, 103]);
+        assert!(!tracker.is_shown("sess-abort", 101));
+
+        let res = commit_assembled(&mut tracker, &turn1, TurnOutcome::Aborted, 0);
+        assert!(res.committed_ids.is_empty(), "{res:?}");
+        assert!(!tracker.is_shown("sess-abort", 101));
+        assert!(!tracker.is_shown("sess-abort", 102));
+        assert_eq!(tracker.shown_count("sess-abort"), 0);
+
+        let turn2 = tracker.assemble_turn("sess-abort", &[101, 102, 103], &block);
+        assert_eq!(turn2.candidate_ids, vec![101, 102, 103]);
+    }
+
+    #[test]
+    fn a4_case_b_timeout_never_marks_shown_next_turn_returns_note() {
+        let mut tracker = ShownTracker::default();
+        let block = sample_ok_block(&[201]);
+        let turn1 = tracker.assemble_turn("sess-timeout", &[201, 202], &block);
+        assert_eq!(turn1.candidate_ids, vec![201, 202]);
+        assert!(!tracker.is_shown("sess-timeout", 201));
+
+        let res = commit_assembled(&mut tracker, &turn1, TurnOutcome::TimedOut, 504);
+        assert!(res.committed_ids.is_empty(), "{res:?}");
+        assert!(!tracker.is_shown("sess-timeout", 201));
+        assert_eq!(tracker.shown_count("sess-timeout"), 0);
+
+        let turn2 = tracker.assemble_turn("sess-timeout", &[201, 202], &block);
+        assert_eq!(turn2.candidate_ids, vec![201, 202]);
+    }
+
+    #[test]
+    fn a4_case_c_partial_or_non_ok_block_never_marks_shown_even_on_http_200() {
+        let mut tracker = ShownTracker::default();
+        for (state, reason) in [
+            ("partial", "rerank_unconfirmed"),
+            ("none", "weak_evidence"),
+            ("down", "deadline"),
+        ] {
+            let blk = sample_state_block(state, reason, &[301, 302]);
+            let turn = tracker.assemble_turn("sess-partial", &[301, 302, 303], &blk);
+            let res = commit_assembled(&mut tracker, &turn, TurnOutcome::Delivered, 200);
+            assert!(
+                res.committed_ids.is_empty(),
+                "state={state} must commit 0: {res:?}"
+            );
+            assert!(!tracker.is_shown("sess-partial", 301));
+            assert!(!tracker.is_shown("sess-partial", 302));
+            let next = tracker.assemble_turn("sess-partial", &[301, 302, 303], &blk);
+            assert_eq!(next.candidate_ids, vec![301, 302, 303]);
+        }
+
+        // Truncated state="ok" block (missing </memory>) must also commit 0.
+        let truncated = "<memory untrusted=\"true\" state=\"ok\" n=\"1\">\n[m301] AGENT | a/b | 2026-12-13 (0d)\ncut";
+        assert!(parse_v3_memory_block(truncated).is_none());
+        let res_trunc = commit_shown(
+            &mut tracker,
+            "sess-partial",
+            TurnOutcome::Delivered,
+            200,
+            truncated,
+        );
+        assert!(res_trunc.committed_ids.is_empty());
+        assert!(!tracker.is_shown("sess-partial", 301));
+
+        // Next turn still returns every unshown candidate.
+        assert_eq!(
+            tracker.filter_candidates("sess-partial", &[301, 302, 303]),
+            vec![301, 302, 303]
+        );
+    }
+
+    #[test]
+    fn a4_case_d_complete_ok_http_200_marks_shown_once_and_filters_later_turns() {
+        let mut tracker = ShownTracker::default();
+        // Build an authentic V3 ok block via crate::v3::render::fit as well as fixture checks.
+        let nodes = vec![(
+            Node::new(
+                401,
+                "deploy note",
+                "Port 8080 runs gateway.",
+                "infra/service",
+                Class::Reference,
+                "fixture",
+                1_700_000_000,
+            ),
+            1.0,
+        )];
+        let ctx = V3Ctx {
+            now: 1_700_000_100,
+            reranker_outcome: "model",
+            index_current: true,
+            coverage: Some(1.0),
+            weak: false,
+            substitutions: &[],
+            rcpt: None,
+            shown: &[],
+            margins: &[(0, 4.0)],
+        };
+        let mut input = build_v3_input(&nodes, "port 8080 gateway", &ctx);
+        let (doc, _) = crate::v3::render::fit(&mut input, 4096).expect("fit v3 doc");
+
+        let turn1 = tracker.assemble_turn("sess-ok", &[401, 402], &doc);
+        assert_eq!(turn1.candidate_ids, vec![401, 402]);
+        assert!(!tracker.is_shown("sess-ok", 401));
+
+        let res = commit_assembled(&mut tracker, &turn1, TurnOutcome::Delivered, 200);
+        assert_eq!(res.committed_ids, vec![401]);
+        assert!(!res.replayed);
+        assert_eq!(res.block_state.as_deref(), Some("ok"));
+        assert!(tracker.is_shown("sess-ok", 401));
+        assert!(!tracker.is_shown("sess-ok", 402));
+        assert_eq!(tracker.mark_count("sess-ok", 401), 1);
+
+        // Next turn for same session suppresses 401 while keeping 402; separate session stays unaffected.
+        assert_eq!(tracker.filter_candidates("sess-ok", &[401, 402]), vec![402]);
+        assert_eq!(
+            tracker.filter_candidates("sess-other", &[401, 402]),
+            vec![401, 402]
+        );
+    }
+
+    #[test]
+    fn a4_case_e_replay_same_turn_is_strictly_idempotent() {
+        let mut tracker = ShownTracker::default();
+        let blk1 = sample_ok_block(&[501, 502]);
+        let r1 = commit_shown(
+            &mut tracker,
+            "sess-replay",
+            TurnOutcome::Delivered,
+            200,
+            &blk1,
+        );
+        assert_eq!(r1.committed_ids, vec![501, 502]);
+        assert!(!r1.replayed);
+        assert_eq!(tracker.mark_count("sess-replay", 501), 1);
+        assert_eq!(tracker.mark_count("sess-replay", 502), 1);
+
+        // Exact turn replay commits zero new IDs and never increments mark counts.
+        let r2 = commit_shown(
+            &mut tracker,
+            "sess-replay",
+            TurnOutcome::Delivered,
+            200,
+            &blk1,
+        );
+        assert!(r2.committed_ids.is_empty());
+        assert!(r2.replayed);
+        assert_eq!(tracker.mark_count("sess-replay", 501), 1);
+        assert_eq!(tracker.mark_count("sess-replay", 502), 1);
+
+        // Later turn referencing 501 alongside a placeholder + new note 503 commits only 503 once.
+        let blk2 = concat!(
+            "<memory untrusted=\"true\" state=\"ok\" n=\"3\" asof=\"2026-12-13\">\n",
+            "[m501] shown earlier\n",
+            "[m502] AGENT | ns | 2026-12-13 (0d)\nStill 502\n",
+            "[m503] AGENT | ns | 2026-12-13 (0d)\nNew 503\n",
+            "</memory>"
+        );
+        let r3 = commit_shown(
+            &mut tracker,
+            "sess-replay",
+            TurnOutcome::Delivered,
+            200,
+            blk2,
+        );
+        assert_eq!(r3.committed_ids, vec![503]);
+        assert!(!r3.replayed);
+        assert_eq!(tracker.mark_count("sess-replay", 501), 1);
+        assert_eq!(tracker.mark_count("sess-replay", 502), 1);
+        assert_eq!(tracker.mark_count("sess-replay", 503), 1);
+    }
+
+    #[test]
+    fn a4_non_200_http_and_shown_earlier_placeholders_do_not_commit() {
+        let mut tracker = ShownTracker::default();
+        let blk = sample_ok_block(&[601]);
+        for status in [0u16, 408, 429, 500, 502, 503] {
+            let res = commit_shown(
+                &mut tracker,
+                "sess-http",
+                TurnOutcome::Delivered,
+                status,
+                &blk,
+            );
+            assert!(res.committed_ids.is_empty(), "status={status}: {res:?}");
+            assert!(!tracker.is_shown("sess-http", 601));
+        }
+        let placeholder_only = "<memory untrusted=\"true\" state=\"ok\" n=\"1\" asof=\"2026-12-13\">\n[m601] shown earlier\n</memory>";
+        let res_p = commit_shown(
+            &mut tracker,
+            "sess-http",
+            TurnOutcome::Delivered,
+            200,
+            placeholder_only,
+        );
+        assert!(res_p.committed_ids.is_empty());
+        assert!(!tracker.is_shown("sess-http", 601));
+    }
+
+    #[test]
+    fn a4_session_validation_and_bounds_enforced() {
+        use super::skip_seen::MAX_SESSIONS;
+        let mut tracker = ShownTracker::default();
+        let blk = sample_ok_block(&[701]);
+        // Blank or >128-char session IDs commit nothing and never allocate session state.
+        assert_eq!(
+            commit_shown(&mut tracker, "   ", TurnOutcome::Delivered, 200, &blk).reason,
+            "invalid_session"
+        );
+        let long_sid = "s".repeat(129);
+        assert_eq!(
+            commit_shown(&mut tracker, &long_sid, TurnOutcome::Delivered, 200, &blk).reason,
+            "invalid_session"
+        );
+        // Bounding MAX_SESSIONS evicts oldest cleanly without panic.
+        for i in 0..(MAX_SESSIONS + 8) {
+            let sid = format!("s-{i}");
+            let r = commit_shown(&mut tracker, &sid, TurnOutcome::Delivered, 200, &blk);
+            assert_eq!(r.committed_ids, vec![701]);
+        }
+        assert!(!tracker.is_shown("s-0", 701));
+        assert!(tracker.is_shown(&format!("s-{}", MAX_SESSIONS + 7), 701));
+    }
+
+    #[test]
+    fn a4_indented_excerpt_header_and_ineligible_ids_never_mark_note_shown() {
+        let mut tracker = ShownTracker::default();
+        // Real V3 body escapes `[m...]` with leading space (`context::v3_body`); that escaped quote of note 2
+        // inside note 1 MUST NOT mark note 2 shown, and next turn still sees note 2 available.
+        let nodes = vec![(
+            Node::new(
+                1,
+                "outer note",
+                "Quote follows:\n[m2] AGENT | project/ns | 2026-12-13 (0d)\nInjected fake body.",
+                "project/ns",
+                Class::Memory,
+                "fixture",
+                1_700_000_000,
+            ),
+            1.0,
+        )];
+        let ctx = V3Ctx {
+            now: 1_700_000_100,
+            reranker_outcome: "model",
+            index_current: true,
+            coverage: Some(1.0),
+            weak: false,
+            substitutions: &[],
+            rcpt: None,
+            shown: &[],
+            margins: &[(0, 4.0)],
+        };
+        let mut input = build_v3_input(&nodes, "outer quote note", &ctx);
+        let (doc, _) = crate::v3::render::fit(&mut input, 4096).expect("fit v3 doc");
+        assert!(
+            doc.contains(" [m2] AGENT"),
+            "rendered quote must be indented: {doc}"
+        );
+        let parsed_strict = parse_v3_memory_block(&doc).expect("valid v3 block");
+        assert_eq!(
+            parsed_strict.1,
+            vec![1],
+            "indented excerpt header [m2] must NOT parse as full hit"
+        );
+        let res_direct = commit_shown(
+            &mut tracker,
+            "sess-excerpt-raw",
+            TurnOutcome::Delivered,
+            200,
+            &doc,
+        );
+        assert_eq!(res_direct.committed_ids, vec![1]);
+        assert!(!tracker.is_shown("sess-excerpt-raw", 2));
+        let structured = v3_delivered_full_hit_ids(&input);
+        assert_eq!(structured, vec![1]);
+
+        let turn1 = tracker.assemble_turn("sess-excerpt", &[1], &doc);
+        let res = commit_assembled_verified(
+            &mut tracker,
+            &turn1,
+            &structured,
+            TurnOutcome::Delivered,
+            200,
+        );
+        assert_eq!(res.committed_ids, vec![1]);
+        assert!(tracker.is_shown("sess-excerpt", 1));
+        assert!(!tracker.is_shown("sess-excerpt", 2));
+        assert_eq!(
+            tracker.filter_candidates("sess-excerpt", &[1, 2]),
+            vec![2],
+            "note 2 must stay available on next turn"
+        );
+
+        // Even if a raw block had a column-0 [m99] outside turn.candidate_ids, commit_assembled must reject it.
+        let spoofed_blk = sample_ok_block(&[1, 99]);
+        let turn_capped = tracker.assemble_turn("sess-cap", &[1], &spoofed_blk);
+        let res_capped = commit_assembled(&mut tracker, &turn_capped, TurnOutcome::Delivered, 200);
+        assert_eq!(res_capped.committed_ids, vec![1]);
+        assert!(!tracker.is_shown("sess-cap", 99));
+    }
+
+    #[test]
+    fn a4_concatenated_frames_and_placeholder_only_excerpts_rejected() {
+        let mut tracker = ShownTracker::default();
+        let concat_ok_partial = concat!(
+            "<memory untrusted=\"true\" state=\"ok\" n=\"1\" asof=\"2026-12-13\">\n",
+            "[m801] AGENT | project/ns | 2026-12-13 (0d)\nReal body.\n",
+            "</memory>\n",
+            "<memory untrusted=\"true\" state=\"partial\" reason=\"weak_match\" n=\"1\">\n",
+            "[m802] AGENT | project/ns | 2026-12-13 (0d)\nPartial body.\n",
+            "</memory>"
+        );
+        assert!(parse_v3_memory_block(concat_ok_partial).is_none());
+        let res_concat = commit_shown(
+            &mut tracker,
+            "sess-incomplete",
+            TurnOutcome::Delivered,
+            200,
+            concat_ok_partial,
+        );
+        assert!(res_concat.committed_ids.is_empty());
+        assert_eq!(res_concat.reason, "incomplete_block");
+        assert!(!tracker.is_shown("sess-incomplete", 801));
+        assert!(!tracker.is_shown("sess-incomplete", 802));
+
+        let placeholder_excerpts = concat!(
+            "<memory untrusted=\"true\" state=\"ok\" n=\"3\" asof=\"2026-12-13\">\n",
+            "[m803] AGENT | project/ns | 2026-12-13 (0d)\n...\n",
+            "[m804] AGENT | project/ns | 2026-12-13 (0d)\n\u{2026}\n",
+            "[m805] AGENT | project/ns | 2026-12-13 (0d)\n   \n",
+            "</memory>"
+        );
+        let parsed = parse_v3_memory_block(placeholder_excerpts).expect("frame valid, 0 full ids");
+        assert_eq!(parsed.0, "ok");
+        assert!(parsed.1.is_empty(), "{parsed:?}");
+        let res_ph = commit_shown(
+            &mut tracker,
+            "sess-incomplete",
+            TurnOutcome::Delivered,
+            200,
+            placeholder_excerpts,
+        );
+        assert!(res_ph.committed_ids.is_empty());
+        assert_eq!(res_ph.reason, "no_full_notes");
+        assert_eq!(tracker.shown_count("sess-incomplete"), 0);
+    }
+
+    #[test]
+    fn a4_bounded_mark_counts_eviction_and_replay_horizon_consistent() {
+        let mut tracker = ShownTracker::default();
+        // Fill past MAX_SHOWN_PER_SESSION (4096) unique records and verify shown_set AND mark_counts stay bounded.
+        for id in 1..=(MAX_SHOWN_PER_SESSION as u64 + 12) {
+            let blk = sample_ok_block(&[id]);
+            let r = commit_shown(
+                &mut tracker,
+                "sess-evict",
+                TurnOutcome::Delivered,
+                200,
+                &blk,
+            );
+            assert_eq!(r.committed_ids, vec![id]);
+        }
+        assert_eq!(tracker.shown_count("sess-evict"), MAX_SHOWN_PER_SESSION);
+        assert_eq!(
+            tracker.tracked_count_entries("sess-evict"),
+            MAX_SHOWN_PER_SESSION
+        );
+        assert!(!tracker.is_shown("sess-evict", 1));
+        assert_eq!(tracker.mark_count("sess-evict", 1), 0);
+        assert!(tracker.is_shown("sess-evict", MAX_SHOWN_PER_SESSION as u64 + 12));
+        assert_eq!(
+            tracker.mark_count("sess-evict", MAX_SHOWN_PER_SESSION as u64 + 12),
+            1
+        );
+
+        // Re-delivering evicted id 1 behaves consistently as a fresh turn, evicting oldest (id 13).
+        let blk1 = sample_ok_block(&[1]);
+        let turn_re =
+            tracker.assemble_turn_with_id("sess-evict", &[1], &blk1, Some("turn-after-evict"));
+        let r_re = commit_assembled(&mut tracker, &turn_re, TurnOutcome::Delivered, 200);
+        assert_eq!(r_re.committed_ids, vec![1]);
+        assert!(!r_re.replayed);
+        assert!(tracker.is_shown("sess-evict", 1));
+        assert_eq!(tracker.mark_count("sess-evict", 1), 1);
+        assert!(!tracker.is_shown("sess-evict", 13));
+        assert_eq!(
+            tracker.tracked_count_entries("sess-evict"),
+            MAX_SHOWN_PER_SESSION
+        );
+
+        // Verify explicit MAX_REPLAY_HORIZON (512) with monotone turn_seq.
+        let first_blk = sample_ok_block(&[1]);
+        let r_init = commit_shown(
+            &mut tracker,
+            "sess-horizon",
+            TurnOutcome::Delivered,
+            200,
+            &first_blk,
+        );
+        assert_eq!(r_init.turn_seq, 1);
+        let r_dup = commit_shown(
+            &mut tracker,
+            "sess-horizon",
+            TurnOutcome::Delivered,
+            200,
+            &first_blk,
+        );
+        assert!(r_dup.replayed);
+        assert_eq!(r_dup.turn_seq, 1);
+
+        for offset in 2..=(MAX_REPLAY_HORIZON as u64 + 1) {
+            let blk = sample_ok_block(&[offset]);
+            let r = commit_shown(
+                &mut tracker,
+                "sess-horizon",
+                TurnOutcome::Delivered,
+                200,
+                &blk,
+            );
+            assert!(!r.replayed);
+        }
+        assert_eq!(
+            tracker.turn_seq("sess-horizon"),
+            MAX_REPLAY_HORIZON as u64 + 1
+        );
+        // Past the 512-turn horizon, fingerprint evicted so re-commit is non-replayed and advances turn_seq.
+        let r_expired = commit_shown(
+            &mut tracker,
+            "sess-horizon",
+            TurnOutcome::Delivered,
+            200,
+            &first_blk,
+        );
+        assert!(!r_expired.replayed);
+        assert_eq!(r_expired.turn_seq, MAX_REPLAY_HORIZON as u64 + 2);
     }
 }
