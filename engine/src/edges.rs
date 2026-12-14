@@ -1614,7 +1614,7 @@ pub fn get_route(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
             ),
             None => (
                 200,
-                json!({"built": false, "why": "no edges backfill on this store (substrate edges-backfill)"}),
+                json!({"built": false, "why": "no edges backfill on this store (augmem edges-backfill)"}),
             ),
         };
     }

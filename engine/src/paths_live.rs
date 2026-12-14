@@ -1,7 +1,7 @@
 //! engine-r16 W3-P1 IN-ENGINE REFRESH: the paths tree kept current while the
 //! engine runs.
 //!
-//! Before r16 the tree was a CLI pass (`substrate paths-backfill`, engine
+//! Before r16 the tree was a CLI pass (`augmem paths-backfill`, engine
 //! stopped) and the wire served the persisted rows: seconds after start the
 //! engine's own writes moved the change stamp and every directory was served
 //! `stale`, and the first paths request loaded ~650k leaf rows UNDER THE STORE

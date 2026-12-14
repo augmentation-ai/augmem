@@ -1,6 +1,6 @@
 //! Read-only snapshot inventory for reviewable cleanup proposals.
 //!
-//!   substrate inventory --store <snapshot dir or store.mdbx> \
+//!   augmem inventory --store <snapshot dir or store.mdbx> \
 //!       --nav navigation.json --projects PROJECTS.json --out manifest.jsonl \
 //!       [--snapshot-id ID] [--engine-rev REV] [--live-store PATH]... \
 //!       [--no-conflicts]
@@ -10,7 +10,7 @@
 //!     `Store::open_native_readonly_file` (never `open_native`, which creates
 //!     directories and truncates a torn tail);
 //!   * the canonical store path must not equal / sit under any configured live
-//!     store: the built-in default `/var/lib/substrate/memory.store`, the
+//!     store: the built-in default the system default data directory, the
 //!     colon-separated env `SUBSTRATE_LIVE_STORES`, and every `--live-store`;
 //!   * a SHARED flock must be obtainable on the store file (a running writer
 //!     holds the exclusive one); the shared lock is HELD for the whole scan so
@@ -210,7 +210,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// CLI entry. `args` excludes the verb. Exit codes: 0 ok, 1 runtime error,
+/// CLI entry. `args` excludes the subcommand. Exit codes: 0 ok, 1 runtime error,
 /// 2 usage or safety refusal.
 pub fn run(args: &[String]) -> i32 {
     let o = match parse_args(args) {

@@ -3,7 +3,7 @@
 //! The mechanism was shown to be data-only: appending the
 //! resolved user phrasing to a node's content flips the miss that no retrieval
 //! over the original text can reach (impossibility argument).
-//! This module is the promotable form: one verb, called at resolution time,
+//! This module is the promotable form: one scripted tool, called at resolution time,
 //! that appends the phrasing and leaves the index to pick it up on the next
 //! build -- no ranking lanes, no expansion tables, no query-side state.
 //!
@@ -71,7 +71,7 @@ pub fn resolve(store: &mut Store, id: u64, phrasing: &str) -> ResolveReceipt {
             // staged write is the same write path every other node takes.
             match store.put_node(&staged) {
                 Ok(()) => {
-                    // The verb commits its own write: a resolve call is a
+                    // The call commits its own write: a resolve call is a
                     // completed resolution, not a staged one, and every later
                     // read (including the idempotence check) must see it.
                     if let Err(e) = store.commit() {

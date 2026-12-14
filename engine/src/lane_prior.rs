@@ -52,7 +52,7 @@
 //!      (`<store>-sidecar/prior-histories-v1.bin`), built once on the first
 //!      armed run and loaded thereafter.
 //!   4. PARAMS FROZEN. The FSRS w-vector below is the FITTED g2 vector
-//!      (substrate-lab/g2/srs-params.json), frozen INTO this file so the
+//!      (the offline g2 calibration table), frozen INTO this file so the
 //!      arm cannot drift with a later refit. It is not read at runtime.
 //!
 //! UNIT-ALIGNMENT CONTRACT. States are keyed by NODE id; converted to a

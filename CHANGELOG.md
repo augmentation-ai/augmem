@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 - 2026-12-14
+
+### Deterministic Memory Engine & Scripted Tools Release
+
+- **Public Wording & API Polish:** Cleaned public-facing source, documentation, wheel metadata, and scripts to use consistent `scripted tools` / `augmem` terminology while preserving full on-disk, HTTP wire, cryptographic domain-separation, and `SUBSTRATE_*` environment backwards compatibility.
+- **SDK & Platform Wheel Packaging:** Strict `0600` auth-token file creation and symlink/permission validation, `.port` discovery for active local servers, Python `Memory` deadline/retry/search clamping, offline GLIBC floor verification (`check-glibc-floor.py`), and repeatable platform wheel assembly (`scripts/build-platform-wheel.py` / `scripts/build-manylinux228.sh`).
+- **Delivery-Gated Skip-Seen Commit (`commit_shown`):** Records retrieved blocks as shown only after confirmed `state="ok"` complete HTTP `200` wire response delivery, preventing mid-turn client hangups, timeouts, or partial failures from suppressing unseen memories.
+- **Co-Episodic Siblings, Channel Routing & Bounded Phase Coupling (`wave2`):** Hardened deterministic `co_episodic` recall, `Channel` routing bounds (`channels.rs`), and deterministic Kuramoto phase-coupling convergence checks.
+- **Scoped Consolidation & Per-Namespace Housekeeping Caps (`wave4`):** Enforced namespace/scope and ACL partitioning during consolidation with fail-closed lock-table validation and configurable per-namespace housekeeping caps protecting pinned/decision records from unbounded growth.
+- **Recall Feedback Ledger & Verified Failure Lessons (`b5/b3`):** Added atomic `flock`-serialized, size-capped `recall_feedback` recording (HTTP `409` on sequence/version conflict, corrupted tail defense) paired with verified `lesson_memory` tracking (`Candidate`/`Avoid`/`Verified` lifecycle with durable-first hydration and real retrieval integration).
+- **Temporal Events & Bounded Myelination (`wave5`):** Added monotonic `temporal_events` sequencing (`clock`/`causal` tie-breaking with point-in-time `as_of` filtering) and bounded edge myelination bump/decay with per-namespace caps and active retrieval hooks.
+- **Docker `--store` & OCI Persistence Boundaries:** `server.json` and `Dockerfile` run non-root (`10001:10001`) against `AUGMEM_STORE=/data/memory.store` with symlink/permission fail-closed checks in `scripts/docker-entrypoint.sh`; persistence across container restarts requires attaching a host bind mount or named volume at `/data` (`VOLUME ["/data"]`).
+
 ## 0.3.2 - 2026-12-12
 
 ### Security

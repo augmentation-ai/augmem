@@ -24,7 +24,7 @@ use std::collections::HashMap;
 pub use crate::twinkey::{normalize_source_path, source_path_key};
 
 /// The path key of a stored `Node.source` string is defined ONCE, in
-/// `crate::twinkey` (shared with the twincensus verb); re-exported above.
+/// `crate::twinkey` (shared with the twincensus command); re-exported above.
 /// A bare path (no `master:` prefix) is used as-is.
 
 /// Twin key -> cluster head id (the FIRST live unit written with that key).

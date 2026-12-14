@@ -602,7 +602,7 @@ pub struct Index {
     /// The temporal lane's deterministic "now" (build anchor; grade can pin).
     now_anchor: i64,
     // --- THE RERANK LANE, added
-    // JEV `bears_answer` candidate scores, store-external and read-only at
+    // External offline-scorer candidate scores, store-external and read-only at
     // query time. `None` = lane absent = byte-identical stock slates. Set
     // alongside the expand sidecar, AFTER build, via `attach_rerank`.
     rerank: Option<crate::lane_rerank::RerankTable>,
@@ -646,6 +646,12 @@ pub struct Index {
     // every score is bit-identical to a pre-lane binary. The table itself is query-time read-only
     // and store-external (sidecar file named explicitly at the CLI).
     expand_table: Option<crate::lane_expand::ExpandTable>,
+    /// Wave 5 D8: co-episodic sibling expansion + temporal version graph. `None` or disabled =
+    /// recall output is bit-identical to pre-wave behavior.
+    temporal_events: Option<crate::temporal_events::TemporalEventGraph>,
+    /// Live in-scope returnable parent IDs maintained identically across `build_selected` and
+    /// `append_live_nodes` so D8 expansion cannot surface superseded, out-of-scope, or phantom IDs.
+    live_parents: std::collections::HashSet<u64>,
 
     // --- THE MMR REDUNDANCY RE-RANK LANE, PORTED --------------
     // node id -> SORTED, DEDUPED token-id set (title + body + namespace tokens, the SAME
@@ -975,7 +981,7 @@ impl Index {
             fam_of_unit.insert(node.id, ns_family_id(&node.namespace));
             let ns_toks = tokenize(&node.namespace);
 
-            // MANUAL TAGS RETRIEVE: a tag written through the public MCP verb must be findable by
+            // MANUAL TAGS RETRIEVE: a tag written through the public MCP tool must be findable by
             // the NORMAL lexical path, not only by tag_members. Tags index as title-weight tokens
             // of their node, so a tag query hits exactly like a title hit — same tokenizer, same
             // idf, no new lane. An unreadable tag table degrades to no tags rather than failing the
@@ -1176,6 +1182,10 @@ impl Index {
             }
         }
         let s2_session_order: std::collections::HashMap<u32, Vec<u64>> = s2_session_masters;
+        let live_parents: std::collections::HashSet<u64> = units
+            .iter()
+            .map(|(n, _)| ret_of.get(n).copied().unwrap_or(*n))
+            .collect();
         static NEXT_INDEX_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(Index {
             instance_id: NEXT_INDEX_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -1204,6 +1214,8 @@ impl Index {
             phases: None,
             prior_boosts: None,
             expand_table: None,
+            temporal_events: None,
+            live_parents,
             rerank: None,
             pool_dump: None,
             mmr_tokens,
@@ -1369,7 +1381,7 @@ impl Index {
             self.fam_of_unit
                 .insert(node.id, ns_family_id(&node.namespace));
             let ns_toks = tokenize(&node.namespace);
-            // A just-minted node has no tag rows (tags are a separate verb
+            // A just-minted node has no tag rows (tags are written via a separate tool
             // that needs the id first), so the build's tag tokens are empty.
             let tag_toks: Vec<String> = Vec::new();
             let body: Vec<String> = tokenize(&node.content);
@@ -1393,6 +1405,7 @@ impl Index {
                 .sum::<f64>();
             let uid = self.units.len() as u32;
             self.units.push((node.id, dl));
+            self.live_parents.insert(node.id);
             self.unit_importance.push(node.importance);
             self.ns_of_unit.push(ns_id);
             self.parent_family.entry(node.id).or_insert(ns_id as u64);
@@ -1624,6 +1637,15 @@ impl Index {
         let counts = (table.n_pairs(), table.n_keys());
         self.expand_table = Some(table);
         counts
+    }
+
+    /// Attach a Wave 5 D8 temporal-event & co-episodic sibling graph (`None`/disabled -> bit-identical).
+    pub fn attach_temporal_events(&mut self, graph: crate::temporal_events::TemporalEventGraph) {
+        self.temporal_events = Some(graph);
+    }
+
+    pub fn temporal_events(&self) -> Option<&crate::temporal_events::TemporalEventGraph> {
+        self.temporal_events.as_ref()
     }
 
     /// THE RERANK LANE'S ATTACHMENT. Pure swap of the sidecar table + optional pool-dump path. No
@@ -2719,6 +2741,11 @@ impl Index {
         // ascending-id tie-break; unselected pool members keep their lexical order after the
         // selected block; everything below the pool is untouched. Gated on w.mmr: OFF = this block
         // is dead code and the ranking is bit-identical to a binary without the lane.
+        self.apply_mmr_and_ns_fam_cap(v, w)
+    }
+
+    /// Shared post-rank diversification (slots 1-2 locked MMR) and per-family CAP_WINDOW demotion.
+    fn apply_mmr_and_ns_fam_cap(&self, mut v: Vec<(u64, f64)>, w: Weights) -> Vec<(u64, f64)> {
         if w.mmr && !self.mmr_tokens.is_empty() && v.len() > 2 {
             let pool = w.mmr_pool.max(3).min(v.len());
             let lambda = w.mmr_lambda.clamp(0.0, 1.0);
@@ -2882,6 +2909,55 @@ impl Index {
         // (hybrid_query_parents_budgeted feeds each lane a budget of 0 to disable it). The old code
         // still ran the FULL rank() and then returned one parent — a disabled lane was neither
         // disabled nor free.
+        if k == 0 {
+            return Vec::new();
+        }
+        let Some(ev) = self.temporal_events.as_ref().filter(|g| g.is_enabled()) else {
+            return self.query_parents_raw(q, k, w);
+        };
+        let ranked = self.rank(q, w);
+        let mut seen = std::collections::HashSet::new();
+        let mut base_ordered: Vec<(u64, f64)> = Vec::new();
+        let mut score_map: HashMap<u64, f64> = HashMap::new();
+        for (row, score) in ranked {
+            let ret = *self.ret_of.get(&row).unwrap_or(&row);
+            if seen.insert(ret) {
+                base_ordered.push((ret, score));
+                score_map.insert(ret, score);
+            }
+        }
+        ev.expand_recall_pool_scoped(&mut score_map, &self.ret_of, &self.live_parents);
+        let seen_boosted = base_ordered
+            .iter()
+            .any(|(id, base_sc)| score_map.get(id).is_some_and(|&new_sc| new_sc > *base_sc));
+        let has_added = score_map.keys().any(|id| !seen.contains(id));
+        if !has_added && !seen_boosted {
+            base_ordered.truncate(k);
+            return base_ordered;
+        }
+        let mut merged: Vec<(u64, f64)> = base_ordered
+            .into_iter()
+            .map(|(id, base_sc)| {
+                let sc = score_map.get(&id).copied().unwrap_or(base_sc);
+                (id, sc)
+            })
+            .collect();
+        for (id, sc) in score_map {
+            if !seen.contains(&id) {
+                merged.push((id, sc));
+            }
+        }
+        merged.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let mut out = self.apply_mmr_and_ns_fam_cap(merged, w);
+        out.truncate(k);
+        out
+    }
+
+    fn query_parents_raw(&self, q: &str, k: usize, w: Weights) -> Vec<(u64, f64)> {
         if k == 0 {
             return Vec::new();
         }
@@ -3316,7 +3392,7 @@ impl Index {
     ) -> Vec<(u64, f64)> {
         let mut score: HashMap<u64, f64> = HashMap::new();
         for (rank, (id, _)) in self
-            .query_parents(q, lexical_budget, w)
+            .query_parents_raw(q, lexical_budget, w)
             .into_iter()
             .enumerate()
         {
@@ -3334,6 +3410,9 @@ impl Index {
         // ones enter the pool). None = this block is skipped: bit-identical.
         if let Some(lane) = &self.edge_lane {
             lane.apply(&mut score);
+        }
+        if let Some(ev) = self.temporal_events.as_ref().filter(|g| g.is_enabled()) {
+            ev.expand_recall_pool_scoped(&mut score, &self.ret_of, &self.live_parents);
         }
         let mut v: Vec<(u64, f64)> = score.into_iter().collect();
         v.sort_by(|a, b| {
@@ -4205,7 +4284,7 @@ fn grade_set_gold_retrieval(
 
         // The slate a session would receive: top-k DISTINCT PARENTS of the scoped ranking, abstain
         // floor applied. THE RERANK LANE: when armed, take the top-20 pool instead, rescore by the
-        // JEV sidecar's p(yes), stable-sort by score desc with ties kept in engine order, cut to k.
+        // Offline scorer sidecar's p(yes), stable-sort by score desc with ties kept in engine order, cut to k.
         // Pass 1 of the two-pass protocol: pool_dump writes the pool for the scorer. NEUTRAL
         // INSTRUMENTATION: carry each pool parent's admitting-row score so an offline transform can
         // reproduce the engine's own ordering. The k-cut and every scoring path are untouched;
@@ -4738,7 +4817,7 @@ mod typo_lane_gate_tests {
     use crate::store::Store;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("substrate-typo-{name}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("augmem-typo-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -4893,7 +4972,7 @@ mod tests {
     use crate::store::Store;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("substrate-index-{name}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("augmem-index-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -5327,7 +5406,7 @@ mod gold_retrieval_tests {
     use crate::store::Store;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("substrate-gold-{name}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("augmem-gold-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -6053,8 +6132,7 @@ mod v2write1_append_tests {
     use crate::store::Store;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let p =
-            std::env::temp_dir().join(format!("substrate-v2write1-{name}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("augmem-v2write1-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -6099,7 +6177,7 @@ mod v2write1_append_tests {
         "wordnet knowledge graph committee notes",
         "encode era nomic adapter dense final",
         "twin dedup census groups for the store",
-        "substrate engine query lane hybrid fusion",
+        "augmem engine query lane hybrid fusion",
         "resident conductor tick and the mind loop",
         "a record of the delta ingest for the night",
     ];
@@ -6458,5 +6536,384 @@ mod project_navigation_candidate_tests {
         );
         drop(st);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn wave5_d8_event_siblings_connects_zero_overlap_facts_and_flag_off_parity() {
+        use crate::node::{Class, Node};
+        let d_store =
+            std::env::temp_dir().join(format!("wave5-d8-siblings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d_store);
+        let mut st = Store::open_native(&d_store).unwrap();
+        // Seed fact (matches query "zircon") and sibling fact (ZERO lexical overlap with "zircon").
+        let seed_fact = Node::new(
+            1,
+            "Zircon telemetry calibration",
+            "Zircon telemetry calibration confirmed healthy drift margin.",
+            "episodes/session_1",
+            Class::Memory,
+            "test",
+            1_700_000_010,
+        );
+        let zero_overlap_sibling = Node::new(
+            2,
+            "Cobalt power envelope",
+            "Cobalt power envelope tripped breaker during evening burn.",
+            "episodes/session_1",
+            Class::Memory,
+            "test",
+            1_700_000_020,
+        );
+        let solo_fact = Node::new(
+            3,
+            "Quartz isolated check",
+            "Quartz isolated check completed independently.",
+            "episodes/session_solo",
+            Class::Memory,
+            "test",
+            1_700_000_030,
+        );
+        let solo_neighbor = Node::new(
+            4,
+            "Emerald unrelated log",
+            "Emerald unrelated log sits alone.",
+            "episodes/other",
+            Class::Memory,
+            "test",
+            1_700_000_040,
+        );
+        for n in [
+            &seed_fact,
+            &zero_overlap_sibling,
+            &solo_fact,
+            &solo_neighbor,
+        ] {
+            st.put_node(n).unwrap();
+        }
+        st.commit().unwrap();
+
+        let base_idx = Index::build(&st).unwrap();
+        let off_hits = base_idx.query_parents("zircon", 5, Weights::default());
+        assert_eq!(off_hits.len(), 1);
+        assert_eq!(off_hits[0].0, 1);
+
+        // Attached graph with enabled=false MUST remain bit-identical to base.
+        let mut idx_flag_off = Index::build(&st).unwrap();
+        let mut g_off = crate::temporal_events::TemporalEventGraph::new(false);
+        g_off.upsert_event_link("ep1", "550e8400-e29b-41d4-a716-446655440001", 1);
+        g_off.upsert_event_link("ep1", "550e8400-e29b-41d4-a716-446655440002", 2);
+        idx_flag_off.attach_temporal_events(g_off);
+        assert_eq!(
+            idx_flag_off.query_parents("zircon", 5, Weights::default()),
+            off_hits,
+            "flag-off recall output must be bit-identical"
+        );
+        let qvec_empty: Vec<f32> = Vec::new();
+        assert_eq!(
+            idx_flag_off.hybrid_query_parents("zircon", &qvec_empty, 5, Weights::default(), 60.0),
+            base_idx.hybrid_query_parents("zircon", &qvec_empty, 5, Weights::default(), 60.0),
+            "flag-off hybrid recall must also be bit-identical"
+        );
+
+        // Armed graph surfaces zero-overlap sibling #2 via episode connectivity.
+        let mut idx_on = Index::build(&st).unwrap();
+        let mut g_on = crate::temporal_events::TemporalEventGraph::new(true);
+        g_on.upsert_event_link("ep1", "550e8400-e29b-41d4-a716-446655440001", 1);
+        g_on.upsert_event_link("ep1", "550e8400-e29b-41d4-a716-446655440002", 2);
+        g_on.upsert_event_link("ep_solo", "550e8400-e29b-41d4-a716-446655440003", 3);
+        idx_on.attach_temporal_events(g_on);
+
+        let on_hits = idx_on.query_parents("zircon", 5, Weights::default());
+        let ids: Vec<u64> = on_hits.iter().map(|x| x.0).collect();
+        assert_eq!(
+            ids,
+            vec![1, 2],
+            "zero-overlap co-episodic sibling 2 must surface after seed 1"
+        );
+        let hybrid_ids: Vec<u64> = idx_on
+            .hybrid_query_parents("zircon", &qvec_empty, 5, Weights::default(), 60.0)
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert_eq!(hybrid_ids, vec![1, 2]);
+
+        // Single-fact episode query contributes nothing beyond matching node 3.
+        let solo_hits = idx_on.query_parents("quartz", 5, Weights::default());
+        assert_eq!(solo_hits.iter().map(|x| x.0).collect::<Vec<_>>(), vec![3]);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&d_store);
+    }
+
+    #[test]
+    fn wave5_d8_scoped_live_parents_no_2hop_leak_and_preserves_ns_fam_cap() {
+        use crate::node::{Class, Node, State};
+        let d_store =
+            std::env::temp_dir().join(format!("wave5-d8-p1-fixes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d_store);
+        let mut st = Store::open_native(&d_store).unwrap();
+
+        let scope_a = crate::organization::Scope::new("tenant_a", "proj_1").unwrap();
+        let scope_b = crate::organization::Scope::new("tenant_b", "proj_1").unwrap();
+
+        let mut n1 = Node::new(
+            1,
+            "Zircon scoped seed",
+            "Zircon scoped seed for tenant A.",
+            "tenant_a/ep1",
+            Class::Memory,
+            "test",
+            1_700_000_010,
+        );
+        n1.organization = Some(scope_a.clone());
+        let mut n2 = Node::new(
+            2,
+            "Cobalt confidential B",
+            "Cobalt confidential log in tenant B.",
+            "tenant_b/ep1",
+            Class::Memory,
+            "test",
+            1_700_000_020,
+        );
+        n2.organization = Some(scope_b);
+        let mut n3 = Node::new(
+            3,
+            "Obsidian superseded node",
+            "Obsidian superseded entry in tenant A.",
+            "tenant_a/ep1",
+            Class::Memory,
+            "test",
+            1_700_000_030,
+        );
+        n3.organization = Some(scope_a.clone());
+        n3.state = State::Superseded { by_id: 1 };
+        let mut n4 = Node::new(
+            4,
+            "Topaz two-hop leaf",
+            "Topaz two-hop leaf in tenant A second episode.",
+            "tenant_a/ep2",
+            Class::Memory,
+            "test",
+            1_700_000_040,
+        );
+        n4.organization = Some(scope_a.clone());
+        let mut n5 = Node::new(
+            5,
+            "Amber valid sibling",
+            "Amber valid co-episodic sibling in tenant A.",
+            "tenant_a/ep1",
+            Class::Memory,
+            "test",
+            1_700_000_050,
+        );
+        n5.organization = Some(scope_a.clone());
+        // Same-family cap ordering probe nodes (10, 11 share family; 12 is second family).
+        let n10 = Node::new(
+            10,
+            "Prism primary famA",
+            "Prism prism prism signal famA primary.",
+            "ns_alpha/fam",
+            Class::Memory,
+            "test",
+            1_700_000_100,
+        );
+        let n11 = Node::new(
+            11,
+            "Prism second famA",
+            "Prism prism signal famA second.",
+            "ns_alpha/fam",
+            Class::Memory,
+            "test",
+            1_700_000_110,
+        );
+        let n12 = Node::new(
+            12,
+            "Prism primary famB",
+            "Prism signal famB distinct family.",
+            "ns_beta/fam",
+            Class::Memory,
+            "test",
+            1_700_000_120,
+        );
+
+        for n in [&n1, &n2, &n3, &n4, &n5, &n10, &n11, &n12] {
+            st.put_node(n).unwrap();
+        }
+        st.commit().unwrap();
+
+        // 1A: build_scoped rejects tenant_b (2), superseded (3), and phantom (999999).
+        let mut idx_a = Index::build_scoped(&st, Weights::default(), &scope_a).unwrap();
+        let mut g_a = crate::temporal_events::TemporalEventGraph::new(true);
+        g_a.upsert_event_link("ep1", "f1", 1);
+        g_a.upsert_event_link("ep1", "f2", 2);
+        g_a.upsert_event_link("ep1", "f3", 3);
+        g_a.upsert_event_link("ep1", "f5", 5);
+        g_a.upsert_event_link("ep1", "f_phantom", 999_999);
+        g_a.upsert_event_link("ep2", "f2_ep2", 5);
+        g_a.upsert_event_link("ep2", "f4_ep2", 4);
+        idx_a.attach_temporal_events(g_a);
+
+        let lex_ids: Vec<u64> = idx_a
+            .query_parents("zircon", 10, Weights::default())
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            lex_ids,
+            vec![1, 5],
+            "1A must filter to live in-scope parents only"
+        );
+
+        // 1B: hybrid_query_parents must NOT double-expand 5 -> 4 across disjoint ep2.
+        let hyb_ids: Vec<u64> = idx_a
+            .hybrid_query_parents("zircon", &[], 10, Weights::default(), 60.0)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(hyb_ids, vec![1, 5], "1B must not leak 2-hop sibling 4");
+
+        // 1C: rank() ns_fam_cap order MUST be preserved when temporal_events is attached.
+        let cap_w = Weights {
+            ns_fam_cap: 1,
+            ..Weights::default()
+        };
+        let base_full = Index::build(&st).unwrap();
+        let base_cap: Vec<u64> = base_full
+            .query_parents("prism", 2, cap_w)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(base_cap, vec![10, 12]);
+
+        let mut on_empty = Index::build(&st).unwrap();
+        on_empty.attach_temporal_events(crate::temporal_events::TemporalEventGraph::new(true));
+        let on_cap: Vec<u64> = on_empty
+            .query_parents("prism", 2, cap_w)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            on_cap, base_cap,
+            "1C empty enabled graph must preserve ns_fam_cap order"
+        );
+
+        // 1D: Non-empty added_siblings (zero lexical overlap) MUST still honor w.ns_fam_cap.
+        let mut st_cap = Store::open(&d_store.join("cap"), 1).unwrap();
+        let n20 = Node::new(
+            20,
+            "Topaz topaz topaz primary",
+            "Topaz topaz topaz topaz topaz.",
+            "ns_alpha/fam",
+            Class::Memory,
+            "test",
+            1_700_000_200,
+        );
+        let n21 = Node::new(
+            21,
+            "Silent sibling famA",
+            "Zero overlap content in same family.",
+            "ns_alpha/fam",
+            Class::Memory,
+            "test",
+            1_700_000_210,
+        );
+        let n22 = Node::new(
+            22,
+            "Alpha beta topaz",
+            "One two three four five six seven eight nine ten eleven twelve topaz.",
+            "ns_beta/fam",
+            Class::Memory,
+            "test",
+            1_700_000_220,
+        );
+        for n in [&n20, &n21, &n22] {
+            st_cap.put_node(n).unwrap();
+        }
+        st_cap.commit().unwrap();
+        let mut g_cap = crate::temporal_events::TemporalEventGraph::new(true);
+        g_cap.upsert_event_link("ep_fam", "f20", 20);
+        g_cap.upsert_event_link("ep_fam", "f21", 21);
+        let mut idx_cap = Index::build(&st_cap).unwrap();
+        idx_cap.attach_temporal_events(g_cap);
+        let nocap_nonempty: Vec<u64> = idx_cap
+            .query_parents("topaz", 2, Weights::default())
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            nocap_nonempty,
+            vec![20, 21],
+            "1D without cap, high-score sibling 21 must outrank 22"
+        );
+        let on_cap_nonempty: Vec<u64> = idx_cap
+            .query_parents("topaz", 2, cap_w)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            on_cap_nonempty,
+            vec![20, 22],
+            "1D non-empty sibling expansion must still enforce w.ns_fam_cap"
+        );
+        drop(st_cap);
+
+        // 1E: Already-seen parent boosted via episode sibling retains boost and outranks 15.
+        let n13 = Node::new(
+            13,
+            "Quasar quasar quasar primary seed",
+            "Quasar quasar quasar quasar quasar seed.",
+            "ns_gamma/fam",
+            Class::Memory,
+            "test",
+            1_700_000_130,
+        );
+        let n14 = Node::new(
+            14,
+            "Alpha beta gamma delta epsilon zeta eta theta",
+            "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty quasar.",
+            "ns_delta/fam",
+            Class::Memory,
+            "test",
+            1_700_000_140,
+        );
+        let n15 = Node::new(
+            15,
+            "Alpha beta quasar",
+            "Omega psi chi phi upsilon tau sigma rho pi omicron quasar.",
+            "ns_eps/fam",
+            Class::Memory,
+            "test",
+            1_700_000_150,
+        );
+        let mut st_boost = Store::open(&d_store.join("boost"), 1).unwrap();
+        for n in [&n13, &n14, &n15] {
+            st_boost.put_node(n).unwrap();
+        }
+        st_boost.commit().unwrap();
+        let idx_plain = Index::build(&st_boost).unwrap();
+        let plain_hits = idx_plain.query_parents("quasar", 3, Weights::default());
+        let sc14_plain = plain_hits.iter().find(|(id, _)| *id == 14).unwrap().1;
+        let sc15_plain = plain_hits.iter().find(|(id, _)| *id == 15).unwrap().1;
+        assert!(
+            sc15_plain > sc14_plain,
+            "baseline expects 15 ({sc15_plain}) > 14 ({sc14_plain})"
+        );
+
+        let mut idx_boost = Index::build(&st_boost).unwrap();
+        let mut g_boost = crate::temporal_events::TemporalEventGraph::new(true);
+        g_boost.upsert_event_link("ep_boost", "fb13", 13);
+        g_boost.upsert_event_link("ep_boost", "fb14", 14);
+        idx_boost.attach_temporal_events(g_boost);
+        let boosted_hits = idx_boost.query_parents("quasar", 3, Weights::default());
+        let sc14 = boosted_hits.iter().find(|(id, _)| *id == 14).unwrap().1;
+        let sc15 = boosted_hits.iter().find(|(id, _)| *id == 15).unwrap().1;
+        assert!(
+            sc14 > sc14_plain && sc14 > sc15,
+            "1E already-seen parent 14 must retain its sibling boost ({sc14} > plain {sc14_plain} and > 15 {sc15})"
+        );
+        drop(st_boost);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&d_store);
     }
 }

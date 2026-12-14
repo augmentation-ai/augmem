@@ -1,6 +1,6 @@
 //! The semantic envelope: a portable transfer unit for memory records.
 //!
-//! WHAT THIS IS. The substrate-independent transfer unit: canonical content
+//! WHAT THIS IS. The store-independent transfer unit: canonical content
 //! plus descriptive metadata plus semantic hints, and NOTHING that would bind
 //! it to the source store. The envelope carries canonical content and
 //! metadata representing meaning and provenance rather than the physical
@@ -393,7 +393,7 @@ fn domain_from_namespace(namespace: &str) -> String {
 /// words in first-occurrence order, edge punctuation stripped, at least 4
 /// characters, deduplicated, capped at [`MAX_ANCHORS`], each truncated to
 /// [`MAX_ANCHOR_CHARS`]. Deterministic — the same content always yields the
-/// same hints on every substrate, which is what makes them hints instead
+/// same hints on every store backend, which is what makes them hints instead
 /// of a second copy of the content.
 fn derive_anchors(content: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
@@ -449,7 +449,7 @@ mod tests {
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "substrate-envelope-test-{}-{name}",
+            "augmem-envelope-test-{}-{name}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -459,7 +459,7 @@ mod tests {
     fn minimal_envelope() -> SemanticEnvelope {
         SemanticEnvelope {
             version: ENVELOPE_VERSION,
-            canonical_content: "federated memory substrate round trip payload".into(),
+            canonical_content: "federated memory bundle round trip payload".into(),
             metadata: EnvelopeMetadata {
                 namespace: "project/envelope-lab".into(),
                 scope: None,

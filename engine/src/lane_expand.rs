@@ -193,7 +193,7 @@ mod tests {
 
     fn tmp_table(name: &str, body: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(
-            "substrate-expand-{name}-{}-{}",
+            "augmem-expand-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

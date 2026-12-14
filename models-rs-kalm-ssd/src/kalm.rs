@@ -1122,7 +1122,7 @@ impl Kalm {
         &self.cfg
     }
 
-    // ------------------------------------------------------------------ KALM2N: seat mode (in-process M verb)
+    // ------------------------------------------------------------------ KALM2N: seat mode (in-process M command)
     /// Run scoring inside a dedicated rayon pool of `n` threads (0 = use the global pool / RAYON_NUM_THREADS).
     pub fn set_threads(&mut self, n: usize) -> Result<()> {
         self.pool = if n == 0 {
@@ -1200,7 +1200,7 @@ impl Kalm {
             .unwrap_or(0)
     }
 
-    /// The raw yes-no margins the ALIVE3 python seat (`kalm_seat.py`, `M` verb) returns, in input order:
+    /// The raw yes-no margins the ALIVE3 python seat (`kalm_seat.py`, `M` command) returns, in input order:
     /// each doc cut to 1200 chars (KALM_M_CHARS), at most `SEAT_CAP` docs (extra docs are an error, like the
     /// resident's own POOL_CAP check, so the caller never gets fewer margins than docs), one forward per call.
     pub fn score_margins(&self, query: &str, docs: &[&str]) -> Result<Vec<f32>> {

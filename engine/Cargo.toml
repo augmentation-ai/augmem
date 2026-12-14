@@ -1,12 +1,12 @@
 [package]
-name = "substrate"
-version = "0.3.2"
+name = "augmem"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 authors = ["Augmentation AI"]
 repository = "https://github.com/augmentation-ai/augmem"
-description = "The substrate engine. One store, one engine, one grader."
+description = "The augmem memory engine. One store, one engine, one grader."
 
 # DEPENDENCY POLICY: build as much as practical in-tree.
 # Every dependency here carries a reason building it was worse. Anything not

@@ -48,7 +48,7 @@ fn cli_rekey_end_to_end_preserves_0600_and_never_leaks_key_bytes() {
     // 1. Create a v1 plaintext store with a record, then keygen + encrypt-store
     std::fs::create_dir_all(&store_dir).unwrap();
     {
-        let mut db = substrate::augmemdb::AugmemDb::open(&store_dir.join("store.mdbx")).unwrap();
+        let mut db = augmem::augmemdb::AugmemDb::open(&store_dir.join("store.mdbx")).unwrap();
         db.put("nodes", b"doc1", b"CLI_REKEY_SECRET_RECORD")
             .unwrap();
         db.commit().unwrap();
@@ -149,13 +149,10 @@ fn cli_rekey_end_to_end_preserves_0600_and_never_leaks_key_bytes() {
             0o600
         );
     }
-    let old_ks = substrate::crypto::KeySource::from_key_file(&key1).unwrap();
-    let new_ks = substrate::crypto::KeySource::from_key_file(&key2).unwrap();
-    assert!(
-        substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&old_ks)).is_err()
-    );
-    let db =
-        substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&new_ks)).unwrap();
+    let old_ks = augmem::crypto::KeySource::from_key_file(&key1).unwrap();
+    let new_ks = augmem::crypto::KeySource::from_key_file(&key2).unwrap();
+    assert!(augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&old_ks)).is_err());
+    let db = augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&new_ks)).unwrap();
     assert_eq!(
         db.get("nodes", b"doc1").as_deref(),
         Some(&b"CLI_REKEY_SECRET_RECORD"[..])
@@ -215,7 +212,7 @@ fn cli_rekey_all_transitions_plaintext_key_passphrase_and_back() {
     let big_val = vec![b'Z'; 9_500];
     let secret_marker = b"LIFECYCLE_TOP_SECRET_MARKER_9911";
     {
-        let mut db = substrate::augmemdb::AugmemDb::open(&db_file).unwrap();
+        let mut db = augmem::augmemdb::AugmemDb::open(&db_file).unwrap();
         db.put("nodes", b"k_small", secret_marker).unwrap();
         db.put("nodes", b"k_big", &big_val).unwrap();
         db.put("meta", b"k_meta", b"meta_value_42").unwrap();
@@ -263,7 +260,7 @@ fn cli_rekey_all_transitions_plaintext_key_passphrase_and_back() {
     assert!(!raw_v2
         .windows(secret_marker.len())
         .any(|w| w == secret_marker));
-    assert!(substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, None).is_err());
+    assert!(augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, None).is_err());
 
     // Refusing --from-plaintext on already-encrypted store must not create stray key file.
     let out_dup = augmem_cmd()
@@ -310,14 +307,12 @@ fn cli_rekey_all_transitions_plaintext_key_passphrase_and_back() {
     assert_no_tmp_files(&store_dir);
 
     // Old raw key MUST be rejected after swap; new passphrase reads every record byte-exact.
-    let k1_src = substrate::crypto::KeySource::from_key_file(&key1).unwrap();
-    let p1_src = substrate::crypto::KeySource::from_passphrase_file(&pass1_file).unwrap();
-    assert!(
-        substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&k1_src)).is_err()
-    );
+    let k1_src = augmem::crypto::KeySource::from_key_file(&key1).unwrap();
+    let p1_src = augmem::crypto::KeySource::from_passphrase_file(&pass1_file).unwrap();
+    assert!(augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&k1_src)).is_err());
     {
         let ro =
-            substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&p1_src)).unwrap();
+            augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&p1_src)).unwrap();
         assert_eq!(
             ro.get("nodes", b"k_small").as_deref(),
             Some(&secret_marker[..])
@@ -353,9 +348,7 @@ fn cli_rekey_all_transitions_plaintext_key_passphrase_and_back() {
     );
     let j3: serde_json::Value = serde_json::from_slice(&out3.stdout).unwrap();
     assert_ne!(j3["new_store_uuid"], uuid2);
-    assert!(
-        substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&p1_src)).is_err()
-    );
+    assert!(augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&p1_src)).is_err());
     assert_no_tmp_files(&store_dir);
 
     // 4. Encrypted v2 (passphrase 2) -> Plaintext v1 (`--to-plaintext`, rekey back)
@@ -392,12 +385,10 @@ fn cli_rekey_all_transitions_plaintext_key_passphrase_and_back() {
     }
 
     // Old passphrase must be rejected on plaintext store; unencrypted open reads exact records.
-    let p2_src = substrate::crypto::KeySource::from_passphrase_file(&pass2_file).unwrap();
-    assert!(
-        substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&p2_src)).is_err()
-    );
+    let p2_src = augmem::crypto::KeySource::from_passphrase_file(&pass2_file).unwrap();
+    assert!(augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&p2_src)).is_err());
     {
-        let ro = substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, None).unwrap();
+        let ro = augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, None).unwrap();
         assert_eq!(
             ro.get("nodes", b"k_small").as_deref(),
             Some(&secret_marker[..])
@@ -432,9 +423,8 @@ fn cli_rekey_all_transitions_plaintext_key_passphrase_and_back() {
         .output()
         .unwrap();
     assert!(out5.status.success());
-    let k3_src = substrate::crypto::KeySource::from_key_file(&key3).unwrap();
-    let ro =
-        substrate::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&k3_src)).unwrap();
+    let k3_src = augmem::crypto::KeySource::from_key_file(&key3).unwrap();
+    let ro = augmem::augmemdb::AugmemDb::open_readonly_with_key(&db_file, Some(&k3_src)).unwrap();
     assert_eq!(
         ro.get("nodes", b"k_small").as_deref(),
         Some(&secret_marker[..])
@@ -474,7 +464,7 @@ fn cli_rekey_exclusive_flock_and_failure_safety() {
     // 1. Plaintext store locked by live writer: --from-plaintext MUST fail closed,
     //    leave store byte-identical, and leave 0 temp/stray key files.
     {
-        let mut live_writer = substrate::augmemdb::AugmemDb::open(&db_file).unwrap();
+        let mut live_writer = augmem::augmemdb::AugmemDb::open(&db_file).unwrap();
         live_writer
             .put("nodes", b"n1", b"LOCKED_PLAIN_VAL")
             .unwrap();
@@ -502,14 +492,14 @@ fn cli_rekey_exclusive_flock_and_failure_safety() {
     }
 
     // Encrypt once unlocked.
-    let k1_src = substrate::crypto::KeySource::from_key_file(&key1).unwrap();
-    substrate::augmemdb::AugmemDb::encrypt_store(&db_file, &k1_src).unwrap();
+    let k1_src = augmem::crypto::KeySource::from_key_file(&key1).unwrap();
+    augmem::augmemdb::AugmemDb::encrypt_store(&db_file, &k1_src).unwrap();
 
     // 2. Encrypted v2 store locked by live writer: BOTH v2->v2 rotate AND --to-plaintext
     //    MUST fail closed leaving store byte-identical and 0 temp files.
     {
         let _live_enc_writer =
-            substrate::augmemdb::AugmemDb::open_with_key(&db_file, Some(&k1_src)).unwrap();
+            augmem::augmemdb::AugmemDb::open_with_key(&db_file, Some(&k1_src)).unwrap();
         let before = std::fs::read(&db_file).unwrap();
 
         let out_rot = augmem_cmd()

@@ -243,7 +243,7 @@ pub enum Kind {
 /// THE CLASSIFICATION IS A TABLE, NOT A MODEL, AND IT ALREADY EXISTS. The
 /// master carries a writer-assigned `type` column on every row. Measured
 /// over the 23,629-row ambient partition
-/// (`infra/substrate-v2/cls_census.py`):
+/// (cls_census):
 ///
 ///   episodic 18,578 (78.62% of rows, 54.18% of tokens)
 ///   semantic  2,942 (12.45%)   decision 1,109 (4.69%)   rule 964 (4.08%)

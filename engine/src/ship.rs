@@ -5,7 +5,7 @@
 //! page seals them, a directory chain follows, and the superblock on page 0 is
 //! the durable ack). So parity is LOG SHIPPING, not snapshot copying:
 //!
-//! * PRODUCER (primary host, `substrate ship produce`): opens the primary's
+//! * PRODUCER (primary host, `augmem ship produce`): opens the primary's
 //!   `store.mdbx` READ-ONLY as a plain file (never the writer lock, never a
 //!   write), reads the superblock, and walks the page range
 //!   `[cursor.anchor_off, valid_end)`. Every run of T_DATA / T_DEL pages that a
@@ -15,7 +15,7 @@
 //!   end is ever read, so a commit in flight on the primary is not shipped
 //!   until its superblock lands.
 //! * APPLY (replica host, under ITS single writer -- the engine's store mutex
-//!   via `POST /ship/apply`, or `substrate ship apply` when no engine holds
+//!   via `POST /ship/apply`, or `augmem ship apply` when no engine holds
 //!   the store): replays each group's ops through the ordinary Backend seam
 //!   (`put_raw` / `del_raw`, byte-identical values) and writes the advanced
 //!   CURSOR row in the SAME commit as the data. kill -9 at any point leaves

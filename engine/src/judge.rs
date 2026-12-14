@@ -354,15 +354,13 @@ mod tests {
     fn deterministic_identical_inputs_identical_p() {
         let j = Judge::default();
         let c = ctx(9.5, 2.0, 2.0, 0.4, 0.55);
-        let first = j.judge("substrate judge", "content here", &c).p;
+        let first = j.judge("augmem judge", "content here", &c).p;
         for _ in 0..256 {
-            assert_eq!(j.judge("substrate judge", "content here", &c).p, first);
+            assert_eq!(j.judge("augmem judge", "content here", &c).p, first);
         }
         // A second default instance is the same judge.
         assert_eq!(
-            Judge::default()
-                .judge("substrate judge", "content here", &c)
-                .p,
+            Judge::default().judge("augmem judge", "content here", &c).p,
             first
         );
     }

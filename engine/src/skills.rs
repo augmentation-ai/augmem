@@ -498,6 +498,8 @@ pub fn match_skills(
 }
 
 /// Convenience helper: load skills from `store` and evaluate trigger matches.
+/// When `UOS_MYELINATION` is armed, consults `MyelinTable::load_from_store` cleanly; when off
+/// (default), returns bit-identical stock `match_skills`.
 pub fn match_store_skills(
     store: &Store,
     query: &str,
@@ -505,7 +507,119 @@ pub fn match_store_skills(
     ns_scope: Option<&str>,
 ) -> Result<Vec<SkillHit>, StoreError> {
     let skills = list_skills(store)?;
+    if crate::myelination::enabled() {
+        let myelin = crate::myelination::MyelinTable::load_from_store(store, true)?;
+        return Ok(route_skills_with_myelin(
+            &skills,
+            query,
+            project_scope,
+            ns_scope,
+            project_scope.or(ns_scope),
+            Some(&myelin),
+        ));
+    }
     Ok(match_skills(&skills, query, project_scope, ns_scope))
+}
+
+fn is_stopword(tok: &str) -> bool {
+    TRIGGER_STOPWORDS.binary_search(&tok).is_ok()
+}
+
+/// Route matched skills using live `MyelinTable::relation_strength` when enabled.
+/// When `myelin` is `None` or disabled (`!m.is_enabled()`), delegates directly to `match_skills`
+/// preserving bit-identical output.
+pub fn route_skills_with_myelin(
+    skills: &[SkillRecord],
+    query: &str,
+    project_scope: Option<&str>,
+    ns_scope: Option<&str>,
+    anchor: Option<&str>,
+    myelin: Option<&crate::myelination::MyelinTable>,
+) -> Vec<SkillHit> {
+    let Some(table) = myelin.filter(|t| t.is_enabled()) else {
+        return match_skills(skills, query, project_scope, ns_scope);
+    };
+    let q_tokens = normalize_tokens(query);
+    if q_tokens.is_empty() || skills.is_empty() {
+        return Vec::new();
+    }
+    let q_padded = format!(" {} ", q_tokens.join(" "));
+    let anchor_norm = anchor.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut scored: Vec<(f64, SkillHit)> = Vec::new();
+    for skill in skills {
+        if skill.triggers.is_empty() {
+            continue;
+        }
+        if !project_scope_allows(
+            skill.project_id.as_deref(),
+            &q_padded,
+            project_scope,
+            ns_scope,
+        ) {
+            continue;
+        }
+        let best_trigger = skill
+            .triggers
+            .iter()
+            .filter(|trig| padded_contains(&q_padded, trig))
+            .max_by(|a, b| a.len().cmp(&b.len()).then_with(|| b.cmp(a)));
+        if let Some(matched) = best_trigger {
+            let mut strength = 0.0_f64;
+            if let Some(ak) = anchor_norm {
+                strength = strength.max(table.relation_strength(ak, &skill.slug));
+            }
+            for tok in &q_tokens {
+                if tok.len() < MIN_TRIGGER_LEN || is_stopword(tok) {
+                    continue;
+                }
+                strength = strength.max(table.relation_strength(tok, &skill.slug));
+            }
+            let route_score =
+                (matched.len() as f64) + strength * crate::myelination::ROUTE_READER_WEIGHT;
+            scored.push((
+                route_score,
+                SkillHit {
+                    id: skill.id,
+                    slug: skill.slug.clone(),
+                    prompt_name: skill.prompt_name(),
+                    matched_trigger: matched.clone(),
+                },
+            ));
+        }
+    }
+    scored.sort_by(|(sa, a), (sb, b)| {
+        sb.partial_cmp(sa)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.matched_trigger.len().cmp(&a.matched_trigger.len()))
+            .then_with(|| a.slug.cmp(&b.slug))
+    });
+    scored.truncate(MAX_MATCHED_SKILLS);
+    scored.into_iter().map(|(_, hit)| hit).collect()
+}
+
+/// Store-backed helper exposing explicit `MyelinTable` activation for unit/integration callers.
+pub fn match_store_skills_with_myelin(
+    store: &Store,
+    query: &str,
+    project_scope: Option<&str>,
+    ns_scope: Option<&str>,
+    anchor: Option<&str>,
+    myelin_enabled: bool,
+) -> Result<Vec<SkillHit>, StoreError> {
+    let skills = list_skills(store)?;
+    if !myelin_enabled {
+        return Ok(match_skills(&skills, query, project_scope, ns_scope));
+    }
+    let myelin = crate::myelination::MyelinTable::load_from_store(store, true)?;
+    Ok(route_skills_with_myelin(
+        &skills,
+        query,
+        project_scope,
+        ns_scope,
+        anchor,
+        Some(&myelin),
+    ))
 }
 
 /// Format matched skills into the canonical multi-line hint string.
@@ -632,5 +746,223 @@ mod tests {
         let query_mentioned = match_skills(&[s1, s2], "debug headscale relay in vpqn", None, None);
         assert_eq!(query_mentioned.len(), 1);
         assert_eq!(query_mentioned[0].slug, "vpqn-mesh");
+    }
+
+    #[test]
+    fn wave5_d9_skill_reader_changes_routing_when_strong_and_parity_when_off() {
+        let dir = std::env::temp_dir().join(format!("skills-myelin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open(&dir, 1).unwrap();
+
+        let mut alpha = make_node(
+            20,
+            "skills/alpha-route",
+            "---\nname: Alpha Route\ntriggers: [deploy checklist]\n---\nAlpha flow",
+        );
+        alpha.title = "Alpha Route".to_owned();
+        let mut beta = make_node(
+            21,
+            "skills/zeta-route",
+            "---\nname: Zeta Route\ntriggers: [deploy checklist]\n---\nZeta flow",
+        );
+        beta.title = "Zeta Route".to_owned();
+        store.put_node(&alpha).unwrap();
+        store.put_node(&beta).unwrap();
+        store.commit().unwrap();
+
+        let off_hits = match_store_skills_with_myelin(
+            &store,
+            "run deploy checklist",
+            None,
+            None,
+            Some("anchor-workflow"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            off_hits.iter().map(|h| h.slug.as_str()).collect::<Vec<_>>(),
+            vec!["alpha-route", "zeta-route"],
+            "flag off orders alphabetically on equal trigger length"
+        );
+
+        let cold_on = match_store_skills_with_myelin(
+            &store,
+            "run deploy checklist",
+            None,
+            None,
+            Some("anchor-workflow"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(cold_on, off_hits, "cold pair table preserves tie order");
+
+        let mut myelin = crate::myelination::MyelinTable::new(true);
+        for _ in 0..3 {
+            myelin.deposit_trace("anchor-workflow", "zeta-route");
+        }
+        myelin
+            .sleep_tick_persist(&mut store, 16, 1_700_000_200)
+            .unwrap();
+
+        let warm_on = match_store_skills_with_myelin(
+            &store,
+            "run deploy checklist",
+            None,
+            None,
+            Some("anchor-workflow"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            warm_on.iter().map(|h| h.slug.as_str()).collect::<Vec<_>>(),
+            vec!["zeta-route", "alpha-route"],
+            "strong relation_strength MUST promote zeta-route ahead of alpha-route"
+        );
+
+        // With flag OFF, even a persisted warm trace MUST remain bit-identical to pre-wave order.
+        let off_after_write = match_store_skills_with_myelin(
+            &store,
+            "run deploy checklist",
+            None,
+            None,
+            Some("anchor-workflow"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(off_after_write, off_hits);
+
+        // Decision #29298 SHUF null-control: include un-bumped candidate/decoy pairs (`0.0`) so the
+        // strength multiset contains aligned `1.0` and decoy `0.0` entries; shuffling breaks
+        // endpoint alignment while preserving exact pair count and strength multiset.
+        let mut pair_aligned = crate::myelination::MyelinTable::new(true);
+        for _ in 0..2 {
+            for _ in 0..3 {
+                pair_aligned.deposit_trace("anchor-workflow", "zeta-route");
+            }
+            pair_aligned.sleep_update();
+        }
+        pair_aligned.deposit_trace("anchor-workflow", "alpha-route");
+        pair_aligned.deposit_trace("decoy-a", "unrelated-x");
+        pair_aligned.deposit_trace("decoy-b", "unrelated-y");
+        pair_aligned.sleep_update();
+
+        let shuf = pair_aligned.shuffled_strengths(29298);
+        assert_eq!(shuf.len(), pair_aligned.len());
+        assert_ne!(
+            shuf.relation_strength("anchor-workflow", "zeta-route"),
+            pair_aligned.relation_strength("anchor-workflow", "zeta-route")
+        );
+
+        let skills = list_skills(&store).unwrap();
+        let warm_direct = route_skills_with_myelin(
+            &skills,
+            "run deploy checklist",
+            None,
+            None,
+            Some("anchor-workflow"),
+            Some(&pair_aligned),
+        );
+        let shuf_direct = route_skills_with_myelin(
+            &skills,
+            "run deploy checklist",
+            None,
+            None,
+            Some("anchor-workflow"),
+            Some(&shuf),
+        );
+        assert_eq!(warm_direct[0].slug, "zeta-route");
+        assert_eq!(
+            shuf_direct
+                .iter()
+                .map(|h| h.slug.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha-route", "zeta-route"],
+            "Decision #29298 SHUF null control: permuted strengths MUST falsify alignment gain"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave5_d9_stopword_filtering_and_bounded_weight_prevent_trigger_hijack() {
+        let dir = std::env::temp_dir().join(format!("skills-stopword-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open(&dir, 1).unwrap();
+
+        let mut generic = make_node(
+            30,
+            "skills/zeta-route",
+            "---\nname: Zeta Route\ntriggers: [deploy production]\n---\nGeneric deploy",
+        );
+        generic.title = "Zeta Route".to_owned();
+        let mut specific = make_node(
+            31,
+            "skills/specific-k8s-rollout",
+            "---\nname: Specific Rollout\ntriggers: [deploy production kubernetes cluster safely]\n---\nSpecific k8s rollout",
+        );
+        specific.title = "Specific Rollout".to_owned();
+        store.put_node(&generic).unwrap();
+        store.put_node(&specific).unwrap();
+        store.commit().unwrap();
+
+        let mut myelin = crate::myelination::MyelinTable::new(true);
+        for _ in 0..6 {
+            myelin.deposit_trace("deploy", "zeta-route");
+            myelin.deposit_trace("production", "zeta-route");
+        }
+        myelin
+            .sleep_tick_persist(&mut store, 16, 1_700_000_300)
+            .unwrap();
+
+        let hits = match_store_skills_with_myelin(
+            &store,
+            "deploy production kubernetes cluster safely",
+            None,
+            None,
+            Some("completely-different-anchor"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            hits[0].slug, "specific-k8s-rollout",
+            "generic stopword / bounded weight must NEVER let 17-char trigger hijack 43-char specific match"
+        );
+
+        // Stopword-paired decoy on equal-length triggers must NEVER promote via stopword tokens.
+        let eq_a = make_node(
+            32,
+            "skills/alpha-eq",
+            "---\nname: Alpha Eq\ntriggers: [deploy target]\n---\nAlpha eq",
+        );
+        let eq_b = make_node(
+            33,
+            "skills/zeta-eq",
+            "---\nname: Zeta Eq\ntriggers: [deploy target]\n---\nZeta eq",
+        );
+        let mut sw_table = crate::myelination::MyelinTable::new(true);
+        for _ in 0..6 {
+            sw_table.deposit_trace("deploy", "zeta-eq");
+        }
+        sw_table.sleep_update();
+        let eq_skills = vec![
+            parse_skill_node(&eq_a).unwrap(),
+            parse_skill_node(&eq_b).unwrap(),
+        ];
+        let eq_hits = route_skills_with_myelin(
+            &eq_skills,
+            "deploy target",
+            None,
+            None,
+            Some("completely-different-anchor"),
+            Some(&sw_table),
+        );
+        assert_eq!(
+            eq_hits.iter().map(|h| h.slug.as_str()).collect::<Vec<_>>(),
+            vec!["alpha-eq", "zeta-eq"],
+            "TRIGGER_STOPWORDS query tokens must never trigger myelination routing boosts"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2,10 +2,10 @@
 //! without copying them.
 //!
 //! Added for `bin/hdclab.rs` (the superposition / parallel
-//! chain-of-thought experiment). It changes nothing about the `substrate`
+//! chain-of-thought experiment). It changes nothing about the `augmem`
 //! binary: `main.rs` still declares its own `mod` tree and is compiled exactly
 //! as before. This file only makes the same modules reachable as
-//! `substrate::anthropy`, `substrate::hv`, ... from a second target.
+//! `augmem::anthropy`, `augmem::hv`, ... from a second target.
 //!
 //! The rule this serves: a lab that copies the encoder is measuring a copy.
 //! An experiment about `anthropy.rs` must import `anthropy.rs`.
@@ -60,6 +60,7 @@ pub mod lanes_reserved;
 /// S2 second-stage scorer (standalone; SUBSTRATE_S2 flag; wired by exfn).
 pub mod lanes_s2;
 pub mod lanes_window;
+pub mod lesson_memory;
 pub mod lineage;
 pub mod partial_slice;
 pub mod recall_adjust;
@@ -81,6 +82,7 @@ mod lanes_temporal;
 /// Build row I-9: the engine speaks MCP itself, over stdio. See its header.
 pub mod mcp;
 pub mod memory_record;
+pub mod myelination;
 pub mod node;
 pub mod organization;
 pub mod organize_backfill;
@@ -109,6 +111,7 @@ pub mod supersede;
 /// internals contract tests (tests/tagsfiles_contract.rs) exercise the tag
 /// recipe seam and the project-linkage doctrine through the library face.
 pub mod tagsfiles;
+pub mod temporal_events;
 pub mod tiers;
 pub mod topology;
 pub mod tune;
