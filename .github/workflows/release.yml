@@ -159,6 +159,8 @@ jobs:
           if (Test-Path "scripts/fetch-models.ps1") { Copy-Item "scripts/fetch-models.ps1" (Join-Path $Stage "scripts/fetch-models.ps1") }
           Copy-Item -Recurse "python" (Join-Path $Stage "python")
           Copy-Item -Recurse "templates" (Join-Path $Stage "templates")
+          if (Test-Path "adapters") { Copy-Item -Recurse "adapters" (Join-Path $Stage "adapters") }
+          if (Test-Path "skills") { Copy-Item -Recurse "skills" (Join-Path $Stage "skills") }
           Copy-Item "examples/quickstart.py" (Join-Path $Stage "examples/quickstart.py")
           Copy-Item "bench/longmemeval_retrieval.py" (Join-Path $Stage "bench/longmemeval_retrieval.py")
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
