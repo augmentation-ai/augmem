@@ -1,6 +1,12 @@
 ---
 name: tdd-and-mutation
 description: Test-driven development and mutation verification through public interfaces. Enforces real E2E seam smokes over mock-only tests and syntax-gated mutants to prove tests actually catch broken guards.
+triggers:
+  - mutation testing
+  - red-first
+  - tdd
+  - regression test
+  - mutant killed
 ---
 
 # Public-Interface TDD & Mutation Verification

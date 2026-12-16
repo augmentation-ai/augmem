@@ -1,6 +1,12 @@
 ---
 name: review-changes
 description: Four-pass independent adversarial code review covering repo standards/smells, the owner's actual ask, active decisions/ADRs, and lessons from memory before merging or releasing.
+triggers:
+  - pull request
+  - adversarial review
+  - security audit
+  - code review
+  - release gate
 ---
 
 # Four-Pass Adversarial Code Review

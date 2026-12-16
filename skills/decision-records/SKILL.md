@@ -1,6 +1,12 @@
 ---
 name: decision-records
 description: Record binding architectural and product decisions with deterministic conflict guards and additive supersession chains. Use before changing any plan, design, or public API.
+triggers:
+  - architectural decision
+  - supersede
+  - decision conflict
+  - standing policy
+  - memory_decide
 ---
 
 # Binding Decision Records

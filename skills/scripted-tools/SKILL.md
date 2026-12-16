@@ -1,6 +1,13 @@
 ---
 name: scripted-tools
 description: Use the 22 built-in zero-token deterministic scripted tools (`scripted_tools_list`, `scripted_tools_run`, `augmem tools`) for A/B statistics, bootstrap CIs, McNemar paired deltas, recall metrics, and stuck-loop debugging instead of hand arithmetic or LLM guesses.
+triggers:
+  - scripted tools
+  - bootstrap ci
+  - mcnemar
+  - ab_ci
+  - stuck loop
+  - debug.autopsy
 ---
 
 # Deterministic Zero-Token Scripted Tools (`augmem tools`)

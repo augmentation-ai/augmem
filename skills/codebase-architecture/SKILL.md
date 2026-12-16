@@ -1,6 +1,12 @@
 ---
 name: codebase-architecture
 description: Design deep modules with narrow interfaces, clean testable seams, and minimal abstractions. Rank refactoring priorities from real git churn and memory lessons rather than aesthetic rewrites.
+triggers:
+  - architecture
+  - refactor
+  - module boundary
+  - abstraction
+  - codebase hotspot
 ---
 
 # Deep Modules & Clean Seams

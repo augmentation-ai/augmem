@@ -176,6 +176,7 @@ fn mcp_vault_use_hidden_when_unset_and_bridges_live_augvaultd_when_configured() 
                 "memory_upkeep",
                 "memory_dm",
                 "memory_handoff",
+                "memory_rate",
                 "memory_sync_repo",
                 "scripted_tools_list",
                 "scripted_tools_run"
@@ -271,6 +272,7 @@ fn mcp_vault_use_hidden_when_unset_and_bridges_live_augvaultd_when_configured() 
             "memory_upkeep",
             "memory_dm",
             "memory_handoff",
+            "memory_rate",
             "memory_sync_repo",
             "scripted_tools_list",
             "scripted_tools_run",

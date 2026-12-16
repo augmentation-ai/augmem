@@ -1,6 +1,12 @@
 ---
 name: perfect-memory
 description: Use on every session start and before saving/editing anything that depends on prior project state, decisions, preferences, or architecture. Enforces zero-LLM memory curation, additive history, and recall-first discipline.
+triggers:
+  - perfect memory
+  - session bootstrap
+  - compact-now
+  - memory upkeep
+  - rate recall
 ---
 
 # Perfect Memory Operating Protocol

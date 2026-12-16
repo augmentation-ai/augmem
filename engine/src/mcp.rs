@@ -434,6 +434,7 @@ fn authorize_method(method: &str, p: &Value) -> Result<(), RpcError> {
                         | "memory_upkeep"
                         | "memory_dm"
                         | "memory_handoff"
+                        | "memory_rate"
                         | "memory_sync_repo"
                         | "scripted_tools_list"
                         | "scripted_tools_run"
@@ -514,6 +515,7 @@ fn tools_list() -> Result<Value, RpcError> {
         json!({"name":"memory_upkeep","description":"Run deterministic zero-LLM memory upkeep: links Supersedes decision chains and reversibly demotes exact duplicate records to on-demand reach without deleting history or touching pinned/skills.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"},"dry_run":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"memory_dm","description":"Send or read caller-attributed cross-agent asynchronous messages in dm/<recipient> with SHA-256 content receipts (action: send | inbox).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["send","inbox"]},"to":{"type":"string","minLength":1},"from":{"type":"string"},"message":{"type":"string"},"project_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["action","to"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_handoff","description":"Save a structured cross-session handoff packet into handoffs/<topic> with summary and next steps.","inputSchema":{"type":"object","properties":{"topic":{"type":"string","minLength":1},"from":{"type":"string","minLength":1},"summary":{"type":"string","minLength":1},"next_steps":{"type":"string"},"project_id":{"type":"string"}},"required":["topic","from","summary"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
+        json!({"name":"memory_rate","description":"Reversible auto-learning recall rating loop (op: rate | inspect | undo | reset). Logs verdict (useful | wrong | stale | irrelevant) plus optional correct_id in feedback/ratings and gently nudges ranking importance without editing record text.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["rate","inspect","undo","reset"]},"record_id":{"type":"integer","minimum":1},"verdict":{"type":"string","enum":["useful","wrong","stale","irrelevant"]},"correct_id":{"type":"integer","minimum":1},"rating_id":{"type":"integer","minimum":1},"note":{"type":"string"},"project_id":{"type":"string"}},"required":["op"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_sync_repo","description":"Index a local Git repository's Markdown docs, SKILL.md playbooks, and recent git commit digests into wiki/<slug>, skills/<slug>, and git/<slug> with heading breadcrumbs, content-hash deduplication, and inline secret guards (zero LLM calls).","inputSchema":{"type":"object","properties":{"path":{"type":"string","minLength":1},"name":{"type":"string"},"project_id":{"type":"string"},"core_only":{"type":"boolean"},"git_log_limit":{"type":"integer","minimum":0,"maximum":200},"dry_run":{"type":"boolean"}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"scripted_tools_list","description":"List all 22 deterministic zero-token scripted tools for statistics, evaluation, and debugging (or return the full input schema for one named tool).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"scripted_tools_run","description":"Execute one deterministic zero-token scripted tool (e.g. falsify, paired_delta, ab_ci, mde, stats, mirror, debug.replay, debug.diagnose, debug.autopsy) returning exact results and SHA-256 receipts.","inputSchema":{"type":"object","properties":{"op":{"type":"string","minLength":1},"args":{"type":"object"},"root":{"type":"string"}},"required":["op"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
@@ -624,7 +626,8 @@ fn tools_call(
             authorize_method(name, &args)?;
             let pid = args.get("project_id").and_then(Value::as_str);
             let st = lock(store);
-            let rep = crate::governance::run_board(&st, None, pid)
+            let store_path_opt = st.snapshot_path();
+            let rep = crate::governance::run_board(&st, store_path_opt.as_deref(), pid)
                 .map_err(|e| rpc_error(INTERNAL_ERROR, e))?;
             serde_json::to_value(&rep)
                 .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize board: {e}")))?
@@ -636,9 +639,14 @@ fn tools_call(
                 .get("dry_run")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let mut st = lock(store);
-            let rep = crate::governance::upkeep(&mut st, pid, dry_run)
-                .map_err(|e| rpc_error(INTERNAL_ERROR, e))?;
+            let rep = {
+                let mut st = lock(store);
+                crate::governance::upkeep(&mut st, pid, dry_run)
+                    .map_err(|e| rpc_error(INTERNAL_ERROR, e))?
+            };
+            if !dry_run && crate::recall_feedback::feedback_enabled() {
+                let _ = crate::recall_feedback::fold_pending(store);
+            }
             serde_json::to_value(&rep)
                 .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize upkeep: {e}")))?
         }
@@ -688,6 +696,29 @@ fn tools_call(
                     .map_err(|e| rpc_error(INVALID_PARAMS, e))?;
             serde_json::to_value(&out)
                 .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize handoff: {e}")))?
+        }
+        "memory_rate" => {
+            authorize_method(name, &args)?;
+            let req = crate::governance::RateRequest {
+                op: str_param(&args, "op")?,
+                record_id: args.get("record_id").and_then(Value::as_u64),
+                verdict: args
+                    .get("verdict")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                correct_id: args.get("correct_id").and_then(Value::as_u64),
+                rating_id: args.get("rating_id").and_then(Value::as_u64),
+                note: args.get("note").and_then(Value::as_str).map(str::to_owned),
+                project_id: args
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            let mut st = lock(store);
+            let out = crate::governance::rate_memory(&mut st, &req)
+                .map_err(|e| rpc_error(INVALID_PARAMS, e))?;
+            serde_json::to_value(&out)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize rate: {e}")))?
         }
         "memory_sync_repo" => {
             authorize_method(name, &args)?;
@@ -847,6 +878,18 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
             &["topic", "from", "summary", "next_steps", "project_id"],
             &["topic", "from", "summary"],
         ),
+        "memory_rate" => (
+            &[
+                "op",
+                "record_id",
+                "verdict",
+                "correct_id",
+                "rating_id",
+                "note",
+                "project_id",
+            ],
+            &["op"],
+        ),
         "memory_sync_repo" => (
             &[
                 "path",
@@ -917,6 +960,8 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
         "next_steps",
         "op",
         "root",
+        "verdict",
+        "note",
     ] {
         if let Some(value) = object.get(key) {
             if !value.is_string() {
@@ -967,6 +1012,19 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
                     return Err(rpc_error(
                         INVALID_PARAMS,
                         "supersedes elements must be integers >= 1",
+                    ))
+                }
+            }
+        }
+    }
+    for key in ["record_id", "correct_id", "rating_id"] {
+        if let Some(value) = object.get(key) {
+            match value.as_u64() {
+                Some(n) if n >= 1 => {}
+                _ => {
+                    return Err(rpc_error(
+                        INVALID_PARAMS,
+                        format!("{key} must be a positive integer >= 1"),
                     ))
                 }
             }
@@ -1793,7 +1851,7 @@ mod native_tools_tests {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         );
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
         let legacy = tools.iter().find(|t| t["name"] == "memory_query").unwrap();
         assert!(legacy["description"]
             .as_str()
@@ -1846,6 +1904,7 @@ mod native_tools_tests {
             ("memory_upkeep", false, false, true, false),
             ("memory_dm", false, false, false, false),
             ("memory_handoff", false, false, false, false),
+            ("memory_rate", false, false, false, false),
             ("memory_sync_repo", false, false, true, false),
             ("scripted_tools_list", true, false, true, false),
             ("scripted_tools_run", true, false, true, false),

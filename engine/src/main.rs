@@ -157,12 +157,41 @@ fn usage_text() -> String {
         "augmem {} -- local-first memory engine
 
 USAGE:
-  augmem start   [--store PATH] [--port N] [--port-file PATH] [--key-file PATH | --passphrase-file PATH]
+  augmem start   [--store PATH] [--port N] [--profile production] [--port-file PATH] [--key-file PATH | --passphrase-file PATH]
                                                 start the local HTTP API (loopback only)
-  augmem --mcp   [--store PATH] [--key-file PATH | --passphrase-file PATH]
+  augmem --mcp   [--store PATH] [--profile production] [--key-file PATH | --passphrase-file PATH]
                                                 run the Model Context Protocol server on stdio
   augmem init    --client claude|cursor|codex|windsurf [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]
                                                 configure MCP and rule files for supported CLI/IDE clients
+
+  v0.5.0 OPERATING LAYER (ZERO-LLM WIKI, GOVERNANCE, SELF-MAINTENANCE & TOOLS):
+  augmem sync-repo <DIR|HTTPS_URL> [--store PATH] [--project ID] [--name SLUG] [--core-only] [--git-log N] [--dry-run]
+                                                index Markdown docs (wiki/*), SKILL.md playbooks (skills/<slug>), and git log (git/*)
+  augmem seed-rules [--store PATH] [--project ID]
+                                                idempotently pin the 6 standing Perfect Memory operating rules
+  augmem bootstrap  [--store PATH] [--project ID] [--k N] [--json]
+                                                print deterministic session-start packet (pinned, active decisions, wikis, skills)
+  augmem decide     \"Decision...\" [--store PATH] [--project ID] [--supersedes ID,ID] [--force]
+                                                record a binding decision with conflict guard (exit 3 on overlap)
+  augmem pin        \"Rule...\" [--store PATH] [--project ID]
+                                                pin a permanent standing rule (idempotent)
+  augmem board      [--store PATH] [--project ID] [--out BOARD.md] [--json]
+                                                evaluate the 6-invariant Memory Health Board (exit 1 if violated)
+  augmem upkeep     [--store PATH] [--project ID] [--dry-run]
+                                                link Supersedes chains, fold recall feedback, and reversibly demote duplicates
+  augmem drill      [--store PATH]              run a blind copy-and-restore parity drill (DRILL_OK + SHA-256 receipt)
+  augmem maintain   [--store PATH] [--project ID] [--repo DIR]... [--now NOW.md] [--board-out BOARD.md] [--skip-drill]
+                                                one-command self-maintenance (upkeep + repo sync + compact-now + drill + board)
+  augmem compact-now --file NOW.md [--archive PATH] [--max-bytes 3800] [--dry-run]
+                                                lossless <4 KB NOW.md compaction with mechanical receipt token conservation
+  augmem dm         send --to AGENT --from AGENT --text \"...\" [--store PATH] | inbox --for AGENT [--limit N]
+                                                caller-attributed async cross-agent DM bus with SHA-256 receipts
+  augmem handoff    --topic SLUG --from AGENT --summary \"...\" [--next \"...\"] [--store PATH]
+                                                save a structured cross-session handoff packet
+  augmem rate       --op rate|inspect|undo|reset [--record ID] [--verdict useful|wrong|stale|irrelevant] [--correct-id ID] [--store PATH]
+                                                reversible auto-learning recall ranking loop (logs in feedback/ratings)
+  augmem tools      list | describe NAME | schema NAME | doctor | run NAME [ARGS.json|-]
+                                                run the 22 built-in zero-token statistical and debugging scripted tools
   augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)
                                                 migrate unencrypted v1 store to encrypted augmem.dbf v2 (engine stopped)
   augmem rekey   --store PATH (--old-key-file PATH | --old-passphrase-file PATH | --old-keychain | --from-plaintext)
@@ -5573,6 +5602,33 @@ fn main() {
                 Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
                 Err(e) => {
                     eprintln!("augmem handoff: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        // v0.5.0: reversible auto-learning recall rating loop (`augmem rate ...`).
+        "rate" => {
+            let op = arg_value(&args, "--op")
+                .or_else(|| args.get(1).filter(|a| !a.starts_with('-')).cloned())
+                .unwrap_or_else(|| "rate".into());
+            let req = governance::RateRequest {
+                op,
+                record_id: arg_value(&args, "--record")
+                    .or_else(|| arg_value(&args, "--record-id"))
+                    .and_then(|v| v.parse::<u64>().ok()),
+                verdict: arg_value(&args, "--verdict"),
+                correct_id: arg_value(&args, "--correct-id").and_then(|v| v.parse::<u64>().ok()),
+                rating_id: arg_value(&args, "--rating-id").and_then(|v| v.parse::<u64>().ok()),
+                note: arg_value(&args, "--note"),
+                project_id: arg_value(&args, "--project")
+                    .or_else(|| arg_value(&args, "--project-id")),
+            };
+            let mut st = open_or_die(&store_path);
+            match governance::rate_memory(&mut st, &req) {
+                Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                Err(e) => {
+                    eprintln!("augmem rate: {e}");
                     std::process::exit(2);
                 }
             }

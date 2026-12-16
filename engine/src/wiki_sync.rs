@@ -342,7 +342,7 @@ fn collect_existing_hashes(
         .for_each_node_strict(&mut |n| {
             if n.state == State::Live
                 && n.parent.is_none()
-                && prefixes.contains(&n.namespace)
+                && (prefixes.contains(&n.namespace) || n.namespace.starts_with("skills/"))
                 && n.organization.as_ref().map(|o| o.project_id()) == project_id
             {
                 seen.insert((n.namespace, sha256_hex(n.content.as_bytes())));
@@ -351,6 +351,23 @@ fn collect_existing_hashes(
         })
         .map_err(|e| format!("failed to scan existing wiki records: {e}"))?;
     Ok(seen)
+}
+
+/// Derive a clean skill namespace (`skills/<skill-slug>`) from a repo-relative `SKILL.md` path
+/// so every synced playbook becomes its own native MCP prompt (`skill_<skill-slug>`) and auto-triggers.
+fn skill_namespace_for_path(rel: &str, repo_slug: &str) -> String {
+    let path = Path::new(rel);
+    if let Some(parent_name) = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+    {
+        let s = slugify(parent_name);
+        if !s.is_empty() && s != "skills" && s != "repo" {
+            return format!("skills/{s}");
+        }
+    }
+    format!("skills/{repo_slug}")
 }
 
 /// Sync a local Git repository (or HTTPS GitHub repo URL) into `wiki/<slug>`, `skills/<slug>`, and `git/<slug>`.
@@ -508,7 +525,60 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
 
         let is_skill =
             rel.eq_ignore_ascii_case("SKILL.md") || rel.to_ascii_lowercase().ends_with("/skill.md");
-        let target_ns = if is_skill { &skills_ns } else { &wiki_ns };
+        if is_skill {
+            // Store each `SKILL.md` verbatim (preserving YAML frontmatter `name`, `description`,
+            // and `triggers`) in its own `skills/<skill-slug>` namespace so `engine/src/skills.rs`
+            // exposes it natively as MCP prompt `skill_<skill-slug>` with live auto-triggering.
+            let skill_ns = skill_namespace_for_path(rel, &slug);
+            let trimmed_skill = text.trim();
+            if trimmed_skill.is_empty() {
+                continue;
+            }
+            let content = format!(
+                "{trimmed_skill}\n\n<!-- provenance: {slug} {rel} git blob {blob_short} changed {changed_date}{link_part} -->\n"
+            );
+            if detect_inline_secret(&content).is_some() {
+                skipped_secret_guard += 1;
+                continue;
+            }
+            let digest = sha256_hex(content.as_bytes());
+            let key = (skill_ns.clone(), digest);
+            if existing.contains(&key) {
+                skipped_unchanged += 1;
+                continue;
+            }
+            existing.insert(key);
+            used_ns.insert(skill_ns.clone());
+            if !opts.dry_run {
+                let id = store.alloc_ids(1);
+                let skill_label = skill_ns.strip_prefix("skills/").unwrap_or(&slug);
+                let title = format!("Skill: {skill_label} ({rel})");
+                let mut n = Node::new(
+                    id,
+                    title,
+                    &content,
+                    &skill_ns,
+                    Class::Memory,
+                    "sync-repo".to_owned(),
+                    now,
+                );
+                n.mem_type = MemType::Rule;
+                n.importance = 0.85;
+                if let Some(pid) = &opts.project_id {
+                    n.organization = Some(
+                        Scope::new("local", pid).map_err(|e| format!("invalid project_id: {e}"))?,
+                    );
+                }
+                store
+                    .put_document(&n, ChunkGeometry::default(), now)
+                    .map_err(|e| format!("failed storing synced skill {rel}: {e}"))?;
+                saved_ids.push(id);
+            }
+            skills_saved += 1;
+            continue;
+        }
+
+        let target_ns = &wiki_ns;
         let sections = split_markdown_sections(&text);
 
         for (heading, body) in sections {
@@ -770,6 +840,7 @@ mod tests {
         assert_eq!(first.skills_saved, 1);
         assert_eq!(first.commits_saved, 1);
         assert_eq!(first.skipped_secret_guard, 1);
+        assert!(first.namespaces.contains(&"skills/deploy".to_owned()));
 
         // Re-running must be 100% idempotent (0 new saves).
         let second = sync_repo(&mut store, &opts).unwrap();

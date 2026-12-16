@@ -1,6 +1,12 @@
 ---
 name: grill-me
 description: Relentless design interview that settles an architecture or product plan one round of numbered questions at a time, checks memory first so settled decisions are never asked twice, and records every answer via memory_decide.
+triggers:
+  - grill me
+  - design interview
+  - settle plan
+  - architecture trade-off
+  - design fork
 ---
 
 # Relentless Design Interview (`grill-me`)
