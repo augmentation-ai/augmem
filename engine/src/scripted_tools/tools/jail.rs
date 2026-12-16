@@ -1,4 +1,4 @@
-//! Path jail for the ported verbs' declared inputs (`a_path` / `b_path`). Std only. Replaces the hx-rs jail the v2 verbs used
+//! Path jail for the ported tools' declared inputs (`a_path` / `b_path`). Std only. Replaces the hx-rs jail the v2 tools used
 //! (resolve_in + check_denied + open_read): same rules, same deny-list names. A path must resolve (symlinks followed) inside one
 //! root, no component may match the deny list, the final component is opened without following a symlink, and the open file is
 //! re-verified through /proc/self/fd to still live under the root (closes the check-then-open race).

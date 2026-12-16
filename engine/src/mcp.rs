@@ -722,7 +722,7 @@ fn tools_call(
         "scripted_tools_list" => {
             authorize_method(name, &args)?;
             if let Some(tool_name) = args.get("name").and_then(Value::as_str) {
-                match crate::jev::registry::schema(tool_name) {
+                match crate::scripted_tools::registry::schema(tool_name) {
                     Some(sch) => json!({"name": tool_name, "schema": sch}),
                     None => {
                         return Err(rpc_error(
@@ -732,21 +732,21 @@ fn tools_call(
                     }
                 }
             } else {
-                json!({"tools": crate::jev::registry::list()})
+                json!({"tools": crate::scripted_tools::registry::list()})
             }
         }
         "scripted_tools_run" => {
             authorize_method(name, &args)?;
             let op = str_param(&args, "op")?;
-            let verb_args = args.get("args").cloned().unwrap_or_else(|| json!({}));
+            let tool_args = args.get("args").cloned().unwrap_or_else(|| json!({}));
             let roots: Vec<std::path::PathBuf> = args
                 .get("root")
                 .and_then(Value::as_str)
                 .map(|r| vec![std::path::PathBuf::from(r)])
                 .unwrap_or_default();
-            let ctx = crate::jev::verbs::Ctx::new(&roots);
-            let who = crate::jev::jev_ops::Caller::lead();
-            match crate::jev::registry::run(&op, &verb_args, &who, &ctx) {
+            let ctx = crate::scripted_tools::tools::Ctx::new(&roots);
+            let who = crate::scripted_tools::st_ops::Caller::lead();
+            match crate::scripted_tools::registry::run(&op, &tool_args, &who, &ctx) {
                 Ok(run) => json!({
                     "ok": true,
                     "op": run.op,

@@ -1,4 +1,4 @@
-//! `verbs forge-suggest`: reads a JSONL of repeated commands and lists computations repeated >= N times
+//! `tools forge-suggest`: reads a JSONL of repeated commands and lists computations repeated >= N times
 //! (the "three times you're late" rule). Suggestion only; nothing is built.
 //! Input line forms (any mix): {"cmd":"..."} | {"command":"..."} | {"text":"..."} | {"argv":["a","b"]} | a bare JSON string.
 //! Non-JSON lines are treated as plain command text (shell-history excerpt). Normalisation, so repeats match:
@@ -109,7 +109,7 @@ pub fn suggest(text: &str, min: usize) -> Value {
         .filter(|(_, (n, _))| *n >= min)
         .map(|(k, (n, ex))| {
             json!({"shape": k, "count": n, "examples": ex,
-                   "rule": if n >= 3 { "3+ repeats: you are late, make it a verb" } else { "2 repeats: it is a tool candidate" }})
+                   "rule": if n >= 3 { "3+ repeats: you are late, make it a tool" } else { "2 repeats: it is a tool candidate" }})
         })
         .collect();
     cands.sort_by(|a, b| {
@@ -157,17 +157,17 @@ mod tests {
     }
 }
 
-// ---------------------------------------------------------------------------------------------- verb wrapper (jev-rs)
-use crate::jev::verbs::verb::{arg_u64, Ctx, OracleInfo, Verb, VerbError};
+// ---------------------------------------------------------------------------------------------- tool wrapper (scripted_tools-rs)
+use crate::scripted_tools::tools::tool::{arg_u64, Ctx, OracleInfo, ScriptedTool, ToolError};
 
 /// `forge_suggest`: which command shapes were repeated >= min times (the "three times you are late" rule). Suggestion only.
 pub struct ForgeSuggest;
-impl Verb for ForgeSuggest {
+impl ScriptedTool for ForgeSuggest {
     fn name(&self) -> &'static str {
         "forge_suggest"
     }
     fn about(&self) -> &'static str {
-        "Lists computations repeated >= min times in a JSONL/shell-history excerpt (numbers, paths, ids normalised): candidates for a new verb. Suggestion only."
+        "Lists computations repeated >= min times in a JSONL/shell-history excerpt (numbers, paths, ids normalised): candidates for a new tool. Suggestion only."
     }
     fn schema(&self) -> Value {
         json!({"type": "object", "required": ["text"], "additionalProperties": false, "properties": {
@@ -175,16 +175,16 @@ impl Verb for ForgeSuggest {
     }
     fn oracle(&self) -> OracleInfo {
         OracleInfo {
-            kind: "verbs-rs-source",
-            reference: "verbs-rs forge.rs (VERB1), unit tests ported",
+            kind: "scripted-tools-source",
+            reference: "scripted-tools forge.rs (VERB1), unit tests ported",
         }
     }
-    fn compute(&self, args: &Value, _ctx: &Ctx) -> Result<Value, VerbError> {
+    fn compute(&self, args: &Value, _ctx: &Ctx) -> Result<Value, ToolError> {
         let mut r = suggest(
             args["text"].as_str().unwrap_or(""),
             arg_u64(args, "min", 3) as usize,
         );
-        r["verb"] = json!("forge_suggest");
+        r["tool"] = json!("forge_suggest");
         let mut c = r["candidates"].as_array().cloned().unwrap_or_default();
         c.truncate(20); // bounded output
         r["candidates"] = Value::Array(c);

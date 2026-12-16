@@ -1,15 +1,15 @@
-//! VB2 / monster S24: "one verb -> structured FINDING node in the substrate -> room-visible". Pure: the substrate and the room are
+//! VB2 / monster S24: "one tool -> structured FINDING node in the store -> room-visible". Pure: the store and the room are
 //! reached through the `Sink` / `RoomOut` traits, so this module is testable without a service. A finding is TRUSTED only when
 //! `persist` read the node back by id and matched namespace and content sha256 (`state == "verified"`); everything else is
 //! shown as unverified, spooled or refused and the room text says so. Provenance is bounded: ids, hashes, sizes, <=8 short refs.
-use crate::jev::jev_ops::{canon, clip, sha_hex, Caller, OpRun};
+use crate::scripted_tools::st_ops::{canon, clip, sha_hex, Caller, OpRun};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_FINDING: &str = "augmem.jev-finding/1";
-pub const SCHEMA_LINEAGE: &str = "augmem.jev-parent-child/1";
-pub const SCHEMA_CHILD_REPORT: &str = "augmem.jev-child-report/1";
-pub const NAMESPACE_BASE: &str = "system/findings/jev";
+pub const SCHEMA_FINDING: &str = "augmem.scripted-tool-finding/1";
+pub const SCHEMA_LINEAGE: &str = "augmem.scripted-tool-parent-child/1";
+pub const SCHEMA_CHILD_REPORT: &str = "augmem.scripted-tool-child-report/1";
+pub const NAMESPACE_BASE: &str = "system/findings/scripted-tools";
 pub const MAX_SUMMARY: usize = 240;
 pub const MAX_REFS: usize = 8;
 pub const MAX_NODE_BYTES: usize = 4096;
@@ -79,7 +79,7 @@ pub fn headline(op: &str, r: &Value) -> (&'static str, String, Vec<String>) {
         "debug.diff_era" => (if r["identical"] == json!(true) { "info" } else { "notice" }, format!("diff_era {} -> {}: store {} knobs {} code {} difference(s)", r["era_a"].as_str().unwrap_or("?"), r["era_b"].as_str().unwrap_or("?"), r["differences"]["store"], r["differences"]["knobs"], r["differences"]["code"]), vec![]),
         "debug.replay" => (if r["verdict"] == "stuck_signature" { "warning" } else { "info" }, format!("replay {}: {} ({} events, {} failures, {} signal(s), executed 0)", r["task_id"].as_str().unwrap_or("?"), r["verdict"].as_str().unwrap_or("?"), r["events"], r["failures"], r["signals_total"]), r["signals"].as_array().into_iter().flatten().map(|s| format!("signal:{}@seq{}", s["kind"].as_str().unwrap_or("?"), s["seq"])).take(MAX_REFS).collect()),
         "debug.diagnose" => ("warning", format!("diagnose ({}): top cause {} after {} round(s), {}", r["armed_by"].as_str().unwrap_or("manual"), r["top_cause"].as_str().unwrap_or("none"), r["rounds"].as_array().map_or(0, Vec::len), r["stopped"].as_str().unwrap_or("?")), refs(&r["hypotheses"])),
-        // jev-rs additions: the five verbs-rs statistics verbs, kev_verdict and forge_suggest (the v2 registry had no headline for them)
+        // scripted_tools-rs additions: the five scripted-tools statistics tools, kev_verdict and forge_suggest (the v2 registry had no headline for them)
         "falsify" => (if r["verdict"] == "KEEP" { "info" } else { "notice" }, format!("falsify: {} delta {} pp, 95% CI [{}, {}] pp, n={}", r["verdict"].as_str().unwrap_or("?"), num(&r["delta_pp"]), num(&r["ci_lo_pp"]), num(&r["ci_hi_pp"]), r["n"]), vec![]),
         "autopsy" => ("info", format!("autopsy (grade reports): mean answer-bearing delta {} pp over {} set(s)", num(&r["mean"]["delta_pp"]), r["rows"].as_array().map_or(0, Vec::len)), vec![]),
         "paired_delta" => (if r["significant_0_05"] == json!(true) { "notice" } else { "info" }, format!("paired_delta: +{}/-{} flips, delta {} pp, McNemar p={}, n={}", r["gained"], r["lost"], num(&r["delta_pp"]), num(&r["mcnemar_exact_p"]), r["n"]), vec![]),
@@ -125,7 +125,7 @@ pub struct NodeDraft {
     pub actor: String,
     pub class: &'static str,
 }
-/// Only `system/findings/jev...` is writable from here. Never a locked prefix, never a user namespace.
+/// Only `system/findings/scripted-tools...` is writable from here. Never a locked prefix, never a user namespace.
 pub fn ns_allowed(ns: &str) -> bool {
     ns.starts_with(NAMESPACE_BASE)
         && ns.len() <= 200
@@ -154,7 +154,7 @@ pub fn to_node(finding: &Value, base: &str, who: &Caller) -> Result<NodeDraft, S
         namespace: ns,
         title: clip(
             &format!(
-                "jev {} {}",
+                "scripted_tools {} {}",
                 finding["op"].as_str().unwrap_or(""),
                 finding["summary"].as_str().unwrap_or("")
             ),
@@ -162,7 +162,7 @@ pub fn to_node(finding: &Value, base: &str, who: &Caller) -> Result<NodeDraft, S
         ),
         content,
         idempotency_key: finding["id"].as_str().unwrap_or("").into(),
-        actor: format!("jev-verbs:{}", who.actor()),
+        actor: format!("scripted_tools-tools:{}", who.actor()),
         class: "telemetry",
     })
 }
@@ -347,7 +347,7 @@ pub fn project(finding: &Value, p: &Persisted, room: &str) -> Result<RoomPost, S
     );
     Ok(RoomPost {
         room: room.into(),
-        handoff_key: format!("jev-{}", finding["id"].as_str().unwrap_or("x")),
+        handoff_key: format!("scripted_tools-{}", finding["id"].as_str().unwrap_or("x")),
         text: clip(&text, MAX_ROOM_TEXT),
         wake_on_ack: sev == "critical",
     })

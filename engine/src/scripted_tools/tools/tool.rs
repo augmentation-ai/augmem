@@ -1,6 +1,6 @@
-//! Verb trait, registry, context (jailed input reads), guards, errors. (verbs-rs verb.rs; the hx jail/schema calls are replaced by
-//! verbs/jail.rs and jev_ops::validate.)
-//! A verb is PURE: run(args) -> JSON. No network, no clock, no environment; the only I/O is reading declared input
+//! ScriptedTool trait, registry, context (jailed input reads), guards, errors. (scripted-tools tool.rs; the hx jail/schema calls are replaced by
+//! tools/jail.rs and st_ops::validate.)
+//! A tool is PURE: run(args) -> JSON. No network, no clock, no environment; the only I/O is reading declared input
 //! paths through the hx path jail. Randomness is seeded (see rng.rs).
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// the `testing` feature adds `off()` so a negative control can prove the matching test FAILS when its guard is off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Guard {
-    /// arguments are validated against the verb schema (unknown / mistyped / missing fields refused)
+    /// arguments are validated against the tool schema (unknown / mistyped / missing fields refused)
     Schema,
     /// input paths must resolve inside the read roots (hx jail), deny-listed names refused
     Jail,
@@ -48,7 +48,7 @@ impl Guards {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum VerbError {
+pub enum ToolError {
     /// schema refused the arguments (list of messages)
     Schema(Vec<String>),
     /// the input data does not have the declared shape
@@ -57,26 +57,26 @@ pub enum VerbError {
     Jail(String),
     Io(String),
 }
-impl VerbError {
+impl ToolError {
     pub fn code(&self) -> &'static str {
         match self {
-            VerbError::Schema(_) => "schema",
-            VerbError::Input(_) => "input",
-            VerbError::Jail(_) => "jail",
-            VerbError::Io(_) => "io",
+            ToolError::Schema(_) => "schema",
+            ToolError::Input(_) => "input",
+            ToolError::Jail(_) => "jail",
+            ToolError::Io(_) => "io",
         }
     }
     pub fn detail(&self) -> String {
         match self {
-            VerbError::Schema(v) => v.join("; "),
-            VerbError::Input(s) | VerbError::Jail(s) | VerbError::Io(s) => s.clone(),
+            ToolError::Schema(v) => v.join("; "),
+            ToolError::Input(s) | ToolError::Jail(s) | ToolError::Io(s) => s.clone(),
         }
     }
     pub fn to_json(&self) -> Value {
         json!({"ok": false, "error": {"code": self.code(), "detail": self.detail()}})
     }
 }
-impl std::fmt::Display for VerbError {
+impl std::fmt::Display for ToolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code(), self.detail())
     }
@@ -105,7 +105,7 @@ impl Ctx {
             guards: Guards::default(),
             max_input: MAX_INPUT_BYTES,
             reads: Default::default(),
-            deny: crate::jev::verbs::jail::DEFAULT_DENY_NAMES
+            deny: crate::scripted_tools::tools::jail::DEFAULT_DENY_NAMES
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
@@ -115,9 +115,9 @@ impl Ctx {
         self.guards = g;
         self
     }
-    /// Read one declared input file through the path jail. The ONLY file access a verb has.
-    pub fn read_text(&self, path: &str) -> Result<String, VerbError> {
-        use crate::jev::verbs::jail;
+    /// Read one declared input file through the path jail. The ONLY file access a tool has.
+    pub fn read_text(&self, path: &str) -> Result<String, ToolError> {
+        use crate::scripted_tools::tools::jail;
         let jail_on = self.guards.on(Guard::Jail);
         let (real, root_real) =
             jail::resolve_in(path, &self.roots, &self.cwd, jail_on).map_err(jail_err)?;
@@ -126,7 +126,7 @@ impl Ctx {
         }
         let (f, size) = jail::open_read(&real, &root_real, jail_on).map_err(jail_err)?;
         if self.guards.on(Guard::SizeCap) && size > self.max_input {
-            return Err(VerbError::Input(format!(
+            return Err(ToolError::Input(format!(
                 "input larger than {} bytes",
                 self.max_input
             )));
@@ -138,63 +138,63 @@ impl Ctx {
         };
         let text = jail::read_capped(f, cap).map_err(jail_err)?;
         if let Ok(mut r) = self.reads.lock() {
-            r.push(json!({"path": crate::jev::jev_ops::clip(path, 120), "sha256": crate::jev::jev_ops::sha_hex(text.as_bytes()), "bytes": text.len()}));
+            r.push(json!({"path": crate::scripted_tools::st_ops::clip(path, 120), "sha256": crate::scripted_tools::st_ops::sha_hex(text.as_bytes()), "bytes": text.len()}));
         }
         Ok(text)
     }
     /// An input given EITHER as `<key>_path` (jailed file) OR `<key>_text` (inline). Exactly one is required.
-    pub fn text_input(&self, args: &Value, key: &str) -> Result<String, VerbError> {
+    pub fn text_input(&self, args: &Value, key: &str) -> Result<String, ToolError> {
         let p = args.get(format!("{}_path", key));
         let t = args.get(format!("{}_text", key));
         match (p, t) {
             (Some(p), None) => self.read_text(
                 p.as_str()
-                    .ok_or_else(|| VerbError::Input(format!("{}_path must be a string", key)))?,
+                    .ok_or_else(|| ToolError::Input(format!("{}_path must be a string", key)))?,
             ),
             (None, Some(t)) => Ok(t
                 .as_str()
-                .ok_or_else(|| VerbError::Input(format!("{}_text must be a string", key)))?
+                .ok_or_else(|| ToolError::Input(format!("{}_text must be a string", key)))?
                 .to_string()),
-            (Some(_), Some(_)) => Err(VerbError::Input(format!(
+            (Some(_), Some(_)) => Err(ToolError::Input(format!(
                 "give {0}_path or {0}_text, not both",
                 key
             ))),
-            (None, None) => Err(VerbError::Input(format!(
+            (None, None) => Err(ToolError::Input(format!(
                 "missing input: {0}_path or {0}_text",
                 key
             ))),
         }
     }
 }
-fn jail_err(e: crate::jev::verbs::jail::JailErr) -> VerbError {
-    use crate::jev::verbs::jail::JailErr;
+fn jail_err(e: crate::scripted_tools::tools::jail::JailErr) -> ToolError {
+    use crate::scripted_tools::tools::jail::JailErr;
     match e {
-        JailErr::Policy(c, d) => VerbError::Jail(format!("{}: {}", c, d)),
-        JailErr::NotFound => VerbError::Io("no such file".into()),
-        JailErr::Runtime(d) => VerbError::Io(d),
+        JailErr::Policy(c, d) => ToolError::Jail(format!("{}: {}", c, d)),
+        JailErr::NotFound => ToolError::Io("no such file".into()),
+        JailErr::Runtime(d) => ToolError::Io(d),
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct OracleInfo {
-    /// what this verb is checked against
+    /// what this tool is checked against
     pub kind: &'static str, // "engine-binary" | "python-reference"
     pub reference: &'static str,
 }
 
-pub trait Verb: Send + Sync {
+pub trait ScriptedTool: Send + Sync {
     fn name(&self) -> &'static str;
     fn about(&self) -> &'static str;
-    /// JSON-schema-subset (jev_ops::validate, the hx subset) for the arguments object.
+    /// JSON-schema-subset (st_ops::validate, the hx subset) for the arguments object.
     fn schema(&self) -> Value;
     fn oracle(&self) -> OracleInfo;
     /// Core computation on schema-valid args. Pure + deterministic.
-    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, VerbError>;
+    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, ToolError>;
     /// Validate (guard Schema) then compute.
-    fn run(&self, args: &Value, ctx: &Ctx) -> Result<Value, VerbError> {
+    fn run(&self, args: &Value, ctx: &Ctx) -> Result<Value, ToolError> {
         if ctx.guards.on(Guard::Schema) {
-            if let Err(e) = crate::jev::jev_ops::validate(&self.schema(), args) {
-                return Err(VerbError::Schema(vec![e]));
+            if let Err(e) = crate::scripted_tools::st_ops::validate(&self.schema(), args) {
+                return Err(ToolError::Schema(vec![e]));
             }
         }
         self.compute(args, ctx)
@@ -202,34 +202,34 @@ pub trait Verb: Send + Sync {
 }
 
 pub struct Registry {
-    verbs: BTreeMap<&'static str, Box<dyn Verb>>,
+    tools: BTreeMap<&'static str, Box<dyn ScriptedTool>>,
 }
 impl Registry {
     pub fn standard() -> Registry {
         let mut r = Registry {
-            verbs: BTreeMap::new(),
+            tools: BTreeMap::new(),
         };
-        for v in crate::jev::verbs::all_verbs() {
-            r.verbs.insert(v.name(), v);
+        for v in crate::scripted_tools::tools::all_tools() {
+            r.tools.insert(v.name(), v);
         }
         r
     }
-    pub fn get(&self, name: &str) -> Option<&dyn Verb> {
-        self.verbs.get(name).map(|b| b.as_ref())
+    pub fn get(&self, name: &str) -> Option<&dyn ScriptedTool> {
+        self.tools.get(name).map(|b| b.as_ref())
     }
     pub fn names(&self) -> Vec<&'static str> {
-        self.verbs.keys().copied().collect()
+        self.tools.keys().copied().collect()
     }
-    pub fn run(&self, name: &str, args: &Value, ctx: &Ctx) -> Result<Value, VerbError> {
+    pub fn run(&self, name: &str, args: &Value, ctx: &Ctx) -> Result<Value, ToolError> {
         match self.get(name) {
             Some(v) => v.run(args, ctx),
-            None => Err(VerbError::Input(format!("unknown verb {}", name))),
+            None => Err(ToolError::Input(format!("unknown tool {}", name))),
         }
     }
-    /// Machine-readable description of every verb (name, about, schema, oracle).
+    /// Machine-readable description of every tool (name, about, schema, oracle).
     pub fn describe(&self) -> Value {
         let mut m = Map::new();
-        for (n, v) in &self.verbs {
+        for (n, v) in &self.tools {
             let o = v.oracle();
             m.insert(n.to_string(), json!({"about": v.about(), "schema": v.schema(), "oracle": {"kind": o.kind, "reference": o.reference}}));
         }

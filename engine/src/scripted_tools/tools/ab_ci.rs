@@ -2,8 +2,8 @@
 //! paired (default): resample seed indices with replacement, mean of (b-a) per resample.
 //! unpaired: resample a and b independently. B resamples, CPython `random.Random(seed).choices` index rule
 //! (floor(random()*n)), interval = sorted[int(0.025 B)], sorted[int(0.975 B)] (percentile 95%).
-use crate::jev::verbs::rng::Mt19937;
-use crate::jev::verbs::verb::*;
+use crate::scripted_tools::tools::rng::Mt19937;
+use crate::scripted_tools::tools::tool::*;
 use serde_json::{json, Value};
 
 pub struct AbCi;
@@ -16,7 +16,7 @@ fn mean(v: &[f64]) -> f64 {
     s / v.len() as f64
 }
 
-impl Verb for AbCi {
+impl ScriptedTool for AbCi {
     fn name(&self) -> &'static str {
         "ab_ci"
     }
@@ -43,15 +43,15 @@ impl Verb for AbCi {
             reference: "scripts/gen_vectors.py ab_ci (random.Random(seed).choices, B=10000)",
         }
     }
-    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, VerbError> {
-        let nums = |k: &str| -> Result<Vec<f64>, VerbError> {
+    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, ToolError> {
+        let nums = |k: &str| -> Result<Vec<f64>, ToolError> {
             args[k]
                 .as_array()
-                .ok_or_else(|| VerbError::Input(format!("{} must be an array", k)))?
+                .ok_or_else(|| ToolError::Input(format!("{} must be an array", k)))?
                 .iter()
                 .map(|x| {
                     x.as_f64()
-                        .ok_or_else(|| VerbError::Input(format!("{} has a non-number", k)))
+                        .ok_or_else(|| ToolError::Input(format!("{} has a non-number", k)))
                 })
                 .collect()
         };
@@ -62,14 +62,14 @@ impl Verb for AbCi {
         let seed = arg_u64(args, "seed", 20261001);
         if ctx.guards.on(Guard::Range) {
             if !(100..=200_000).contains(&bn) {
-                return Err(VerbError::Input("B out of range 100..200000".into()));
+                return Err(ToolError::Input("B out of range 100..200000".into()));
             }
             if a.len() < 2 || b.len() < 2 {
-                return Err(VerbError::Input("need at least 2 values per arm".into()));
+                return Err(ToolError::Input("need at least 2 values per arm".into()));
             }
         }
         if paired && ctx.guards.on(Guard::Pairing) && a.len() != b.len() {
-            return Err(VerbError::Input(format!(
+            return Err(ToolError::Input(format!(
                 "paired bootstrap needs equal-length arms, got {} and {}",
                 a.len(),
                 b.len()
@@ -113,7 +113,7 @@ impl Verb for AbCi {
         let hi = vals[(0.975 * bn as f64) as usize];
         Ok(json!({
             "ok": true,
-            "verb": "ab_ci",
+            "tool": "ab_ci",
             "paired": paired,
             "n_a": a.len(),
             "n_b": b.len(),

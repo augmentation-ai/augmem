@@ -1,14 +1,14 @@
 //! `paired_delta`: hit@k flips between two arms over the same items, with the exact two-sided McNemar p.
 //! Reads the same outcome TSVs as falsify (set,item,rank,arm); answer-bearing := 0<rank<=k.
 //! Output counts: gained (b hit, a miss), lost (a hit, b miss), both, neither; delta_pp; mcnemar_exact_p.
-use crate::jev::verbs::outcomes::{pair, parse_outcomes};
-use crate::jev::verbs::stats::mcnemar_exact_p;
-use crate::jev::verbs::verb::*;
+use crate::scripted_tools::tools::outcomes::{pair, parse_outcomes};
+use crate::scripted_tools::tools::stats::mcnemar_exact_p;
+use crate::scripted_tools::tools::tool::*;
 use serde_json::{json, Value};
 
 pub struct PairedDelta;
 
-impl Verb for PairedDelta {
+impl ScriptedTool for PairedDelta {
     fn name(&self) -> &'static str {
         "paired_delta"
     }
@@ -35,27 +35,27 @@ impl Verb for PairedDelta {
             reference: "scripts/gen_vectors.py paired_delta (independent: scipy-free exact binomial via math.comb)",
         }
     }
-    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, VerbError> {
+    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, ToolError> {
         let k = arg_u64(args, "k", 6);
         let strict = arg_bool(args, "strict", true);
         let a = parse_outcomes(&ctx.text_input(args, "a")?, "a", &ctx.guards)?;
         let b = parse_outcomes(&ctx.text_input(args, "b")?, "b", &ctx.guards)?;
         if strict && ctx.guards.on(Guard::Pairing) && (a.duplicates > 0 || b.duplicates > 0) {
-            return Err(VerbError::Input(format!(
+            return Err(ToolError::Input(format!(
                 "duplicate (set,item) keys (a: {}, b: {})",
                 a.duplicates, b.duplicates
             )));
         }
         let (_keys, ah, bh, only_a, only_b) = pair(&a, &b, k, ctx.guards.on(Guard::KeyPairing));
         if strict && ctx.guards.on(Guard::Pairing) && (only_a > 0 || only_b > 0) {
-            return Err(VerbError::Input(format!(
+            return Err(ToolError::Input(format!(
                 "unpaired items: {} only in a, {} only in b",
                 only_a, only_b
             )));
         }
         let n = ah.len();
         if n == 0 {
-            return Err(VerbError::Input("no paired items between a and b".into()));
+            return Err(ToolError::Input("no paired items between a and b".into()));
         }
         let (mut gained, mut lost, mut both, mut neither) = (0u64, 0u64, 0u64, 0u64);
         for i in 0..n {
@@ -71,7 +71,7 @@ impl Verb for PairedDelta {
         let p = mcnemar_exact_p(gained, lost);
         Ok(json!({
             "ok": true,
-            "verb": "paired_delta",
+            "tool": "paired_delta",
             "n": n,
             "k": k,
             "hit_a": hit_a,

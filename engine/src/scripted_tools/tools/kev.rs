@@ -1,7 +1,7 @@
 //! kev.rs — native Kev verdict (Angur / Bot 1, 2026-10-03, PREREG-KEV-VERDICT)
 //!
 //! Sealed A4 fusion (KEV-HD3, node 3664404) + LEARN2B isotonic map, exposed as
-//! a µs engine verb. Inputs are exactly the two features A4 was trained on:
+//! a µs engine tool. Inputs are exactly the two features A4 was trained on:
 //! logit_diff (KaLM logit difference) and hd_qdist (SimHash512 Hamming distance
 //! query→doc). Everything else abstains. Fail-open: any parse/NaN error returns
 //! p=null verdict=abstain — never a panic, never a fake number.
@@ -102,7 +102,7 @@ pub fn verdict(logit_diff: f32, hd_qdist: f32) -> (f32, &'static str) {
     (p, v)
 }
 
-/// CLI arm for `substrate kev-verdict --features '<json>'`.
+/// CLI arm for `augmem kev-verdict --features '<json>'`.
 /// Fail-open: any error -> p null, verdict abstain, exit 0.
 pub fn kev_verdict_cli(args: &[String]) -> i32 {
     let fj = match arg_value(args, "--features") {
@@ -215,14 +215,14 @@ mod tests {
     }
 }
 
-// ---------------------------------------------------------------------------------------------- verb wrapper (jev-rs)
-use crate::jev::verbs::verb::{Ctx, OracleInfo, Verb, VerbError};
+// ---------------------------------------------------------------------------------------------- tool wrapper (scripted_tools-rs)
+use crate::scripted_tools::tools::tool::{Ctx, OracleInfo, ScriptedTool, ToolError};
 use serde_json::Value;
 
-/// `kev_verdict`: the engine's `kev-verdict --features` arm as a verb. Same fail-open rule as the CLI: a non-finite feature or a
+/// `kev_verdict`: the engine's `kev-verdict --features` arm as a tool. Same fail-open rule as the CLI: a non-finite feature or a
 /// non-finite output is `p: null, verdict: "abstain"` with an `err`, never a panic and never an invented number.
 pub struct KevVerdict;
-impl Verb for KevVerdict {
+impl ScriptedTool for KevVerdict {
     fn name(&self) -> &'static str {
         "kev_verdict"
     }
@@ -239,11 +239,11 @@ impl Verb for KevVerdict {
             reference: "engine kev.rs (PREREG-KEV-VERDICT 2026-10-03), unit tests ported",
         }
     }
-    fn compute(&self, args: &Value, _ctx: &Ctx) -> Result<Value, VerbError> {
+    fn compute(&self, args: &Value, _ctx: &Ctx) -> Result<Value, ToolError> {
         let (l, q) = (v_f32(args, "logit_diff"), v_f32(args, "hd_qdist"));
         let abstain = |why: &str| {
             Ok(
-                json!({"ok": true, "verb": "kev_verdict", "p": null, "verdict": "abstain", "err": why}),
+                json!({"ok": true, "tool": "kev_verdict", "p": null, "verdict": "abstain", "err": why}),
             )
         };
         match (l, q) {
@@ -257,7 +257,7 @@ impl Verb for KevVerdict {
                     return abstain("p non-finite");
                 }
                 Ok(
-                    json!({"ok": true, "verb": "kev_verdict", "p": round6(p), "verdict": v, "raw": round6(raw), "abstain_band": round6(KEV_ABSTAIN)}),
+                    json!({"ok": true, "tool": "kev_verdict", "p": round6(p), "verdict": v, "raw": round6(raw), "abstain_band": round6(KEV_ABSTAIN)}),
                 )
             }
             _ => abstain("non-finite or missing features"),
@@ -268,7 +268,7 @@ impl Verb for KevVerdict {
 #[cfg(test)]
 mod verb_tests {
     use super::*;
-    use crate::jev::verbs::verb::Registry;
+    use crate::scripted_tools::tools::tool::Registry;
     #[test]
     fn verb_matches_the_cli_arm_and_fails_open() {
         let reg = Registry::standard();

@@ -1,4 +1,4 @@
-//! `falsify`: paired A/B falsifier. Port of the engine `substrate falsify` verb (main.rs ~1630-1735).
+//! `falsify`: paired A/B falsifier. Port of the engine `augmem falsify` tool (main.rs ~1630-1735).
 //! Same math: answer-bearing := 0<rank<=k, per-item diff b-a, delta = mean, 10k-resample bootstrap with the oracle's
 //! xorshift64 (seed 0x9E3779B97F4A7C15, shifts 13/7/17, index = next % n), CI = sorted[499], sorted[9749],
 //! family guard (fd < -0.01), KEEP := lo>0 && delta_pp>=min_delta_pp && no guard violation.
@@ -7,16 +7,16 @@
 //! from process to process; on larger inputs the CI endpoints wobble by a grid step between runs. This port uses the
 //! canonical (set,item) sorted order, so it is deterministic. Parity is therefore exact where the oracle is stable and
 //! "inside the oracle's observed run-to-run range" where it is not (see vectors + doctor).
-use crate::jev::verbs::outcomes::{pair, parse_outcomes};
-use crate::jev::verbs::rng::{Mt19937, XorShift64, FALSIFY_SEED};
-use crate::jev::verbs::verb::*;
+use crate::scripted_tools::tools::outcomes::{pair, parse_outcomes};
+use crate::scripted_tools::tools::rng::{Mt19937, XorShift64, FALSIFY_SEED};
+use crate::scripted_tools::tools::tool::*;
 use serde_json::{json, Value};
 
 pub struct Falsify;
 
 pub const B: usize = 10_000;
 
-impl Verb for Falsify {
+impl ScriptedTool for Falsify {
     fn name(&self) -> &'static str {
         "falsify"
     }
@@ -47,7 +47,7 @@ impl Verb for Falsify {
             reference: "augmem falsify",
         }
     }
-    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, VerbError> {
+    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, ToolError> {
         let k = arg_u64(args, "k", 6);
         let min_delta = arg_f64(args, "min_delta_pp", 0.5);
         let strict = arg_bool(args, "strict", true);
@@ -55,7 +55,7 @@ impl Verb for Falsify {
         let b = parse_outcomes(&ctx.text_input(args, "b")?, "b", &ctx.guards)?;
         if strict && ctx.guards.on(Guard::Pairing) {
             if a.duplicates > 0 || b.duplicates > 0 {
-                return Err(VerbError::Input(format!(
+                return Err(ToolError::Input(format!(
                     "duplicate (set,item) keys (a: {}, b: {}); pass strict:false to keep last-wins like the oracle",
                     a.duplicates, b.duplicates
                 )));
@@ -64,13 +64,13 @@ impl Verb for Falsify {
         let (keys, mut ah, mut bh, only_a, only_b) =
             pair(&a, &b, k, ctx.guards.on(Guard::KeyPairing));
         if strict && ctx.guards.on(Guard::Pairing) && (only_a > 0 || only_b > 0) {
-            return Err(VerbError::Input(format!(
+            return Err(ToolError::Input(format!(
                 "unpaired items: {} only in a, {} only in b; pass strict:false to score the intersection like the oracle",
                 only_a, only_b
             )));
         }
         if keys.is_empty() {
-            return Err(VerbError::Input("no paired items between a and b".into()));
+            return Err(ToolError::Input("no paired items between a and b".into()));
         }
         // shuffled-label negative control: seeded per-item swap of the two arm labels. Null delta ~ 0.
         let mut control = Value::Null;
@@ -135,7 +135,7 @@ impl Verb for Falsify {
         report += &format!("  VERDICT: {}\n", if keep { "KEEP" } else { "DROP" });
         Ok(json!({
             "ok": true,
-            "verb": "falsify",
+            "tool": "falsify",
             "n": n,
             "k": k,
             "delta_pp": delta * 100.0,

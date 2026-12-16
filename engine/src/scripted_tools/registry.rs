@@ -1,14 +1,14 @@
-//! One catalog over both registries: the 15 snapshot ops (jev_ops, with their permissions and 42 tests) and the verbs-rs verbs
+//! One catalog over both registries: the 15 snapshot ops (st_ops, with their permissions and 42 tests) and the scripted-tools tools
 //! (falsify, autopsy, paired_delta, ab_ci, mde, kev_verdict, forge_suggest). This is what v2's `native_jev_run` did (it ran both pure
 //! registries); the two keep their own allowlists, so the v2 tests that pin the 15-op catalog still hold as written.
-use crate::jev::jev_ops::{
+use crate::scripted_tools::st_ops::{
     self as ops, canon, sha_hex, Caller, OpErr, OpRun, MAX_ARGS_BYTES, MAX_OUT_BYTES,
     SCHEMA_RECEIPT,
 };
-use crate::jev::verbs::{Ctx, Registry, VerbError};
+use crate::scripted_tools::tools::{Ctx, Registry, ToolError};
 use serde_json::{json, Value};
 
-pub const STATS_VERSION: &str = "jev-verbs/1";
+pub const STATS_VERSION: &str = "scripted-tools/1";
 
 fn stats_family(name: &str) -> &'static str {
     match name {
@@ -55,7 +55,7 @@ pub fn list() -> Value {
     let reg = Registry::standard();
     for n in reg.names() {
         let v = reg.get(n).unwrap();
-        rows.push(json!({"name": n, "about": v.about(), "permission": "open", "family": stats_family(n), "inputs": inputs_of(&v.schema()), "registry": "verbs"}));
+        rows.push(json!({"name": n, "about": v.about(), "permission": "open", "family": stats_family(n), "inputs": inputs_of(&v.schema()), "registry": "tools"}));
     }
     Value::Array(rows)
 }
@@ -79,25 +79,25 @@ pub fn schema(name: &str) -> Option<Value> {
     Registry::standard().get(name).map(|v| v.schema())
 }
 
-fn from_verb_err(e: VerbError) -> OpErr {
+fn from_tool_err(e: ToolError) -> OpErr {
     match e {
-        VerbError::Schema(v) => OpErr::Schema(v.join("; ")),
-        VerbError::Input(s) | VerbError::Io(s) => OpErr::Input(s),
-        VerbError::Jail(s) => OpErr::Denied(format!("jail: {s}")),
+        ToolError::Schema(v) => OpErr::Schema(v.join("; ")),
+        ToolError::Input(s) | ToolError::Io(s) => OpErr::Input(s),
+        ToolError::Jail(s) => OpErr::Denied(format!("jail: {s}")),
     }
 }
 
-/// Run one verb from either registry. Same order as `jev_ops::run`: allowlist, live refusal, size cap, schema, compute, output cap, receipt.
-/// `ctx` carries the jail root for `a_path`/`b_path` inputs of the verbs-rs verbs (the snapshot ops take inline data only).
+/// Run one tool from either registry. Same order as `st_ops::run`: allowlist, live refusal, size cap, schema, compute, output cap, receipt.
+/// `ctx` carries the jail root for `a_path`/`b_path` inputs of the scripted-tools tools (the snapshot ops take inline data only).
 pub fn run(name: &str, args: &Value, who: &Caller, ctx: &Ctx) -> Result<OpRun, OpErr> {
     if ops::spec(name).is_some() {
         return ops::run(name, args, who);
     }
     let reg = Registry::standard();
-    let verb = reg.get(name).ok_or_else(|| {
+    let tool = reg.get(name).ok_or_else(|| {
         OpErr::Unknown(format!(
-            "`{}` is not a JEV verb (run `jev list`)",
-            crate::jev::jev_ops::clip(name, 60)
+            "`{}` is not a ScriptedTools tool (run `scripted_tools list`)",
+            crate::scripted_tools::st_ops::clip(name, 60)
         ))
     })?;
     if args.get("live").and_then(Value::as_bool) == Some(true) {
@@ -111,7 +111,7 @@ pub fn run(name: &str, args: &Value, who: &Caller, ctx: &Ctx) -> Result<OpRun, O
             MAX_ARGS_BYTES
         )));
     }
-    let result = verb.run(args, ctx).map_err(from_verb_err)?;
+    let result = tool.run(args, ctx).map_err(from_tool_err)?;
     let out_c = canon(&result);
     if out_c.len() > MAX_OUT_BYTES {
         return Err(OpErr::TooLarge(format!(
@@ -137,7 +137,7 @@ pub fn run(name: &str, args: &Value, who: &Caller, ctx: &Ctx) -> Result<OpRun, O
     })
 }
 
-/// A one-word verdict for the verbs that have one (the plugin saves it with the finding); None for pure measurements.
+/// A one-word verdict for the tools that have one (the plugin saves it with the finding); None for pure measurements.
 pub fn verdict_of(op: &str, r: &Value) -> Option<String> {
     let s = |v: &Value| v.as_str().map(String::from);
     match op {
@@ -219,10 +219,10 @@ mod tests {
             r.receipt["output_sha256"],
             json!(sha_hex(canon(&r.result).as_bytes()))
         );
-        let f = crate::jev::jev_finding::make_finding(
+        let f = crate::scripted_tools::st_finding::make_finding(
             &r,
             &lead(),
-            &crate::jev::jev_finding::Lineage::default(),
+            &crate::scripted_tools::st_finding::Lineage::default(),
         );
         assert!(
             f["summary"]
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn path_inputs_stay_in_the_root_and_the_receipt_binds_the_file_content() {
         let root: PathBuf =
-            std::env::temp_dir().join(format!("jev-reg-root-{}", std::process::id()));
+            std::env::temp_dir().join(format!("scripted_tools-reg-root-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let t = "s\ta\t1\tA\ns\tb\t0\tA\ns\tc\t3\tA\n";

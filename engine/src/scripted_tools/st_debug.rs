@@ -2,7 +2,7 @@
 //! `debug.autopsy` (artifact: state dump + last-N deltas + why; NOT the grade-report autopsy), `debug.watch` (event match + wake
 //! payload), `debug.diff_era` (store/knob/code snapshot compare), `debug.replay` (instrumented, fixture only), `debug.diagnose`
 //! (bounded loop armed by the S23 stuck detector). Every output is bounded: sizes, hashes, short previews, never content dumps.
-use crate::jev::jev_ops::{canon, clip, obj, r6, s_arr, s_int, s_str, sha_hex, OpErr};
+use crate::scripted_tools::st_ops::{canon, clip, obj, r6, s_arr, s_int, s_str, sha_hex, OpErr};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 

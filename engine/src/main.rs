@@ -41,7 +41,6 @@ mod hv;
 mod ident_split;
 mod index;
 mod ingest;
-mod jev;
 mod judge;
 #[cfg(feature = "kalm")]
 mod kalm_wire;
@@ -103,6 +102,7 @@ mod resolve;
 mod rm2_diag;
 #[allow(dead_code)]
 mod rm3_ctx;
+mod scripted_tools;
 mod shadow;
 mod ship;
 mod skills;
@@ -5216,7 +5216,7 @@ fn main() {
 
         // v0.5.0: pure deterministic zero-token scripted tools (`augmem tools ...`).
         "tools" => {
-            std::process::exit(jev::cli::main_with(&args));
+            std::process::exit(scripted_tools::cli::main_with(&args));
         }
 
         // v0.5.0: Git / GitHub repository wiki-in-memory ingestion (`augmem sync-repo <dir-or-https-url>`).

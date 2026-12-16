@@ -1,7 +1,7 @@
-//! VB2: the numeric / census ops behind `jev_ops` (pure: arguments in, bounded JSON out; no I/O, clock or env).
+//! VB2: the numeric / census ops behind `st_ops` (pure: arguments in, bounded JSON out; no I/O, clock or env).
 //! Where an engine arm exists in 79d the algorithm is a port (reach, knobs, srsknobs, slatecensus, srs retrievability);
 //! stats, delta, judgecal, armplan have NO engine arm in 79d and are reconstructed from the engine's own prose (labcal.rs, judge.rs).
-use crate::jev::jev_ops::{clip, obj, r6, s_arr, s_int, s_num, s_str, OpErr, TSV_MAX};
+use crate::scripted_tools::st_ops::{clip, obj, r6, s_arr, s_int, s_num, s_str, OpErr, TSV_MAX};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -502,7 +502,7 @@ fn prov_norm(p: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-/// Parse `substrate knobs` (ranged=true: `name value [min..max] Prov` + indented note) or `srsknobs` (`name value Prov` + note).
+/// Parse `augmem knobs` (ranged=true: `name value [min..max] Prov` + indented note) or `srsknobs` (`name value Prov` + note).
 fn parse_knobs(text: &str, ranged: bool) -> Result<Vec<Knob>, OpErr> {
     let mut out: Vec<Knob> = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -868,7 +868,7 @@ pub fn op_mirror(a: &Value) -> Result<Value, OpErr> {
             MIt {
                 id: clip(x["id"].to_string().trim_matches('"'), 40),
                 ns: clip(x["namespace"].as_str().unwrap_or(""), 60),
-                key: crate::jev::jev_ops::sha_hex(w.join(" ").as_bytes()),
+                key: crate::scripted_tools::st_ops::sha_hex(w.join(" ").as_bytes()),
                 sh: shingles(&w),
             }
         })
