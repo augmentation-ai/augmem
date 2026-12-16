@@ -150,35 +150,36 @@ pub fn decide(store: &mut Store, req: &DecideRequest) -> Result<DecideOutcome, S
     }
 
     let mut all_decisions: Vec<Node> = Vec::new();
-    let mut superseded_set: BTreeSet<u64> = BTreeSet::new();
     store
         .for_each_node_strict(&mut |n| {
-            if n.state == State::Live && n.parent.is_none() && n.namespace == "decisions" {
-                let scope_ok = match &req.project_id {
-                    Some(pid) => {
-                        n.organization.as_ref().map(|o| o.project_id()) == Some(pid.as_str())
-                    }
-                    None => true,
-                };
-                if scope_ok {
-                    for sid in parse_superseded_ids(&n.content) {
-                        superseded_set.insert(sid);
-                    }
-                    all_decisions.push(n);
-                }
+            if n.state == State::Live
+                && n.parent.is_none()
+                && n.namespace == "decisions"
+                && n.organization.as_ref().map(|o| o.project_id()) == req.project_id.as_deref()
+            {
+                all_decisions.push(n);
             }
             true
         })
         .map_err(|e| format!("failed scanning decisions: {e}"))?;
+
+    // Validate every superseded target is an existing live decision in the EXACT same optional
+    // project scope (global `None` only matches global `None`; project `Some(p)` only matches `Some(p)`).
+    let valid_decision_ids: BTreeSet<u64> = all_decisions.iter().map(|n| n.id).collect();
+    let mut superseded_set: BTreeSet<u64> = BTreeSet::new();
+    for existing in &all_decisions {
+        for sid in parse_superseded_ids(&existing.content) {
+            if sid < existing.id && valid_decision_ids.contains(&sid) {
+                superseded_set.insert(sid);
+            }
+        }
+    }
 
     let mut explicit_supersedes = req.supersedes.clone();
     explicit_supersedes.extend(parse_superseded_ids(trimmed));
     explicit_supersedes.sort_unstable();
     explicit_supersedes.dedup();
 
-    // Validate every superseded target is an existing live decision in the same project scope
-    // (never allow superseding pinned rules, skills, missing IDs, or cross-project records).
-    let valid_decision_ids: BTreeSet<u64> = all_decisions.iter().map(|n| n.id).collect();
     for sid in &explicit_supersedes {
         if !valid_decision_ids.contains(sid) {
             return Err(format!(
@@ -396,8 +397,7 @@ pub fn bootstrap(
 ) -> Result<BootstrapPacket, String> {
     let cap = limit.clamp(1, 200);
     let mut pinned = Vec::new();
-    let mut decisions_all = Vec::new();
-    let mut superseded_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut decisions_all: Vec<(Option<String>, BootstrapRecord)> = Vec::new();
     let mut wiki_namespaces: BTreeMap<String, usize> = BTreeMap::new();
     let mut skill_namespaces: BTreeMap<String, usize> = BTreeMap::new();
     let mut git_namespaces: BTreeMap<String, usize> = BTreeMap::new();
@@ -423,15 +423,16 @@ pub fn bootstrap(
                     content: n.content,
                 });
             } else if n.namespace == "decisions" {
-                for sid in parse_superseded_ids(&n.content) {
-                    superseded_ids.insert(sid);
-                }
-                decisions_all.push(BootstrapRecord {
-                    id: n.id,
-                    namespace: n.namespace,
-                    title: n.title,
-                    content: n.content,
-                });
+                let proj = n.organization.as_ref().map(|o| o.project_id().to_owned());
+                decisions_all.push((
+                    proj,
+                    BootstrapRecord {
+                        id: n.id,
+                        namespace: n.namespace,
+                        title: n.title,
+                        content: n.content,
+                    },
+                ));
             } else if n.namespace.starts_with("wiki/") {
                 *wiki_namespaces.entry(n.namespace).or_insert(0) += 1;
             } else if n.namespace.starts_with("skills/") {
@@ -450,9 +451,23 @@ pub fn bootstrap(
         })
         .map_err(|e| format!("bootstrap scan failed: {e}"))?;
 
+    let decision_projects: BTreeMap<u64, Option<String>> = decisions_all
+        .iter()
+        .map(|(proj, rec)| (rec.id, proj.clone()))
+        .collect();
+    let mut superseded_ids: BTreeSet<u64> = BTreeSet::new();
+    for (cur_proj, rec) in &decisions_all {
+        for old_id in parse_superseded_ids(&rec.content) {
+            if old_id < rec.id && decision_projects.get(&old_id) == Some(cur_proj) {
+                superseded_ids.insert(old_id);
+            }
+        }
+    }
+
     pinned.sort_by_key(|r| r.id);
     let mut active_decisions: Vec<BootstrapRecord> = decisions_all
         .into_iter()
+        .map(|(_, r)| r)
         .filter(|r| !superseded_ids.contains(&r.id))
         .collect();
     active_decisions.sort_by_key(|r| std::cmp::Reverse(r.id));
@@ -541,12 +556,11 @@ pub fn run_board(
     let mut live_nodes = 0usize;
     let mut namespaces: BTreeSet<String> = BTreeSet::new();
     let mut secret_hits: Vec<(u64, &'static str)> = Vec::new();
-    let mut hash_counts: BTreeMap<(String, String), Vec<u64>> = BTreeMap::new();
+    let mut hash_counts: BTreeMap<(String, Option<String>, String), Vec<u64>> = BTreeMap::new();
     let mut wiki_count = 0usize;
     let mut skill_count = 0usize;
     let mut git_count = 0usize;
     let mut decisions: Vec<Node> = Vec::new();
-    let mut superseded: BTreeSet<u64> = BTreeSet::new();
 
     store
         .for_each_node_strict(&mut |n| {
@@ -566,8 +580,9 @@ pub fn run_board(
                 secret_hits.push((n.id, kind));
             }
             let norm_hash = sha256_hex(n.content.trim().as_bytes());
+            let proj_key = n.organization.as_ref().map(|o| o.project_id().to_owned());
             hash_counts
-                .entry((n.namespace.clone(), norm_hash))
+                .entry((n.namespace.clone(), proj_key, norm_hash))
                 .or_default()
                 .push(n.id);
             if n.namespace.starts_with("wiki/") {
@@ -577,14 +592,30 @@ pub fn run_board(
             } else if n.namespace.starts_with("git/") {
                 git_count += 1;
             } else if n.namespace == "decisions" {
-                for sid in parse_superseded_ids(&n.content) {
-                    superseded.insert(sid);
-                }
                 decisions.push(n);
             }
             true
         })
         .map_err(|e| format!("board scan failed: {e}"))?;
+
+    let decision_projects: BTreeMap<u64, Option<String>> = decisions
+        .iter()
+        .map(|n| {
+            (
+                n.id,
+                n.organization.as_ref().map(|o| o.project_id().to_owned()),
+            )
+        })
+        .collect();
+    let mut superseded: BTreeSet<u64> = BTreeSet::new();
+    for n in &decisions {
+        let cur_proj = n.organization.as_ref().map(|o| o.project_id().to_owned());
+        for old_id in parse_superseded_ids(&n.content) {
+            if old_id < n.id && decision_projects.get(&old_id) == Some(&cur_proj) {
+                superseded.insert(old_id);
+            }
+        }
+    }
 
     let mut invariants = Vec::new();
 
@@ -623,15 +654,26 @@ pub fn run_board(
         });
     }
 
-    // 3. Decision conflict hygiene
+    // 3. Decision conflict hygiene (exact same optional project scope only)
     let active_decisions: Vec<&Node> = decisions
         .iter()
         .filter(|d| !superseded.contains(&d.id))
         .collect();
     let mut conflict_pairs = 0usize;
     for i in 0..active_decisions.len() {
+        let pi = active_decisions[i]
+            .organization
+            .as_ref()
+            .map(|o| o.project_id());
         let ti = tokenize_keywords(&active_decisions[i].content);
         for j in (i + 1)..active_decisions.len() {
+            let pj = active_decisions[j]
+                .organization
+                .as_ref()
+                .map(|o| o.project_id());
+            if pi != pj {
+                continue;
+            }
             let tj = tokenize_keywords(&active_decisions[j].content);
             if jaccard(&ti, &tj) >= 0.45 && ti.intersection(&tj).count() >= 4 {
                 conflict_pairs += 1;
@@ -824,27 +866,24 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
     if !meta.file_type().is_file() {
         return Err("NOW.md target must be a regular non-symlink file".into());
     }
-    let tmp = opts.file.with_extension("md.tmp");
     let file_norm = resolve_path_for_overlap(&opts.file)?;
     let arch_norm = resolve_path_for_overlap(&opts.archive)?;
-    let tmp_norm = resolve_path_for_overlap(&tmp)?;
-    if file_norm == arch_norm || file_norm == tmp_norm || arch_norm == tmp_norm {
-        return Err(
-            "refused compact-now: --file, --archive, and temporary destination must be distinct paths"
-                .into(),
-        );
+    if file_norm == arch_norm {
+        return Err("refused compact-now: --file and --archive must be distinct paths".into());
     }
-    #[cfg(unix)]
     if let Ok(ameta) = fs::symlink_metadata(&opts.archive) {
-        use std::os::unix::fs::MetadataExt;
-        if ameta.file_type().is_symlink() {
-            return Err("archive path must not be a symlink".into());
+        if ameta.file_type().is_symlink() || !ameta.file_type().is_file() {
+            return Err("archive path must be a regular non-symlink file".into());
         }
-        if meta.dev() == ameta.dev() && meta.ino() == ameta.ino() {
-            return Err(
-                "refused compact-now: --file and --archive refer to the same underlying inode"
-                    .into(),
-            );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.dev() == ameta.dev() && meta.ino() == ameta.ino() {
+                return Err(
+                    "refused compact-now: --file and --archive refer to the same underlying inode"
+                        .into(),
+                );
+            }
         }
     }
     let input = fs::read_to_string(&opts.file)
@@ -999,7 +1038,16 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
     }
 
     // Mechanically verify 100% Receipt Token Conservation across (compacted U existing_archive U archive_addition).
-    let existing_archive = fs::read_to_string(&opts.archive).unwrap_or_default();
+    let existing_archive = if opts.archive.exists() {
+        fs::read_to_string(&opts.archive).map_err(|e| {
+            format!(
+                "failed reading existing archive {}: {e}",
+                opts.archive.display()
+            )
+        })?
+    } else {
+        String::new()
+    };
     let union_text = format!("{compacted}\n{existing_archive}\n{archive_addition}");
     let union_tokens = extract_receipt_tokens(&union_text);
     let missing: Vec<&String> = input_tokens.difference(&union_tokens).collect();
@@ -1012,14 +1060,99 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
     }
 
     if !opts.dry_run {
-        if let Some(parent) = opts.archive.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("failed creating archive dir: {e}"))?;
+        struct TempFileGuard {
+            path: PathBuf,
+            armed: bool,
         }
-        if opts.archive.exists() {
-            let ameta = fs::symlink_metadata(&opts.archive)
-                .map_err(|e| format!("cannot inspect archive: {e}"))?;
-            if !ameta.file_type().is_file() {
-                return Err("archive path must not be a symlink".into());
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    let _ = fs::remove_file(&self.path);
+                }
+            }
+        }
+
+        // Step 1: Reserve a brand-new exclusive temp file (O_CREAT|O_EXCL) in the target parent
+        // directory BEFORE appending anything to the archive, so it can never overlap or truncate
+        // `--file`, `--archive`, or any pre-existing hardlinked `*.tmp` file.
+        let file_parent = opts
+            .file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut reserved: Option<(PathBuf, fs::File)> = None;
+        for attempt in 0u32..64 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let candidate = file_parent.join(format!(
+                ".augmem-now-{}-{nanos}-{attempt}.tmp",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    reserved = Some((candidate, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("failed reserving exclusive temp NOW.md: {e}")),
+            }
+        }
+        let (tmp_path, mut tf) = reserved
+            .ok_or_else(|| "failed reserving unique temporary file for NOW.md".to_owned())?;
+        let mut tmp_guard = TempFileGuard {
+            path: tmp_path,
+            armed: true,
+        };
+        let tmp_meta = tf
+            .metadata()
+            .map_err(|e| format!("failed inspecting reserved temp NOW.md: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if tmp_meta.dev() == meta.dev() && tmp_meta.ino() == meta.ino() {
+                return Err("refused compact-now: temp file overlaps --file inode".into());
+            }
+            if let Ok(ameta) = fs::symlink_metadata(&opts.archive) {
+                if tmp_meta.dev() == ameta.dev() && tmp_meta.ino() == ameta.ino() {
+                    return Err("refused compact-now: temp file overlaps --archive inode".into());
+                }
+            }
+        }
+
+        // Step 2: Write compacted content to the exclusive temp file and sync.
+        tf.write_all(compacted.as_bytes())
+            .and_then(|_| tf.sync_all())
+            .map_err(|e| format!("failed writing temp NOW.md: {e}"))?;
+        drop(tf);
+
+        // Step 3: Append displaced blocks to archive (with live fd inode checks before any write).
+        if let Some(parent) = opts.archive.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed creating archive dir: {e}"))?;
+            }
+        }
+        if let Ok(ameta) = fs::symlink_metadata(&opts.archive) {
+            if ameta.file_type().is_symlink() || !ameta.file_type().is_file() {
+                return Err("archive path must be a regular non-symlink file".into());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if (ameta.dev() == meta.dev() && ameta.ino() == meta.ino())
+                    || (ameta.dev() == tmp_meta.dev() && ameta.ino() == tmp_meta.ino())
+                {
+                    return Err(
+                        "refused compact-now: --archive inode overlaps --file or temp destination"
+                            .into(),
+                    );
+                }
             }
         }
         if !archive_addition.is_empty() {
@@ -1028,23 +1161,62 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
                 .append(true)
                 .open(&opts.archive)
                 .map_err(|e| format!("failed opening archive: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let af_meta = af
+                    .metadata()
+                    .map_err(|e| format!("failed inspecting archive fd: {e}"))?;
+                if (af_meta.dev() == meta.dev() && af_meta.ino() == meta.ino())
+                    || (af_meta.dev() == tmp_meta.dev() && af_meta.ino() == tmp_meta.ino())
+                {
+                    return Err(
+                        "refused compact-now: opened --archive inode overlaps --file or temp destination"
+                            .into(),
+                    );
+                }
+            }
             af.write_all(archive_addition.as_bytes())
                 .and_then(|_| af.sync_all())
                 .map_err(|e| format!("failed writing archive: {e}"))?;
         }
-        let tmp = opts.file.with_extension("md.tmp");
+
+        // Step 4: Post-write on-disk readback verification BEFORE atomic rename.
+        let on_disk_tmp = fs::read_to_string(&tmp_guard.path)
+            .map_err(|e| format!("post-write readback failed on temp NOW.md: {e}"))?;
+        if on_disk_tmp != compacted
+            || on_disk_tmp.len() > opts.max_bytes
+            || on_disk_tmp.len() > 4095
         {
-            let mut tf = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&tmp)
-                .map_err(|e| format!("failed creating temp NOW.md: {e}"))?;
-            tf.write_all(compacted.as_bytes())
-                .and_then(|_| tf.sync_all())
-                .map_err(|e| format!("failed writing temp NOW.md: {e}"))?;
+            return Err("fail-closed: post-write temp NOW.md verification failed".into());
         }
-        fs::rename(&tmp, &opts.file).map_err(|e| format!("atomic replace failed: {e}"))?;
+        let on_disk_archive = if opts.archive.exists() {
+            fs::read_to_string(&opts.archive)
+                .map_err(|e| format!("post-write readback failed on archive: {e}"))?
+        } else {
+            String::new()
+        };
+        if !existing_archive.is_empty() && !on_disk_archive.starts_with(&existing_archive) {
+            return Err("fail-closed: post-write archive lost prior content".into());
+        }
+        if !archive_addition.is_empty() && !on_disk_archive.ends_with(&archive_addition) {
+            return Err("fail-closed: post-write archive missing appended sections".into());
+        }
+        let post_union_tokens =
+            extract_receipt_tokens(&format!("{on_disk_tmp}\n{on_disk_archive}"));
+        let post_missing: Vec<&String> = input_tokens.difference(&post_union_tokens).collect();
+        if !post_missing.is_empty() {
+            return Err(format!(
+                "fail-closed: post-write receipt token conservation failed ({} missing tokens, e.g. {})",
+                post_missing.len(),
+                post_missing[0]
+            ));
+        }
+
+        // Step 5: Atomic commit after post-write proof holds.
+        fs::rename(&tmp_guard.path, &opts.file)
+            .map_err(|e| format!("atomic replace failed: {e}"))?;
+        tmp_guard.armed = false;
     }
 
     Ok(CompactNowReport {
@@ -1766,6 +1938,52 @@ mod tests {
             tight.output_bytes
         );
         assert!(fs::read_to_string(&now_path).unwrap().len() <= 512);
+
+        // Regression P1-A (Round 2): pre-existing `<file>.tmp` hardlinked to `--archive`
+        // MUST NEVER truncate the archive or lose receipt tokens / prior archive notes.
+        #[cfg(unix)]
+        {
+            let hl_dir = dir.join("hardlink-attack");
+            fs::create_dir_all(&hl_dir).unwrap();
+            let roll = hl_dir.join("roll.md");
+            let arch = hl_dir.join("archive.md");
+            let decoy_tmp = hl_dir.join("roll.md.tmp");
+            let prior_note = "<!-- prior-archive-sentinel #99901 deadbeef1234 -->\n";
+            fs::write(&arch, prior_note).unwrap();
+            fs::hard_link(&arch, &decoy_tmp).unwrap();
+            let mut big_roll = String::from("# Roll\n\n## Active\n- Keep #88801 cafebabe1111.\n\n");
+            for i in 0..18 {
+                big_roll.push_str(&format!(
+                    "## 2026-12-16T12:{:02}Z Step {i}\n- Receipt #{:05} {:08x}fedcba98 with padding text to force archive compaction.\n\n",
+                    i,
+                    88000 + i,
+                    i + 1
+                ));
+            }
+            fs::write(&roll, &big_roll).unwrap();
+            let orig_tokens = extract_receipt_tokens(&big_roll);
+            let rep = compact_now(&CompactNowOptions {
+                file: roll.clone(),
+                archive: arch.clone(),
+                max_bytes: 512,
+                dry_run: false,
+            })
+            .unwrap();
+            assert!(rep.changed);
+            assert!(rep.output_bytes <= 512);
+            let final_roll = fs::read_to_string(&roll).unwrap();
+            let final_arch = fs::read_to_string(&arch).unwrap();
+            assert!(final_roll.len() <= 512);
+            assert!(
+                final_arch.starts_with(prior_note),
+                "prior archive note must survive intact"
+            );
+            let post_tokens = extract_receipt_tokens(&format!("{final_roll}\n{final_arch}"));
+            assert!(
+                orig_tokens.is_subset(&post_tokens),
+                "100% of original receipt tokens must survive on disk"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1792,8 +2010,80 @@ mod tests {
         );
         assert!(bad.is_err(), "decide must refuse superseding a pinned rule");
 
-        // Even if a raw decision record references pin.id in text, upkeep must NOT retire pin.id.
+        // Regression P1-B (Round 2): global decision (project_id: None) MUST NOT supersede
+        // a project-scoped decision, and project-scoped decision MUST NOT supersede a global one.
+        let alpha_dec = decide(
+            &mut st,
+            &DecideRequest {
+                content: "Alpha project uses deterministic hourly compaction".into(),
+                project_id: Some("alpha".into()),
+                supersedes: vec![],
+                force: false,
+            },
+        )
+        .unwrap();
+        let alpha_id = alpha_dec.saved_id.unwrap();
+        let global_hijack = decide(
+            &mut st,
+            &DecideRequest {
+                content: "Global decision trying to supersede alpha".into(),
+                project_id: None,
+                supersedes: vec![alpha_id],
+                force: false,
+            },
+        );
+        assert!(
+            global_hijack.is_err(),
+            "global decide(project_id: None) must refuse superseding alpha decision"
+        );
+        let beta_hijack = decide(
+            &mut st,
+            &DecideRequest {
+                content: "Beta decision trying to supersede alpha".into(),
+                project_id: Some("beta".into()),
+                supersedes: vec![alpha_id],
+                force: false,
+            },
+        );
+        assert!(
+            beta_hijack.is_err(),
+            "beta decide must refuse superseding alpha decision"
+        );
+
+        // Even if a rogue global record in the store writes `Supersedes <alpha_id>:`,
+        // bootstrap (both global and alpha), board, and upkeep must all keep alpha_id active.
         let now = unix_now();
+        let rogue_global_id = st.alloc_ids(1);
+        let rogue_global = Node::new(
+            rogue_global_id,
+            "Rogue global decision",
+            format!("Supersedes {alpha_id}: unauthorized cross-scope text"),
+            "decisions",
+            Class::Memory,
+            "test",
+            now,
+        );
+        st.put_document(&rogue_global, ChunkGeometry::default(), now)
+            .unwrap();
+        st.commit().unwrap();
+
+        let boot_global = bootstrap(&st, None, 50).unwrap();
+        assert!(
+            boot_global
+                .active_decisions
+                .iter()
+                .any(|d| d.id == alpha_id),
+            "global bootstrap must keep alpha decision active despite rogue global edge"
+        );
+        let boot_alpha = bootstrap(&st, Some("alpha"), 50).unwrap();
+        assert!(
+            boot_alpha.active_decisions.iter().any(|d| d.id == alpha_id),
+            "alpha bootstrap must keep alpha decision active"
+        );
+        let up_global = upkeep(&mut st, None, false).unwrap();
+        assert_eq!(up_global.decisions_linked, 0);
+
+        // Even if a raw decision record references pin.id in text, upkeep must NOT retire pin.id.
         let raw_id = st.alloc_ids(1);
         let mut raw = Node::new(
             raw_id,
