@@ -1,4 +1,4 @@
-# Integrating `augmem` with MCP Clients (v0.3.2)
+# Integrating `augmem` with MCP Clients (v0.4.0)
 
 `augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 3 tools: `memory_save`, `memory_query`, and `memory_context`. There is no background daemon, zero telemetry, and zero LLM calls mutating your stored records.
 
@@ -148,7 +148,7 @@ Add to Zed `settings.json` (`templates/zed.settings.json`):
 
 ## 9. Docker / OCI (MCP Registry)
 
-When running `ghcr.io/augmentation-ai/augmem` in MCP `stdio` mode, mount `/data` persistently so your memory store survives `--rm` container restarts. On immutable `v0.3.2`, always pass `--mount` explicitly; starting in `v0.4.0+` (alongside the Local Recall Index release), `server.json` declares `--mount type=volume,src={volume_name},dst=/data` (`volume_name` default `augmem-data`), the image initializes `/data` with mode `0700` for `10001:10001`, and the entrypoint refuses `uid 0` while checking `store.mdbx` permissions before launch. At release composition, keep `server.json` `version`, `packages[0].identifier` tag, and `engine/Cargo.toml` synchronized at `0.4.0` (never retag `0.3.2`).
+When running `ghcr.io/augmentation-ai/augmem` in MCP `stdio` mode, mount `/data` persistently so your memory store survives `--rm` container restarts. In v0.4.0, `server.json` declares `--mount type=volume,src={volume_name},dst=/data` (`volume_name` default `augmem-data`), the image initializes `/data` with mode `0700` for `10001:10001`, and the entrypoint refuses `uid 0` while checking `store.mdbx` permissions before launch.
 
 - **Named volume (recommended -- works cleanly with default `uid 10001`):**
   ```bash
@@ -174,7 +174,7 @@ No environment variables are needed if models live in `<binary_dir>/models`, `./
 
 Point two or more MCP clients (for example Claude Code, Cursor, Gemini CLI, and Codex CLI) at the same `--store /path/to/memory.store` path:
 
-- **`v0.3.0` and later (current version is `v0.3.2`, concurrent local `--mcp`):** Each `augmem --mcp` process validates the store (and optional `--key-file` / `--passphrase-file` / `--keychain` material) at startup and immediately releases the exclusive file lock (`flock`). Handshakes (`initialize`, `tools/list`, `ping`, `notifications/*`) run lock-free, any loaded in-process encoder stays warm in process memory, and each `tools/call` acquires the lock with bounded jittered retry/backoff (`AUGMEM_MCP_LOCK_WAIT_MS`, default `5000` ms), reads/commits against fresh on-disk state, and releases the lock before replying. Multiple MCP clients can stay open simultaneously on the same plaintext v1 or AEAD-encrypted v2 store and see each other's saves immediately.
+- **`v0.3.0` and later (current version is `v0.4.0`, concurrent local `--mcp`):** Each `augmem --mcp` process validates the store (and optional `--key-file` / `--passphrase-file` / `--keychain` material) at startup and immediately releases the exclusive file lock (`flock`). Handshakes (`initialize`, `tools/list`, `ping`, `notifications/*`) run lock-free, any loaded in-process encoder stays warm in process memory, and each `tools/call` acquires the lock with bounded jittered retry/backoff (`AUGMEM_MCP_LOCK_WAIT_MS`, default `5000` ms), reads/commits against fresh on-disk state, and releases the lock before replying. Multiple MCP clients can stay open simultaneously on the same plaintext v1 or AEAD-encrypted v2 store and see each other's saves immediately.
 - **`v0.1.0` release binary (sequential local `--mcp`):** The `v0.1.0` binary holds an exclusive `flock` for the entire lifetime of a running `--mcp` process, so a second simultaneous local `--mcp` client fails with `busy: native open: operation would block`. On `v0.1.0`, close the first client before opening the second on the same store file, run a single `augmem start --store ...` HTTP server, upgrade to the published `v0.3.0` release or later, or use **Hosted Memory MCP** at [augmentationai.com](https://augmentationai.com) for multi-device/multi-client concurrency.
 
 Every saved decision stays local on your disk with immutable provenance, and another model can recall or supersede it immediately.
