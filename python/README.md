@@ -4,13 +4,16 @@ For local use, start with MCP over stdio. The native engine communicates with yo
 
 ## Install the engine and fetch the model
 
-Use Python 3.9 or later. On Debian or Ubuntu, install `python3-venv` if needed. On Linux x86_64 with glibc, use Bash, curl, GNU coreutils, tar and gzip to install the verified release in your home directory. For macOS, download the matching [v0.3.2 archive](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.2), verify it against the release checksums and unpack it in `~/.augmem` instead.
+Use Python 3.9 or later. On Debian or Ubuntu, install `python3-venv` if needed. On Linux x86_64 with glibc, use Bash, curl, GNU coreutils, and unzip to install the verified release in your home directory. For other platforms, see the [source build instructions](https://github.com/augmentation-ai/augmem/blob/v0.4.0/README.md#option-b--build-from-source).
 
 ```bash
-mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" && curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz && curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/SHA256SUMS && grep -F '  augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS | sha256sum -c - && tar -xzf augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
+curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.4.0/augmem-v0.4.0-linux-x86_64.zip &&
+echo '09ef7599ccc9e582d8de504278193b7de75bc06f2c4708014b1f7cc97e44a219  augmem-v0.4.0-linux-x86_64.zip' | sha256sum -c - &&
+unzip -o augmem-v0.4.0-linux-x86_64.zip
 ```
 
-On either platform, continue in the same shell.
+Continue in the same Linux shell.
 
 ```bash
 python3 -m venv "$HOME/.augmem/venv"
@@ -28,10 +31,10 @@ In your MCP client, select the executable at `$HOME/.augmem/augmem` with argumen
 
 ## Use the Python client
 
-The PyPI command pins the 0.3.1 client. The native engine above is v0.3.2.
+Install the Python client that matches the v0.4.0 engine.
 
 ```bash
-"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.3.1
+"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.4.0
 "$HOME/.augmem/venv/bin/python" - <<'PYTHON'
 from pathlib import Path
 from augmem import Memory
@@ -51,7 +54,7 @@ At-rest encryption is opt-in. Create a key with `augmem keygen --out PATH` and p
 The Python API includes `save_record`, `list_records`, `match_records`,
 `rate_record`, `import_markdown`, `export_markdown`, and `init_shim`.
 These helpers call a local engine that implements the corresponding commands.
-The 0.3.2 release engine supports the basic SDK example above. Typed operations require an engine with the corresponding typed command.
+Use the matching v0.4.0 engine for this example.
 
 ## License and commercial inquiries
 

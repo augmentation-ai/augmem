@@ -1,11 +1,11 @@
 # augmem
 
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.2)
+[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.4.0)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.2)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.4.0)
 [![Companion: VPQN v0.1.1](https://img.shields.io/badge/companion-VPQN%20v0.1.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)
 [![M8ven score: B](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem)
 
@@ -17,10 +17,13 @@
 
 ### Option A — Prebuilt release for Linux x86_64
 
-Use Bash, curl, GNU coreutils, tar, gzip and Python 3.9+ on a glibc system. Run this line as your regular user to download, verify and unpack v0.3.2 in `~/.augmem`. It replaces existing release files there. To compile locally, see [Option B](#option-b--build-from-source).
+Use Bash, curl, GNU coreutils, unzip and Python 3.9+ on a glibc system. Run these commands as your regular user to download, verify and unpack v0.4.0 in `~/.augmem`. It replaces existing release files there. To compile locally, see [Option B](#option-b--build-from-source).
 
 ```bash
-mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" && curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz && curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.3.2/SHA256SUMS && grep -F '  augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS | sha256sum -c - && tar -xzf augmem-v0.3.2-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
+curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.4.0/augmem-v0.4.0-linux-x86_64.zip &&
+echo '09ef7599ccc9e582d8de504278193b7de75bc06f2c4708014b1f7cc97e44a219  augmem-v0.4.0-linux-x86_64.zip' | sha256sum -c - &&
+unzip -o augmem-v0.4.0-linux-x86_64.zip
 ```
 
 In the same shell, fetch the public embedding weights, then run the example with the bundled Python client.
@@ -34,10 +37,10 @@ The example saves three notes in a temporary store. Look for a beagle, Tuesday a
 
 ### Check the evidence
 
-Tag `v0.3.2` predates `bench/longmemeval-s-20261212/`. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of `main` and runs the verifier locally.
+The v0.4.0 source includes the benchmark evidence. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of the release tag and runs the verifier locally.
 
 ```bash
-git clone --depth 1 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
+git clone --depth 1 --branch v0.4.0 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
 ```
 
 Expect `Overall 490/500 98.00%`. The [proof files](bench/longmemeval-s-20261212/README.md) include [verify.py](bench/longmemeval-s-20261212/verify.py) for offline verification and [regrade.py](bench/longmemeval-s-20261212/regrade.py) for optional paid grading with the official evaluator. The offline check verifies the file hashes and recounts the saved labels.
@@ -113,7 +116,7 @@ Install [rustup](https://rustup.rs/) as your regular user, then build in a fresh
 The build needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and several GB of free disk space. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
 
 ```bash
-git clone --depth 1 --branch v0.3.2 https://github.com/augmentation-ai/augmem.git && cd augmem
+git clone --depth 1 --branch v0.4.0 https://github.com/augmentation-ai/augmem.git && cd augmem
 scripts/build.sh                 # first build produces target/release/augmem
 export AUGMEM_BIN="$PWD/target/release/augmem"
 scripts/fetch-models.sh          # Linux/macOS (Windows PowerShell: .\scripts\fetch-models.ps1)
@@ -153,10 +156,10 @@ augmem --mcp --store ~/.augmem/memory.store
 
 ### Docker / OCI Container Persistence
 
-Always mount persistent storage at `/data` when running `ghcr.io/augmentation-ai/augmem` with `--rm`; without a volume or bind mount, the container's writable layer is discarded when it stops. Starting in `v0.4.0+` (with the Local Recall Index release), `server.json` declares a default Docker named volume (`augmem-data`) via `runtimeArguments`, the image initializes `/data` as `0700` owned by `10001:10001`, and the entrypoint validates non-root write access (on immutable `v0.3.2`, pass `--mount` explicitly and never retag `0.3.2`; when cutting `v0.4.0`, bump `server.json` `version`, `packages[0].identifier`, and `engine/Cargo.toml` together):
+Always mount persistent storage at `/data` when running `ghcr.io/augmentation-ai/augmem` with `--rm`; without a volume or bind mount, the container's writable layer is discarded when it stops. The v0.4.0 MCP Registry manifest declares a named volume by default. For direct Docker runs, specify the mount explicitly.
 
 ```bash
-# Recommended (`v0.3.2` manual mount; default in `v0.4.0+` MCP Registry manifest)
+# Use the default named volume
 docker run -i --rm \
   --mount type=volume,src=augmem-data,dst=/data \
   ghcr.io/augmentation-ai/augmem:0.4.0 --store /data/memory.store
