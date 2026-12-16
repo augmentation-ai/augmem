@@ -1,0 +1,11 @@
+# Drop into ~/.config/systemd/user/augmem-maintain.service and enable augmem-maintain.timer
+# for hourly zero-LLM self-maintenance (upkeep + blind restore drill + 6-invariant board).
+[Unit]
+Description=augmem deterministic zero-LLM self-maintenance pass
+
+[Service]
+Type=oneshot
+ExecStart=%h/.augmem/augmem maintain --store %h/.augmem/memory.store --board-out %h/.augmem/BOARD.md
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes

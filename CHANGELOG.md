@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0 - 2026-12-16
+
+### Full Sovereign Memory & Operating Layer Release (Bundled Adapter + Repo Wiki-in-Memory + Governance + Deterministic Scripted Tools)
+
+- **Bundled Rank-16 Nomic LoRA Adapter & Production Retrieval Profile:** Ships `adapters/augmem-t11-adapter.safetensors` (`2.3 MiB`, SHA-256 `f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e`) directly in the repository and release bundle with automatic discovery in `nomic_inprocess` (opt-out via `AUGMEM_NO_ADAPTER=1`, override via `AUGMEM_NOMIC_ADAPTER`). Adds `--profile production` (`AUGMEM_PROFILE=production`) enabling the full multi-lane retrieval defaults (BM25 `k1=0.8`/`b=0.5`, temporal lanes, S2 guard & pool 200, window filtering, V3 evidence gate/receipts, and KaLM doc windowing) without overriding explicit user environment variables.
+- **Native Git & GitHub Wiki-in-Memory (`augmem sync-repo` / MCP `memory_sync_repo`):** Deterministically indexes any local Git repository (or public `https://` GitHub repository via CLI with SSRF/symlink/traversal refusal) section-by-section with Markdown heading breadcrumbs (`File.md § H1 > H2 > H3`) into `wiki/<slug>`, `SKILL.md` playbooks into `skills/<slug>`, and recent git commit digests into `git/<slug>`. Enforces content-hash idempotency and inline secret hygiene guards with zero LLM calls.
+- **Native Zero-LLM Governance Layer (`decide`, `pin`, `bootstrap`, `board`, `compact-now` + MCP tools):**
+  - `augmem decide` / `memory_decide`: Saves binding decisions to `decisions` after running a deterministic conflict guard against active non-superseded decisions (exiting `3` / `conflict_detected` on overlap unless `--supersedes` or `--force` is passed).
+  - `augmem pin` / `memory_pin`: Idempotent permanent standing rules in `pinned`.
+  - `augmem bootstrap` / `memory_bootstrap`: One-shot deterministic session-start priming packet (pinned rules, active non-superseded decisions, synced repo wiki/skills/git inventory, recent lessons).
+  - `augmem board` / `memory_board`: 6-invariant zero-LLM Memory Board (`INV-STORE-INTEGRITY`, `INV-SECRET-HYGIENE` without ever printing secret values, `INV-DECISIONS-HYGIENE`, `INV-DUPLICATE-HEALTH`, `INV-WIKI-COVERAGE`, `INV-ENCRYPTION-POSTURE`) outputting Markdown + SHA-256 receipt.
+  - `augmem compact-now`: Lossless `<4 KB` rolling `NOW.md` compactor with append-safe archive deduplication and mechanical receipt token conservation.
+- **Zero-Token Deterministic Deterministic Scripted Tools Engine (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Embeds all 22 pure deterministic zero-token scripted tools directly into `augmem` with SHA-256 input/output receipts — including `falsify` (bootstrap CI KEEP/DROP), `paired_delta` (exact McNemar), `ab_ci`, `mde`, `stats`, `autopsy`, `kev_verdict`, `forge_suggest`, `judgecal`, `mirror`, and agent loop debugging verbs (`debug.replay`, `debug.diagnose`, `debug.autopsy`).
+
 ## 0.4.0 - 2026-12-14
 
 ### Deterministic Memory Engine & Scripted Tools Release

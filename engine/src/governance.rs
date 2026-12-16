@@ -1,0 +1,1763 @@
+//! Native zero-LLM Governance, Invariants Board, Session Bootstrap, Production
+//! Retrieval Profile, and Lossless `<4 KB` `NOW.md` Rolling Compactor.
+//!
+//! Every check and compaction here is 100% deterministic Rust with cryptographic
+//! SHA-256 receipts and zero LLM calls.
+
+use crate::chunk::ChunkGeometry;
+use crate::node::{Class, MemType, Node, Reach, ReachReason, State};
+use crate::organization::Scope;
+use crate::store::Store;
+use crate::wiki_sync::{detect_inline_secret, slugify, sync_repo, SyncRepoOptions};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Apply our full production retrieval defaults without clobbering any explicitly
+/// set environment variable (`--profile production` / `AUGMEM_PROFILE=production`).
+pub fn apply_production_profile() -> Vec<(&'static str, &'static str)> {
+    const DEFAULTS: &[(&str, &str)] = &[
+        ("SUBSTRATE_BM25_K1", "0.8"),
+        ("SUBSTRATE_BM25_B", "0.5"),
+        ("SUBSTRATE_LANES_TEMPORAL", "1"),
+        ("SUBSTRATE_S2", "1"),
+        ("SUBSTRATE_S2_GUARD", "1"),
+        ("SUBSTRATE_S2_POOL", "200"),
+        ("SUBSTRATE_WINDOW_FILTER", "1"),
+        ("SUBSTRATE_WINDOW_EXT", "1"),
+        ("SUBSTRATE_CTX_CURRENT_ONLY", "1"),
+        ("SUBSTRATE_V3_ANSWER_GUIDE", "1"),
+        ("SUBSTRATE_V3_EVIDENCE_GATE", "1"),
+        ("SUBSTRATE_V3_EVIDENCE_RECEIPT", "1"),
+        ("SUBSTRATE_V3_LEDGER_ROUTES", "1"),
+        ("SUBSTRATE_V3_LOOKUP_K", "12"),
+        ("SUBSTRATE_V3_OPEN_K", "12"),
+        ("SUBSTRATE_V3_AGG_SESSIONS", "10"),
+        ("SUBSTRATE_V3_EXCERPT_BYTES", "2000"),
+        ("SUBSTRATE_KALM_DOC_WINDOW", "1"),
+        ("SUBSTRATE_KALM_RECALL_TOPK", "50"),
+        ("SUBSTRATE_RERANK_POOL", "50"),
+        ("AUG_MEMORY_QUERY_VECTOR_REUSE", "1"),
+    ];
+    let mut applied = Vec::new();
+    for &(k, v) in DEFAULTS {
+        if std::env::var_os(k).is_none() {
+            // Safe here: called during single-threaded startup before worker threads spawn.
+            std::env::set_var(k, v);
+            applied.push((k, v));
+        }
+    }
+    applied
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    format!("{:x}", h.finalize())
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn tokenize_keywords(text: &str) -> BTreeSet<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "that", "this", "from", "into", "when", "will", "must",
+        "should", "never", "always", "decision", "decided", "project", "why", "use", "using",
+        "are", "was", "were", "have", "has", "not", "all", "any", "only", "but", "about", "our",
+    ];
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|t| t.to_ascii_lowercase())
+        .filter(|t| t.len() >= 4 && !STOP.contains(&t.as_str()))
+        .collect()
+}
+
+fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count() as f64;
+    let union = a.union(b).count() as f64;
+    if union == 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+/// Extract numeric decision IDs named in `Supersedes 123, 456:` prefixes.
+pub fn parse_superseded_ids(content: &str) -> Vec<u64> {
+    let trimmed = content.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest_idx) = lower.strip_prefix("supersedes ") else {
+        return Vec::new();
+    };
+    let head = rest_idx
+        .split(':')
+        .next()
+        .unwrap_or(rest_idx)
+        .chars()
+        .take(120)
+        .collect::<String>();
+    head.split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecisionConflict {
+    pub id: u64,
+    pub overlap: f64,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecideRequest {
+    pub content: String,
+    pub project_id: Option<String>,
+    pub supersedes: Vec<u64>,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecideOutcome {
+    pub schema: String,
+    pub status: String, // "saved" | "conflict_detected"
+    pub saved_id: Option<u64>,
+    pub supersedes: Vec<u64>,
+    pub conflicts: Vec<DecisionConflict>,
+    pub receipt_sha256: String,
+}
+
+/// Save a binding decision in `decisions` after running a deterministic conflict guard
+/// against existing active (non-superseded) decisions.
+pub fn decide(store: &mut Store, req: &DecideRequest) -> Result<DecideOutcome, String> {
+    let trimmed = req.content.trim();
+    if trimmed.is_empty() {
+        return Err("decision content must be non-empty".into());
+    }
+    if let Some(kind) = detect_inline_secret(trimmed) {
+        return Err(format!(
+            "refused decision containing secret pattern: {kind}"
+        ));
+    }
+
+    let mut all_decisions: Vec<Node> = Vec::new();
+    let mut superseded_set: BTreeSet<u64> = BTreeSet::new();
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.state == State::Live && n.parent.is_none() && n.namespace == "decisions" {
+                let scope_ok = match &req.project_id {
+                    Some(pid) => {
+                        n.organization.as_ref().map(|o| o.project_id()) == Some(pid.as_str())
+                    }
+                    None => true,
+                };
+                if scope_ok {
+                    for sid in parse_superseded_ids(&n.content) {
+                        superseded_set.insert(sid);
+                    }
+                    all_decisions.push(n);
+                }
+            }
+            true
+        })
+        .map_err(|e| format!("failed scanning decisions: {e}"))?;
+
+    let mut explicit_supersedes = req.supersedes.clone();
+    explicit_supersedes.extend(parse_superseded_ids(trimmed));
+    explicit_supersedes.sort_unstable();
+    explicit_supersedes.dedup();
+
+    let new_tokens = tokenize_keywords(trimmed);
+    let mut conflicts: Vec<DecisionConflict> = Vec::new();
+    for existing in &all_decisions {
+        if superseded_set.contains(&existing.id) || explicit_supersedes.contains(&existing.id) {
+            continue;
+        }
+        let ex_tokens = tokenize_keywords(&existing.content);
+        let overlap = jaccard(&new_tokens, &ex_tokens);
+        let shared = new_tokens.intersection(&ex_tokens).count();
+        if overlap >= 0.28 && shared >= 3 {
+            let preview: String = existing.content.chars().take(180).collect();
+            conflicts.push(DecisionConflict {
+                id: existing.id,
+                overlap: (overlap * 1000.0).round() / 1000.0,
+                preview,
+            });
+        }
+    }
+    conflicts.sort_by(|a, b| {
+        b.overlap
+            .partial_cmp(&a.overlap)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    if !conflicts.is_empty() && explicit_supersedes.is_empty() && !req.force {
+        let receipt = sha256_hex(format!("conflict|{}|{}", trimmed, conflicts.len()).as_bytes());
+        return Ok(DecideOutcome {
+            schema: "augmem.decide/1".into(),
+            status: "conflict_detected".into(),
+            saved_id: None,
+            supersedes: Vec::new(),
+            conflicts,
+            receipt_sha256: receipt,
+        });
+    }
+
+    let final_content = if !explicit_supersedes.is_empty()
+        && !trimmed.to_ascii_lowercase().starts_with("supersedes ")
+    {
+        let ids_str = explicit_supersedes
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Supersedes {ids_str}: {trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+
+    let now = unix_now();
+    let id = store.alloc_ids(1);
+    let title: String = final_content
+        .lines()
+        .next()
+        .unwrap_or("Decision")
+        .chars()
+        .take(96)
+        .collect();
+    let mut n = Node::new(
+        id,
+        title,
+        &final_content,
+        "decisions",
+        Class::Memory,
+        "governance".to_owned(),
+        now,
+    );
+    n.mem_type = MemType::Decision;
+    n.importance = 0.95;
+    if let Some(pid) = &req.project_id {
+        n.organization =
+            Some(Scope::new("local", pid).map_err(|e| format!("invalid project_id: {e}"))?);
+    }
+    store
+        .put_document(&n, ChunkGeometry::default(), now)
+        .map_err(|e| format!("failed saving decision: {e}"))?;
+    store
+        .commit()
+        .map_err(|e| format!("failed committing decision: {e}"))?;
+
+    let receipt = sha256_hex(format!("saved|{id}|{final_content}").as_bytes());
+    Ok(DecideOutcome {
+        schema: "augmem.decide/1".into(),
+        status: "saved".into(),
+        saved_id: Some(id),
+        supersedes: explicit_supersedes,
+        conflicts,
+        receipt_sha256: receipt,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinOutcome {
+    pub schema: String,
+    pub status: String, // "saved" | "already_pinned"
+    pub id: u64,
+    pub receipt_sha256: String,
+}
+
+/// Save a standing rule into the `pinned` namespace (idempotent on exact content match).
+pub fn pin_rule(
+    store: &mut Store,
+    content: &str,
+    project_id: Option<&str>,
+) -> Result<PinOutcome, String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("pinned rule content must be non-empty".into());
+    }
+    if let Some(kind) = detect_inline_secret(trimmed) {
+        return Err(format!(
+            "refused pinned rule containing secret pattern: {kind}"
+        ));
+    }
+    let mut existing_id: Option<u64> = None;
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.state == State::Live
+                && n.parent.is_none()
+                && n.namespace == "pinned"
+                && n.content.trim() == trimmed
+                && n.organization.as_ref().map(|o| o.project_id()) == project_id
+            {
+                existing_id = Some(n.id);
+                return false;
+            }
+            true
+        })
+        .map_err(|e| format!("failed scanning pinned rules: {e}"))?;
+
+    if let Some(id) = existing_id {
+        return Ok(PinOutcome {
+            schema: "augmem.pin/1".into(),
+            status: "already_pinned".into(),
+            id,
+            receipt_sha256: sha256_hex(format!("already|{id}|{trimmed}").as_bytes()),
+        });
+    }
+
+    let now = unix_now();
+    let id = store.alloc_ids(1);
+    let title: String = trimmed
+        .lines()
+        .next()
+        .unwrap_or("Pinned rule")
+        .chars()
+        .take(96)
+        .collect();
+    let mut n = Node::new(
+        id,
+        title,
+        trimmed,
+        "pinned",
+        Class::Memory,
+        "governance".to_owned(),
+        now,
+    );
+    n.mem_type = MemType::Rule;
+    n.importance = 1.0;
+    if let Some(pid) = project_id {
+        n.organization =
+            Some(Scope::new("local", pid).map_err(|e| format!("invalid project_id: {e}"))?);
+    }
+    store
+        .put_document(&n, ChunkGeometry::default(), now)
+        .map_err(|e| format!("failed saving pinned rule: {e}"))?;
+    store
+        .commit()
+        .map_err(|e| format!("failed committing pinned rule: {e}"))?;
+    Ok(PinOutcome {
+        schema: "augmem.pin/1".into(),
+        status: "saved".into(),
+        id,
+        receipt_sha256: sha256_hex(format!("saved|{id}|{trimmed}").as_bytes()),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BootstrapRecord {
+    pub id: u64,
+    pub namespace: String,
+    pub title: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BootstrapPacket {
+    pub schema: String,
+    pub project_id: Option<String>,
+    pub pinned: Vec<BootstrapRecord>,
+    pub active_decisions: Vec<BootstrapRecord>,
+    pub wiki_namespaces: BTreeMap<String, usize>,
+    pub skill_namespaces: BTreeMap<String, usize>,
+    pub git_namespaces: BTreeMap<String, usize>,
+    pub recent_lessons: Vec<BootstrapRecord>,
+    pub markdown: String,
+    pub receipt_sha256: String,
+}
+
+/// Generate a deterministic session-start priming packet: pinned rules, active
+/// (non-superseded) decisions, synced wiki/skills/git inventory, and recent lessons.
+pub fn bootstrap(
+    store: &Store,
+    project_id: Option<&str>,
+    limit: usize,
+) -> Result<BootstrapPacket, String> {
+    let cap = limit.clamp(1, 200);
+    let mut pinned = Vec::new();
+    let mut decisions_all = Vec::new();
+    let mut superseded_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut wiki_namespaces: BTreeMap<String, usize> = BTreeMap::new();
+    let mut skill_namespaces: BTreeMap<String, usize> = BTreeMap::new();
+    let mut git_namespaces: BTreeMap<String, usize> = BTreeMap::new();
+    let mut lessons = Vec::new();
+
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.state != State::Live || n.parent.is_some() {
+                return true;
+            }
+            if let Some(pid) = project_id {
+                if n.organization.as_ref().map(|o| o.project_id()) != Some(pid)
+                    && n.namespace != "pinned"
+                {
+                    return true;
+                }
+            }
+            if n.namespace == "pinned" {
+                pinned.push(BootstrapRecord {
+                    id: n.id,
+                    namespace: n.namespace,
+                    title: n.title,
+                    content: n.content,
+                });
+            } else if n.namespace == "decisions" {
+                for sid in parse_superseded_ids(&n.content) {
+                    superseded_ids.insert(sid);
+                }
+                decisions_all.push(BootstrapRecord {
+                    id: n.id,
+                    namespace: n.namespace,
+                    title: n.title,
+                    content: n.content,
+                });
+            } else if n.namespace.starts_with("wiki/") {
+                *wiki_namespaces.entry(n.namespace).or_insert(0) += 1;
+            } else if n.namespace.starts_with("skills/") {
+                *skill_namespaces.entry(n.namespace).or_insert(0) += 1;
+            } else if n.namespace.starts_with("git/") {
+                *git_namespaces.entry(n.namespace).or_insert(0) += 1;
+            } else if n.namespace == "lessons" || n.namespace.starts_with("lessons/") {
+                lessons.push(BootstrapRecord {
+                    id: n.id,
+                    namespace: n.namespace,
+                    title: n.title,
+                    content: n.content,
+                });
+            }
+            true
+        })
+        .map_err(|e| format!("bootstrap scan failed: {e}"))?;
+
+    pinned.sort_by_key(|r| r.id);
+    let mut active_decisions: Vec<BootstrapRecord> = decisions_all
+        .into_iter()
+        .filter(|r| !superseded_ids.contains(&r.id))
+        .collect();
+    active_decisions.sort_by_key(|r| std::cmp::Reverse(r.id));
+    active_decisions.truncate(cap);
+
+    lessons.sort_by_key(|r| std::cmp::Reverse(r.id));
+    lessons.truncate(cap.min(20));
+
+    let mut md = String::new();
+    md.push_str("# Augmem Session Bootstrap\n\n");
+    if let Some(pid) = project_id {
+        md.push_str(&format!("Project scope: `{pid}`\n\n"));
+    }
+    md.push_str(&format!("## Pinned Rules ({})\n", pinned.len()));
+    for r in &pinned {
+        md.push_str(&format!("- [#{id}] {c}\n", id = r.id, c = r.content.trim()));
+    }
+    md.push_str(&format!(
+        "\n## Active Decisions ({})\n",
+        active_decisions.len()
+    ));
+    for r in &active_decisions {
+        md.push_str(&format!("- [#{id}] {c}\n", id = r.id, c = r.content.trim()));
+    }
+    if !wiki_namespaces.is_empty() || !skill_namespaces.is_empty() || !git_namespaces.is_empty() {
+        md.push_str("\n## Synced Repository Knowledge\n");
+        for (ns, cnt) in &wiki_namespaces {
+            md.push_str(&format!("- `{ns}`: {cnt} sections\n"));
+        }
+        for (ns, cnt) in &skill_namespaces {
+            md.push_str(&format!("- `{ns}`: {cnt} skills\n"));
+        }
+        for (ns, cnt) in &git_namespaces {
+            md.push_str(&format!("- `{ns}`: {cnt} commit digests\n"));
+        }
+    }
+    if !lessons.is_empty() {
+        md.push_str(&format!("\n## Recent Lessons ({})\n", lessons.len()));
+        for r in &lessons {
+            md.push_str(&format!("- [#{id}] {c}\n", id = r.id, c = r.content.trim()));
+        }
+    }
+
+    let receipt = sha256_hex(md.as_bytes());
+    Ok(BootstrapPacket {
+        schema: "augmem.bootstrap/1".into(),
+        project_id: project_id.map(str::to_owned),
+        pinned,
+        active_decisions,
+        wiki_namespaces,
+        skill_namespaces,
+        git_namespaces,
+        recent_lessons: lessons,
+        markdown: md,
+        receipt_sha256: receipt,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InvariantResult {
+    pub id: String,
+    pub status: String, // "HOLDS" | "WARN" | "VIOLATED"
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardReport {
+    pub schema: String,
+    pub holding: usize,
+    pub warnings: usize,
+    pub violated: usize,
+    pub total: usize,
+    pub live_nodes: usize,
+    pub namespaces: usize,
+    pub invariants: Vec<InvariantResult>,
+    pub markdown: String,
+    pub receipt_sha256: String,
+}
+
+/// Deterministic zero-LLM Memory Invariants Board (`augmem board` / MCP `memory_board`).
+pub fn run_board(
+    store: &Store,
+    store_path: Option<&Path>,
+    project_id: Option<&str>,
+) -> Result<BoardReport, String> {
+    let mut live_nodes = 0usize;
+    let mut namespaces: BTreeSet<String> = BTreeSet::new();
+    let mut secret_hits: Vec<(u64, &'static str)> = Vec::new();
+    let mut hash_counts: BTreeMap<(String, String), Vec<u64>> = BTreeMap::new();
+    let mut wiki_count = 0usize;
+    let mut skill_count = 0usize;
+    let mut git_count = 0usize;
+    let mut decisions: Vec<Node> = Vec::new();
+    let mut superseded: BTreeSet<u64> = BTreeSet::new();
+
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.state != State::Live || n.parent.is_some() {
+                return true;
+            }
+            if let Some(pid) = project_id {
+                if n.organization.as_ref().map(|o| o.project_id()) != Some(pid)
+                    && n.namespace != "pinned"
+                {
+                    return true;
+                }
+            }
+            live_nodes += 1;
+            namespaces.insert(n.namespace.clone());
+            if let Some(kind) = detect_inline_secret(&n.content) {
+                secret_hits.push((n.id, kind));
+            }
+            let norm_hash = sha256_hex(n.content.trim().as_bytes());
+            hash_counts
+                .entry((n.namespace.clone(), norm_hash))
+                .or_default()
+                .push(n.id);
+            if n.namespace.starts_with("wiki/") {
+                wiki_count += 1;
+            } else if n.namespace.starts_with("skills/") {
+                skill_count += 1;
+            } else if n.namespace.starts_with("git/") {
+                git_count += 1;
+            } else if n.namespace == "decisions" {
+                for sid in parse_superseded_ids(&n.content) {
+                    superseded.insert(sid);
+                }
+                decisions.push(n);
+            }
+            true
+        })
+        .map_err(|e| format!("board scan failed: {e}"))?;
+
+    let mut invariants = Vec::new();
+
+    // 1. Store integrity
+    invariants.push(InvariantResult {
+        id: "INV-STORE-INTEGRITY".into(),
+        status: "HOLDS".into(),
+        summary: format!(
+            "strict decode clean across {live_nodes} live node(s) in {} namespace(s) (backend={})",
+            namespaces.len(),
+            store.backend_name()
+        ),
+    });
+
+    // 2. Secret hygiene (never prints secret text!)
+    if secret_hits.is_empty() {
+        invariants.push(InvariantResult {
+            id: "INV-SECRET-HYGIENE".into(),
+            status: "HOLDS".into(),
+            summary: "0 secret-shaped tokens detected across live nodes".into(),
+        });
+    } else {
+        let sample = secret_hits
+            .iter()
+            .take(5)
+            .map(|(id, kind)| format!("#{id}({kind})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        invariants.push(InvariantResult {
+            id: "INV-SECRET-HYGIENE".into(),
+            status: "VIOLATED".into(),
+            summary: format!(
+                "{} live node(s) matched secret pattern(s): {sample} (values never printed)",
+                secret_hits.len()
+            ),
+        });
+    }
+
+    // 3. Decision conflict hygiene
+    let active_decisions: Vec<&Node> = decisions
+        .iter()
+        .filter(|d| !superseded.contains(&d.id))
+        .collect();
+    let mut conflict_pairs = 0usize;
+    for i in 0..active_decisions.len() {
+        let ti = tokenize_keywords(&active_decisions[i].content);
+        for j in (i + 1)..active_decisions.len() {
+            let tj = tokenize_keywords(&active_decisions[j].content);
+            if jaccard(&ti, &tj) >= 0.45 && ti.intersection(&tj).count() >= 4 {
+                conflict_pairs += 1;
+            }
+        }
+    }
+    invariants.push(InvariantResult {
+        id: "INV-DECISIONS-HYGIENE".into(),
+        status: if conflict_pairs == 0 { "HOLDS" } else { "WARN" }.into(),
+        summary: format!(
+            "{} active / {} superseded decision(s); {} high-overlap un-superseded pair(s)",
+            active_decisions.len(),
+            decisions.len().saturating_sub(active_decisions.len()),
+            conflict_pairs
+        ),
+    });
+
+    // 4. Duplicate health
+    let dup_groups: usize = hash_counts.values().filter(|ids| ids.len() > 1).count();
+    invariants.push(InvariantResult {
+        id: "INV-DUPLICATE-HEALTH".into(),
+        status: if dup_groups == 0 { "HOLDS" } else { "WARN" }.into(),
+        summary: format!("{dup_groups} exact duplicate content group(s) across active nodes"),
+    });
+
+    // 5. Wiki/Skills/Git coverage
+    invariants.push(InvariantResult {
+        id: "INV-WIKI-COVERAGE".into(),
+        status: "HOLDS".into(),
+        summary: format!(
+            "{wiki_count} wiki section(s), {skill_count} skill(s), {git_count} git digest(s) indexed"
+        ),
+    });
+
+    // 6. Encryption & permissions posture
+    let enc_label = if store.is_encrypted() {
+        "AEAD v2 encrypted"
+    } else {
+        "plaintext v1"
+    };
+    let perm_note = store_path
+        .and_then(|p| fs::symlink_metadata(p).ok())
+        .map(|m| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                format!("mode {:04o}", m.permissions().mode() & 0o7777)
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = m;
+                "mode n/a".to_owned()
+            }
+        })
+        .unwrap_or_else(|| "path unspecified".to_owned());
+    invariants.push(InvariantResult {
+        id: "INV-ENCRYPTION-POSTURE".into(),
+        status: "HOLDS".into(),
+        summary: format!("{enc_label} ({perm_note})"),
+    });
+
+    let holding = invariants.iter().filter(|i| i.status == "HOLDS").count();
+    let warnings = invariants.iter().filter(|i| i.status == "WARN").count();
+    let violated = invariants.iter().filter(|i| i.status == "VIOLATED").count();
+    let total = invariants.len();
+
+    let mut md = String::new();
+    md.push_str("# Augmem Invariants Board\n\n");
+    md.push_str(&format!(
+        "Summary: **{holding}/{total} hold**, **{violated} VIOLATED**, **{warnings} warning(s)**\n\n"
+    ));
+    md.push_str("| Invariant | Status | Summary |\n|---|---|---|\n");
+    for inv in &invariants {
+        md.push_str(&format!(
+            "| `{}` | **{}** | {} |\n",
+            inv.id, inv.status, inv.summary
+        ));
+    }
+
+    let receipt = sha256_hex(md.as_bytes());
+    Ok(BoardReport {
+        schema: "augmem.board/1".into(),
+        holding,
+        warnings,
+        violated,
+        total,
+        live_nodes,
+        namespaces: namespaces.len(),
+        invariants,
+        markdown: md,
+        receipt_sha256: receipt,
+    })
+}
+
+/// Options for deterministic `<4 KB` `NOW.md` rolling compaction (`augmem compact-now`).
+#[derive(Debug, Clone)]
+pub struct CompactNowOptions {
+    pub file: PathBuf,
+    pub archive: PathBuf,
+    pub max_bytes: usize,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactNowReport {
+    pub schema: String,
+    pub input_bytes: usize,
+    pub output_bytes: usize,
+    pub archived_sections: usize,
+    pub tokens_conserved: usize,
+    pub dry_run: bool,
+    pub changed: bool,
+    pub receipt_sha256: String,
+}
+
+fn extract_receipt_tokens(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for raw in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '`' | '"' | '\'')
+    }) {
+        let tok = raw.trim_matches(|c: char| matches!(c, '.' | ':' | '!'));
+        if tok.is_empty() {
+            continue;
+        }
+        // Memory/issue IDs like #12345
+        if let Some(digits) = tok.strip_prefix('#') {
+            if (3..=7).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+                out.insert(tok.to_owned());
+                continue;
+            }
+        }
+        // Hex commit/digest prefixes (8..=64 lowercase hex with at least one digit and one hex letter, or >=12 hex)
+        if (8..=64).contains(&tok.len())
+            && tok.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            let has_digit = tok.bytes().any(|b| b.is_ascii_digit());
+            let has_alpha = tok.bytes().any(|b| matches!(b, b'a'..=b'f'));
+            if (has_digit && has_alpha) || tok.len() >= 12 {
+                out.insert(tok.to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn is_core_now_heading(heading: &str) -> bool {
+    let l = heading.to_ascii_lowercase();
+    l.contains("who i am")
+        || l.contains("current goal")
+        || l.contains("active")
+        || l.contains("standing rule")
+        || l.contains("rules")
+        || l.contains("open")
+        || l.contains("next")
+}
+
+/// Losslessly compact a rolling `NOW.md` file under `max_bytes` (hard cap 4095 bytes)
+/// while archiving displaced blocks and mechanically verifying 100% receipt token conservation.
+pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String> {
+    if opts.max_bytes < 512 || opts.max_bytes > 4095 {
+        return Err("max_bytes must be within 512..=4095".into());
+    }
+    let meta = fs::symlink_metadata(&opts.file)
+        .map_err(|e| format!("cannot inspect {}: {e}", opts.file.display()))?;
+    if !meta.file_type().is_file() {
+        return Err("NOW.md target must be a regular non-symlink file".into());
+    }
+    let input = fs::read_to_string(&opts.file)
+        .map_err(|e| format!("failed reading {}: {e}", opts.file.display()))?;
+    if let Some(kind) = detect_inline_secret(&input) {
+        return Err(format!(
+            "refused compacting NOW.md containing secret pattern: {kind}"
+        ));
+    }
+    let input_bytes = input.len();
+    let input_tokens = extract_receipt_tokens(&input);
+
+    if input_bytes <= opts.max_bytes {
+        return Ok(CompactNowReport {
+            schema: "augmem.compact-now/1".into(),
+            input_bytes,
+            output_bytes: input_bytes,
+            archived_sections: 0,
+            tokens_conserved: input_tokens.len(),
+            dry_run: opts.dry_run,
+            changed: false,
+            receipt_sha256: sha256_hex(input.as_bytes()),
+        });
+    }
+
+    // Split into H1 preamble + H2 sections.
+    let mut preamble = String::new();
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut cur_head: Option<String> = None;
+    let mut cur_body = String::new();
+    for line in input.lines() {
+        if line.starts_with("## ") {
+            if let Some(h) = cur_head.take() {
+                sections.push((h, cur_body.trim_end().to_owned()));
+                cur_body.clear();
+            }
+            cur_head = Some(line.to_owned());
+        } else if cur_head.is_some() {
+            if !cur_body.is_empty() {
+                cur_body.push('\n');
+            }
+            cur_body.push_str(line);
+        } else {
+            if !preamble.is_empty() {
+                preamble.push('\n');
+            }
+            preamble.push_str(line);
+        }
+    }
+    if let Some(h) = cur_head {
+        sections.push((h, cur_body.trim_end().to_owned()));
+    }
+
+    // Partition into core (kept first) and chronological/older (displaced to archive as needed).
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut displaced: Vec<(String, String)> = Vec::new();
+    let archive_footer_reserve = 220usize;
+    let budget = opts.max_bytes.saturating_sub(archive_footer_reserve);
+
+    let mut used = preamble.len() + 2;
+    for (idx, (h, b)) in sections.iter().enumerate() {
+        let block_len = h.len() + b.len() + 4;
+        let keep_priority = is_core_now_heading(h) || idx + 1 == sections.len();
+        if keep_priority && used + block_len <= budget {
+            kept.push((h.clone(), b.clone()));
+            used += block_len;
+        } else {
+            displaced.push((h.clone(), b.clone()));
+        }
+    }
+    // Fill remaining budget with newest non-core sections if space allows.
+    let mut final_displaced = Vec::new();
+    for (h, b) in displaced.into_iter().rev() {
+        let block_len = h.len() + b.len() + 4;
+        if used + block_len <= budget {
+            kept.push((h, b));
+            used += block_len;
+        } else {
+            final_displaced.push((h, b));
+        }
+    }
+    final_displaced.reverse();
+
+    // If still oversized (e.g., giant single preamble/section), truncate oldest lines into archive.
+    let mut compacted = String::new();
+    if !preamble.trim().is_empty() {
+        compacted.push_str(preamble.trim_end());
+        compacted.push_str("\n\n");
+    }
+    for (h, b) in &kept {
+        compacted.push_str(h);
+        compacted.push('\n');
+        compacted.push_str(b);
+        compacted.push_str("\n\n");
+    }
+
+    let archive_name = opts
+        .archive
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("NOW-archive.md");
+
+    let mut archive_addition = String::new();
+    for (h, b) in &final_displaced {
+        let block = format!("{h}\n{b}\n");
+        let bhash = sha256_hex(block.as_bytes());
+        archive_addition.push_str(&format!(
+            "\n<!-- augmem-now-archive-sha256:{bhash} -->\n{block}"
+        ));
+    }
+
+    if compacted.len() + 140 > opts.max_bytes {
+        // Move entire input into archive and keep bounded head so hard cap is strictly honored.
+        let full_hash = sha256_hex(input.as_bytes());
+        archive_addition.push_str(&format!(
+            "\n<!-- augmem-now-archive-sha256:{full_hash} -->\n{input}\n"
+        ));
+        let keep_bytes = opts.max_bytes.saturating_sub(140);
+        let mut cut = compacted.len().min(keep_bytes);
+        while cut > 0 && !compacted.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        compacted.truncate(cut);
+        compacted = compacted.trim_end().to_owned();
+        compacted.push_str("\n\n");
+    }
+
+    let arch_sha = sha256_hex(archive_addition.as_bytes());
+    compacted.push_str(&format!(
+        "## Archive Receipt\n- Displaced {} section(s) -> `{archive_name}` (sha256 `{}`)\n",
+        final_displaced.len(),
+        &arch_sha[..16]
+    ));
+
+    if compacted.len() > 4095 {
+        return Err(format!(
+            "compacted NOW.md still exceeds 4095-byte hard cap ({} bytes)",
+            compacted.len()
+        ));
+    }
+
+    // Mechanically verify 100% Receipt Token Conservation across (compacted U existing_archive U archive_addition).
+    let existing_archive = fs::read_to_string(&opts.archive).unwrap_or_default();
+    let union_text = format!("{compacted}\n{existing_archive}\n{archive_addition}");
+    let union_tokens = extract_receipt_tokens(&union_text);
+    let missing: Vec<&String> = input_tokens.difference(&union_tokens).collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "fail-closed: receipt token conservation failed ({} missing tokens, e.g. {})",
+            missing.len(),
+            missing[0]
+        ));
+    }
+
+    if !opts.dry_run {
+        if let Some(parent) = opts.archive.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("failed creating archive dir: {e}"))?;
+        }
+        if opts.archive.exists() {
+            let ameta = fs::symlink_metadata(&opts.archive)
+                .map_err(|e| format!("cannot inspect archive: {e}"))?;
+            if !ameta.file_type().is_file() {
+                return Err("archive path must not be a symlink".into());
+            }
+        }
+        if !archive_addition.is_empty() {
+            let mut af = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&opts.archive)
+                .map_err(|e| format!("failed opening archive: {e}"))?;
+            af.write_all(archive_addition.as_bytes())
+                .and_then(|_| af.sync_all())
+                .map_err(|e| format!("failed writing archive: {e}"))?;
+        }
+        let tmp = opts.file.with_extension("md.tmp");
+        {
+            let mut tf = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&tmp)
+                .map_err(|e| format!("failed creating temp NOW.md: {e}"))?;
+            tf.write_all(compacted.as_bytes())
+                .and_then(|_| tf.sync_all())
+                .map_err(|e| format!("failed writing temp NOW.md: {e}"))?;
+        }
+        fs::rename(&tmp, &opts.file).map_err(|e| format!("atomic replace failed: {e}"))?;
+    }
+
+    Ok(CompactNowReport {
+        schema: "augmem.compact-now/1".into(),
+        input_bytes,
+        output_bytes: compacted.len(),
+        archived_sections: final_displaced.len(),
+        tokens_conserved: input_tokens.len(),
+        dry_run: opts.dry_run,
+        changed: true,
+        receipt_sha256: sha256_hex(compacted.as_bytes()),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpkeepReport {
+    pub schema: String,
+    pub dry_run: bool,
+    pub scanned_nodes: usize,
+    pub duplicates_demoted: usize,
+    pub decisions_linked: usize,
+    pub protected_nodes: usize,
+    pub receipt_sha256: String,
+}
+
+/// Deterministic zero-LLM memory upkeep (`augmem upkeep` / MCP `memory_upkeep`):
+/// 1. Links `Supersedes <id>:` decisions onto older decision records (`superseded_by` + `State::Superseded`).
+/// 2. Reversibly demotes exact content-hash duplicates within the same namespace to
+///    `Reach::OnDemand` (`ReachReason::DuplicateOf`), keeping the earliest canonical record ambient.
+/// 3. Never deletes records and never demotes `pinned` or `skills/*`.
+pub fn upkeep(
+    store: &mut Store,
+    project_id: Option<&str>,
+    dry_run: bool,
+) -> Result<UpkeepReport, String> {
+    let mut nodes: Vec<Node> = Vec::new();
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.state == State::Live && n.parent.is_none() {
+                if let Some(pid) = project_id {
+                    if n.organization.as_ref().map(|o| o.project_id()) != Some(pid)
+                        && n.namespace != "pinned"
+                    {
+                        return true;
+                    }
+                }
+                nodes.push(n);
+            }
+            true
+        })
+        .map_err(|e| format!("upkeep scan failed: {e}"))?;
+
+    nodes.sort_by_key(|n| n.id);
+    let scanned_nodes = nodes.len();
+
+    // 1. Collect decision supersession edges (`old_id -> newer_id`).
+    let mut supersede_map: BTreeMap<u64, u64> = BTreeMap::new();
+    for n in &nodes {
+        if n.namespace == "decisions" {
+            for old_id in parse_superseded_ids(&n.content) {
+                if old_id < n.id {
+                    supersede_map.insert(old_id, n.id);
+                }
+            }
+        }
+    }
+
+    // 2. Identify exact duplicates within (namespace, project_id, normalized content sha256).
+    let mut first_seen: BTreeMap<(String, Option<String>, String), u64> = BTreeMap::new();
+    let mut dup_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut protected_nodes = 0usize;
+
+    for n in &nodes {
+        let protected = n.namespace == "pinned" || n.namespace.starts_with("skills/");
+        if protected {
+            protected_nodes += 1;
+            continue;
+        }
+        if n.reach != Reach::Ambient {
+            continue;
+        }
+        let key = (
+            n.namespace.clone(),
+            n.organization.as_ref().map(|o| o.project_id().to_owned()),
+            sha256_hex(n.content.trim().as_bytes()),
+        );
+        if let std::collections::btree_map::Entry::Vacant(e) = first_seen.entry(key) {
+            e.insert(n.id);
+        } else {
+            dup_ids.insert(n.id);
+        }
+    }
+
+    let mut decisions_linked = 0usize;
+    let mut duplicates_demoted = 0usize;
+    let mut mutated = false;
+
+    for mut n in nodes {
+        let mut changed = false;
+        if let Some(&newer_id) = supersede_map.get(&n.id) {
+            if n.superseded_by != Some(newer_id) || n.state == State::Live {
+                n.superseded_by = Some(newer_id);
+                n.state = State::Superseded { by_id: newer_id };
+                n.reach = Reach::OnDemand;
+                n.reach_reason = ReachReason::SupersededBy;
+                decisions_linked += 1;
+                changed = true;
+            }
+        } else if dup_ids.contains(&n.id) && n.reach == Reach::Ambient {
+            n.reach = Reach::OnDemand;
+            n.reach_reason = ReachReason::DuplicateOf;
+            duplicates_demoted += 1;
+            changed = true;
+        }
+        if changed && !dry_run {
+            store
+                .put_node(&n)
+                .map_err(|e| format!("upkeep update failed for node {}: {e}", n.id))?;
+            mutated = true;
+        }
+    }
+
+    if mutated && !dry_run {
+        store
+            .commit()
+            .map_err(|e| format!("upkeep commit failed: {e}"))?;
+    }
+
+    let receipt = sha256_hex(
+        format!(
+            "upkeep|{scanned_nodes}|{duplicates_demoted}|{decisions_linked}|{protected_nodes}|{dry_run}"
+        )
+        .as_bytes(),
+    );
+    Ok(UpkeepReport {
+        schema: "augmem.upkeep/1".into(),
+        dry_run,
+        scanned_nodes,
+        duplicates_demoted,
+        decisions_linked,
+        protected_nodes,
+        receipt_sha256: receipt,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrillReport {
+    pub schema: String,
+    pub status: String, // "DRILL_OK"
+    pub live_nodes: usize,
+    pub restored_nodes: usize,
+    pub live_digest_sha256: String,
+    pub restored_digest_sha256: String,
+    pub encrypted: bool,
+    pub receipt_sha256: String,
+}
+
+fn store_content_digest(store: &Store) -> Result<(usize, String), String> {
+    let mut rows: Vec<(u64, String, String)> = Vec::new();
+    store
+        .for_each_node_strict(&mut |n| {
+            rows.push((n.id, n.namespace, sha256_hex(n.content.as_bytes())));
+            true
+        })
+        .map_err(|e| format!("strict store scan failed: {e}"))?;
+    rows.sort_by_key(|r| r.0);
+    let mut h = Sha256::new();
+    for (id, ns, dig) in &rows {
+        h.update(format!("{id}|{ns}|{dig}\n").as_bytes());
+    }
+    Ok((rows.len(), format!("{:x}", h.finalize())))
+}
+
+fn copy_dir_non_symlink(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(src)
+        .map_err(|e| format!("cannot inspect store path {}: {e}", src.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err("store path must not be a symlink".into());
+    }
+    if meta.is_file() {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        fs::copy(src, dst).map_err(|e| format!("copy {} failed: {e}", src.display()))?;
+        return Ok(());
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("mkdir {} failed: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("read_dir failed: {e}"))? {
+        let entry = entry.map_err(|e| format!("read_dir entry failed: {e}"))?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.ends_with(".lock") || name_str.ends_with(".tmp") {
+            continue;
+        }
+        let sp = entry.path();
+        let emeta = fs::symlink_metadata(&sp)
+            .map_err(|e| format!("metadata {} failed: {e}", sp.display()))?;
+        if emeta.file_type().is_symlink() {
+            continue;
+        }
+        let dp = dst.join(&name);
+        if emeta.is_dir() {
+            copy_dir_non_symlink(&sp, &dp)?;
+        } else if emeta.is_file() {
+            fs::copy(&sp, &dp).map_err(|e| format!("copy {} failed: {e}", sp.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Deterministic blind backup & restore proof drill (`augmem drill`):
+/// copies the native store into a fresh isolated temp directory, opens the restored
+/// copy read-only, verifies 100% strict node decode + SHA-256 content-digest parity,
+/// and cleans up the temporary copy.
+pub fn backup_restore_drill(store: &Store, store_path: &Path) -> Result<DrillReport, String> {
+    if store.is_encrypted() {
+        return Err(
+            "blind restore drill requires unencrypted store or explicit offline rekey/verify with key material"
+                .into(),
+        );
+    }
+    let (live_nodes, live_digest) = store_content_digest(store)?;
+    let tmp_root = std::env::temp_dir().join(format!(
+        "augmem-drill-{}-{}",
+        std::process::id(),
+        unix_now()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let restored_path = tmp_root.join("restored-store");
+    let copy_res = copy_dir_non_symlink(store_path, &restored_path);
+    if let Err(e) = copy_res {
+        let _ = fs::remove_dir_all(&tmp_root);
+        return Err(e);
+    }
+    let verify_res = (|| -> Result<(usize, String), String> {
+        let restored = Store::open_native(&restored_path)
+            .map_err(|e| format!("restored store failed to open: {e}"))?;
+        store_content_digest(&restored)
+    })();
+    let _ = fs::remove_dir_all(&tmp_root);
+    let (restored_nodes, restored_digest) = verify_res?;
+    if live_nodes != restored_nodes || live_digest != restored_digest {
+        return Err(format!(
+            "DRILL_FAIL: parity mismatch live=({live_nodes},{live_digest}) vs restored=({restored_nodes},{restored_digest})"
+        ));
+    }
+    let receipt =
+        sha256_hex(format!("DRILL_OK|{live_nodes}|{live_digest}|{restored_digest}").as_bytes());
+    Ok(DrillReport {
+        schema: "augmem.drill/1".into(),
+        status: "DRILL_OK".into(),
+        live_nodes,
+        restored_nodes,
+        live_digest_sha256: live_digest,
+        restored_digest_sha256: restored_digest,
+        encrypted: false,
+        receipt_sha256: receipt,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct MaintainOptions {
+    pub store_path: PathBuf,
+    pub project_id: Option<String>,
+    pub repos: Vec<PathBuf>,
+    pub now_file: Option<PathBuf>,
+    pub board_out: Option<PathBuf>,
+    pub run_drill: bool,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaintainReport {
+    pub schema: String,
+    pub status: String, // "HEALTHY" | "ATTENTION"
+    pub upkeep: UpkeepReport,
+    pub repos_synced: usize,
+    pub now_compacted: Option<CompactNowReport>,
+    pub drill: Option<DrillReport>,
+    pub board: BoardReport,
+    pub receipt_sha256: String,
+}
+
+/// One-command deterministic self-maintenance cycle (`augmem maintain`):
+/// runs `upkeep` -> optional repo wiki refresh -> optional `<4 KB` `NOW.md` compaction ->
+/// optional blind backup/restore drill -> 6-invariant `board` health report. Zero LLMs.
+pub fn maintain(store: &mut Store, opts: &MaintainOptions) -> Result<MaintainReport, String> {
+    let upkeep_rep = upkeep(store, opts.project_id.as_deref(), opts.dry_run)?;
+    let mut repos_synced = 0usize;
+    for repo in &opts.repos {
+        let sync_opts = SyncRepoOptions {
+            source: repo.to_string_lossy().into_owned(),
+            name: None,
+            project_id: opts.project_id.clone(),
+            core_only: false,
+            git_log_limit: 20,
+            dry_run: opts.dry_run,
+            allow_remote_https: false,
+        };
+        let _ = sync_repo(store, &sync_opts)?;
+        repos_synced += 1;
+    }
+    let now_compacted = if let Some(nf) = &opts.now_file {
+        if nf.exists() {
+            let archive = nf
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("archive")
+                .join("NOW-archive.md");
+            Some(compact_now(&CompactNowOptions {
+                file: nf.clone(),
+                archive,
+                max_bytes: 3800,
+                dry_run: opts.dry_run,
+            })?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let drill = if opts.run_drill && !store.is_encrypted() {
+        Some(backup_restore_drill(store, &opts.store_path)?)
+    } else {
+        None
+    };
+    let board = run_board(store, Some(&opts.store_path), opts.project_id.as_deref())?;
+    if let Some(out) = &opts.board_out {
+        if !opts.dry_run {
+            fs::write(out, &board.markdown)
+                .map_err(|e| format!("failed writing board to {}: {e}", out.display()))?;
+        }
+    }
+    let status = if board.violated == 0 {
+        "HEALTHY"
+    } else {
+        "ATTENTION"
+    }
+    .to_owned();
+    let receipt = sha256_hex(
+        format!(
+            "maintain|{status}|{}|{}|{}",
+            upkeep_rep.receipt_sha256, repos_synced, board.receipt_sha256
+        )
+        .as_bytes(),
+    );
+    Ok(MaintainReport {
+        schema: "augmem.maintain/1".into(),
+        status,
+        upkeep: upkeep_rep,
+        repos_synced,
+        now_compacted,
+        drill,
+        board,
+        receipt_sha256: receipt,
+    })
+}
+
+/// Default clean-room Perfect Memory standing operating rules seeded by `augmem seed-rules`.
+pub const DEFAULT_OPERATING_RULES: &[&str] = &[
+    "Standing Rule (Recall First): Always query memory (`memory_bootstrap` / `memory_context`) before answering or editing work that depends on prior decisions, architecture, or history; open full records whenever previews are incomplete.",
+    "Standing Rule (Zero LLMs Organize Memory): Never use an LLM to organize, summarize, prune, or curate memory. All upkeep, deduplication, supersession linking, compaction, and invariant checks are strictly deterministic (`augmem upkeep`, `augmem maintain`, `augmem board`, `augmem compact-now`, `augmem tools`).",
+    "Standing Rule (Additive-Only History): Never overwrite or silently delete past records. Record changes as new additive entries and supersede prior decisions explicitly with `Supersedes <id>:` via `memory_decide` / `augmem decide`.",
+    "Standing Rule (Decision Conflict Check): Before changing plans, architecture, or public interfaces, check active `decisions`. If a proposed change contradicts an active decision, stop and confirm with the owner before superseding it.",
+    "Standing Rule (Secret Hygiene): Never store, print, or commit raw API keys, tokens, passwords, or private keys in memory or repositories. Reference secrets by name only or custody them in `augvault`.",
+    "Standing Rule (Verify Live & Receipted): Check live system state and deterministic verification receipts (`augmem board`, `augmem drill`, `augmem tools`) before quoting scores, health, or deployment status.",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeedRulesReport {
+    pub schema: String,
+    pub saved: usize,
+    pub already_pinned: usize,
+    pub ids: Vec<u64>,
+    pub receipt_sha256: String,
+}
+
+/// Idempotently seed the 6 clean-room Perfect Memory standing rules into `pinned`.
+pub fn seed_operating_rules(
+    store: &mut Store,
+    project_id: Option<&str>,
+) -> Result<SeedRulesReport, String> {
+    let mut saved = 0usize;
+    let mut already_pinned = 0usize;
+    let mut ids = Vec::new();
+    for rule in DEFAULT_OPERATING_RULES {
+        let out = pin_rule(store, rule, project_id)?;
+        if out.status == "saved" {
+            saved += 1;
+        } else {
+            already_pinned += 1;
+        }
+        ids.push(out.id);
+    }
+    let receipt = sha256_hex(format!("seed-rules|{saved}|{already_pinned}|{ids:?}").as_bytes());
+    Ok(SeedRulesReport {
+        schema: "augmem.seed-rules/1".into(),
+        saved,
+        already_pinned,
+        ids,
+        receipt_sha256: receipt,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DmOutcome {
+    pub schema: String,
+    pub id: u64,
+    pub namespace: String,
+    pub from: String,
+    pub to: String,
+    pub receipt_sha256: String,
+}
+
+/// Send a signed asynchronous cross-agent DM into `dm/<recipient>`.
+pub fn dm_send(
+    store: &mut Store,
+    to: &str,
+    from: &str,
+    message: &str,
+    project_id: Option<&str>,
+) -> Result<DmOutcome, String> {
+    let to_slug = slugify(to);
+    let from_clean = from.trim();
+    let msg_clean = message.trim();
+    if from_clean.is_empty() || msg_clean.is_empty() {
+        return Err("both `from` and `message` must be non-empty".into());
+    }
+    if let Some(kind) = detect_inline_secret(msg_clean) {
+        return Err(format!("refused DM containing secret pattern: {kind}"));
+    }
+    let ns = format!("dm/{to_slug}");
+    let body = format!("From {from_clean}: {msg_clean}");
+    let now = unix_now();
+    let id = store.alloc_ids(1);
+    let title: String = body
+        .lines()
+        .next()
+        .unwrap_or("DM")
+        .chars()
+        .take(96)
+        .collect();
+    let mut n = Node::new(
+        id,
+        title,
+        &body,
+        &ns,
+        Class::Memory,
+        from_clean.to_owned(),
+        now,
+    );
+    n.mem_type = MemType::Event;
+    n.importance = 0.8;
+    if let Some(pid) = project_id {
+        n.organization =
+            Some(Scope::new("local", pid).map_err(|e| format!("invalid project_id: {e}"))?);
+    }
+    store
+        .put_document(&n, ChunkGeometry::default(), now)
+        .map_err(|e| format!("failed saving DM: {e}"))?;
+    store
+        .commit()
+        .map_err(|e| format!("failed committing DM: {e}"))?;
+    Ok(DmOutcome {
+        schema: "augmem.dm/1".into(),
+        id,
+        namespace: ns,
+        from: from_clean.to_owned(),
+        to: to_slug,
+        receipt_sha256: sha256_hex(format!("dm|{id}|{body}").as_bytes()),
+    })
+}
+
+/// Read recent messages from an agent's `dm/<recipient>` inbox.
+pub fn dm_inbox(
+    store: &Store,
+    recipient: &str,
+    project_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<BootstrapRecord>, String> {
+    let ns = format!("dm/{}", slugify(recipient));
+    let cap = limit.clamp(1, 100);
+    let mut rows = Vec::new();
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.state == State::Live && n.parent.is_none() && n.namespace == ns {
+                if let Some(pid) = project_id {
+                    if n.organization.as_ref().map(|o| o.project_id()) != Some(pid) {
+                        return true;
+                    }
+                }
+                rows.push(BootstrapRecord {
+                    id: n.id,
+                    namespace: n.namespace,
+                    title: n.title,
+                    content: n.content,
+                });
+            }
+            true
+        })
+        .map_err(|e| format!("dm inbox scan failed: {e}"))?;
+    rows.sort_by_key(|r| std::cmp::Reverse(r.id));
+    rows.truncate(cap);
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandoffOutcome {
+    pub schema: String,
+    pub id: u64,
+    pub namespace: String,
+    pub receipt_sha256: String,
+}
+
+/// Save a structured cross-session handoff packet into `handoffs/<topic>`.
+pub fn handoff_save(
+    store: &mut Store,
+    topic: &str,
+    from: &str,
+    summary: &str,
+    next_steps: &str,
+    project_id: Option<&str>,
+) -> Result<HandoffOutcome, String> {
+    let topic_slug = slugify(topic);
+    let from_clean = from.trim();
+    if from_clean.is_empty() || summary.trim().is_empty() {
+        return Err("`from` and `summary` are required for handoff".into());
+    }
+    let body = format!(
+        "Handoff ({topic_slug}) from {from_clean}:\nSummary: {}\nNext steps: {}",
+        summary.trim(),
+        next_steps.trim()
+    );
+    if let Some(kind) = detect_inline_secret(&body) {
+        return Err(format!("refused handoff containing secret pattern: {kind}"));
+    }
+    let ns = format!("handoffs/{topic_slug}");
+    let now = unix_now();
+    let id = store.alloc_ids(1);
+    let mut n = Node::new(
+        id,
+        format!("Handoff: {topic_slug}"),
+        &body,
+        &ns,
+        Class::Memory,
+        from_clean.to_owned(),
+        now,
+    );
+    n.mem_type = MemType::Event;
+    n.importance = 0.9;
+    if let Some(pid) = project_id {
+        n.organization =
+            Some(Scope::new("local", pid).map_err(|e| format!("invalid project_id: {e}"))?);
+    }
+    store
+        .put_document(&n, ChunkGeometry::default(), now)
+        .map_err(|e| format!("failed saving handoff: {e}"))?;
+    store
+        .commit()
+        .map_err(|e| format!("failed committing handoff: {e}"))?;
+    Ok(HandoffOutcome {
+        schema: "augmem.handoff/1".into(),
+        id,
+        namespace: ns,
+        receipt_sha256: sha256_hex(format!("handoff|{id}|{body}").as_bytes()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "augmem-gov-{tag}-{}-{}",
+            std::process::id(),
+            unix_now()
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn decision_guard_detects_conflict_and_allows_explicit_supersession() {
+        let dir = temp_dir("decide");
+        let mut st = Store::open_native(&dir.join("store")).unwrap();
+
+        let first = decide(
+            &mut st,
+            &DecideRequest {
+                content:
+                    "Always keep local memory adapter weights bundled inside public augmem releases"
+                        .into(),
+                project_id: Some("proj_1".into()),
+                supersedes: vec![],
+                force: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(first.status, "saved");
+        let first_id = first.saved_id.unwrap();
+
+        // Overlapping decision without supersedes must trigger conflict_detected.
+        let conflict = decide(
+            &mut st,
+            &DecideRequest {
+                content:
+                    "Never keep local memory adapter weights bundled inside public augmem releases"
+                        .into(),
+                project_id: Some("proj_1".into()),
+                supersedes: vec![],
+                force: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(conflict.status, "conflict_detected");
+        assert!(conflict.saved_id.is_none());
+        assert_eq!(conflict.conflicts[0].id, first_id);
+
+        // Explicit supersedes succeeds and retires old decision from bootstrap active list.
+        let sup = decide(
+            &mut st,
+            &DecideRequest {
+                content: "Ship local memory adapter weights as optional bundled artifact in public augmem".into(),
+                project_id: Some("proj_1".into()),
+                supersedes: vec![first_id],
+                force: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(sup.status, "saved");
+        let sup_id = sup.saved_id.unwrap();
+
+        let pin = pin_rule(&mut st, "Zero LLMs organize memory.", Some("proj_1")).unwrap();
+        assert_eq!(pin.status, "saved");
+        let pin_again = pin_rule(&mut st, "Zero LLMs organize memory.", Some("proj_1")).unwrap();
+        assert_eq!(pin_again.status, "already_pinned");
+
+        let boot = bootstrap(&st, Some("proj_1"), 50).unwrap();
+        assert_eq!(boot.pinned.len(), 1);
+        assert_eq!(boot.active_decisions.len(), 1);
+        assert_eq!(boot.active_decisions[0].id, sup_id);
+
+        let board = run_board(&st, Some(&dir.join("store")), Some("proj_1")).unwrap();
+        assert_eq!(board.violated, 0);
+        assert!(board.markdown.contains("INV-SECRET-HYGIENE"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compact_now_enforces_4kb_cap_and_conserves_all_receipt_tokens() {
+        let dir = temp_dir("compact");
+        let now_path = dir.join("NOW.md");
+        let arch_path = dir.join("archive/NOW-archive.md");
+        let mut content = String::from(
+            "# Agent NOW\n\n## Current Goal\nShip v0.5.0 (#31874, commit a0d14e70c0d1).\n\n",
+        );
+        for i in 0..45 {
+            content.push_str(&format!(
+                "## 2026-12-16T10:{:02}Z Milestone {i}\n- Verified build artifact {:08x}aabbccdd and receipt #{:05} with detailed telemetry notes padding line length cleanly.\n\n",
+                i % 60,
+                i + 100,
+                30000 + i
+            ));
+        }
+        assert!(content.len() > 4096);
+        fs::write(&now_path, &content).unwrap();
+
+        let report = compact_now(&CompactNowOptions {
+            file: now_path.clone(),
+            archive: arch_path.clone(),
+            max_bytes: 3600,
+            dry_run: false,
+        })
+        .unwrap();
+        assert!(report.changed);
+        assert!(report.output_bytes <= 4095);
+        assert!(report.archived_sections > 0);
+        assert!(report.tokens_conserved >= 45);
+        assert!(fs::read_to_string(&now_path).unwrap().len() <= 4095);
+        assert!(arch_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upkeep_drill_maintain_seed_rules_dm_and_handoff_work_end_to_end() {
+        let dir = temp_dir("maintain");
+        let store_path = dir.join("store");
+        let mut st = Store::open_native(&store_path).unwrap();
+
+        // Seed 6 standing rules idempotently
+        let s1 = seed_operating_rules(&mut st, Some("proj_m")).unwrap();
+        assert_eq!(s1.saved, DEFAULT_OPERATING_RULES.len());
+        let s2 = seed_operating_rules(&mut st, Some("proj_m")).unwrap();
+        assert_eq!(s2.saved, 0);
+        assert_eq!(s2.already_pinned, DEFAULT_OPERATING_RULES.len());
+
+        // Insert exact duplicate notes in `notes` + superseded decision
+        let now = unix_now();
+        for _ in 0..2 {
+            let id = st.alloc_ids(1);
+            let mut n = Node::new(
+                id,
+                "Dup note",
+                "Exact duplicate observation text",
+                "notes",
+                Class::Memory,
+                "test",
+                now,
+            );
+            n.organization = Some(Scope::new("local", "proj_m").unwrap());
+            st.put_document(&n, ChunkGeometry::default(), now).unwrap();
+        }
+        st.commit().unwrap();
+
+        let d1 = decide(
+            &mut st,
+            &DecideRequest {
+                content: "Always run hourly deterministic memory maintenance drills".into(),
+                project_id: Some("proj_m".into()),
+                supersedes: vec![],
+                force: false,
+            },
+        )
+        .unwrap();
+        let d1_id = d1.saved_id.unwrap();
+        let _d2 = decide(
+            &mut st,
+            &DecideRequest {
+                content: "Run deterministic memory maintenance drills every two hours".into(),
+                project_id: Some("proj_m".into()),
+                supersedes: vec![d1_id],
+                force: false,
+            },
+        )
+        .unwrap();
+
+        // Cross-agent DM & handoff
+        let dm = dm_send(
+            &mut st,
+            "codex",
+            "claude",
+            "Ready for review.",
+            Some("proj_m"),
+        )
+        .unwrap();
+        assert_eq!(dm.namespace, "dm/codex");
+        let inbox = dm_inbox(&st, "codex", Some("proj_m"), 10).unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert!(inbox[0].content.contains("From claude: Ready for review."));
+
+        let ho = handoff_save(
+            &mut st,
+            "v050-release",
+            "lead",
+            "Built full self-maintaining stack",
+            "Run CI and tag v0.5.0",
+            Some("proj_m"),
+        )
+        .unwrap();
+        assert_eq!(ho.namespace, "handoffs/v050-release");
+
+        // Full self-maintenance pass (upkeep + blind restore drill + 6-invariant board)
+        let maint = maintain(
+            &mut st,
+            &MaintainOptions {
+                store_path: store_path.clone(),
+                project_id: Some("proj_m".into()),
+                repos: vec![],
+                now_file: None,
+                board_out: Some(dir.join("BOARD.md")),
+                run_drill: true,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(maint.status, "HEALTHY");
+        assert_eq!(maint.upkeep.duplicates_demoted, 1);
+        assert_eq!(maint.upkeep.decisions_linked, 1);
+        assert_eq!(maint.drill.as_ref().unwrap().status, "DRILL_OK");
+        assert_eq!(maint.board.violated, 0);
+        assert!(dir.join("BOARD.md").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

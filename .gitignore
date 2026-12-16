@@ -3,9 +3,10 @@ target/
 **/target/
 *.so
 *.dylib
-# model weights are downloaded, never committed
+# model weights are downloaded, never committed (bundled LoRA adapters are tracked explicitly)
 models/
 *.safetensors
+!adapters/augmem-t11-adapter.safetensors
 *.onnx
 *.gguf
 *.bin

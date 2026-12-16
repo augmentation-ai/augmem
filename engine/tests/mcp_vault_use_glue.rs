@@ -163,7 +163,24 @@ fn mcp_vault_use_hidden_when_unset_and_bridges_live_augvaultd_when_configured() 
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names, vec!["memory_context", "memory_query", "memory_save"]);
+        assert_eq!(
+            names,
+            vec![
+                "memory_context",
+                "memory_query",
+                "memory_save",
+                "memory_bootstrap",
+                "memory_decide",
+                "memory_pin",
+                "memory_board",
+                "memory_upkeep",
+                "memory_dm",
+                "memory_handoff",
+                "memory_sync_repo",
+                "scripted_tools_list",
+                "scripted_tools_run"
+            ]
+        );
 
         let refused = mcp_off.call(
             "tools/call",
@@ -243,7 +260,22 @@ fn mcp_vault_use_hidden_when_unset_and_bridges_live_augvaultd_when_configured() 
         .collect();
     assert_eq!(
         names,
-        vec!["memory_context", "memory_query", "memory_save", "vault_use"]
+        vec![
+            "memory_context",
+            "memory_query",
+            "memory_save",
+            "memory_bootstrap",
+            "memory_decide",
+            "memory_pin",
+            "memory_board",
+            "memory_upkeep",
+            "memory_dm",
+            "memory_handoff",
+            "memory_sync_repo",
+            "scripted_tools_list",
+            "scripted_tools_run",
+            "vault_use"
+        ]
     );
 
     // Reserved auth param rejected with -32602.

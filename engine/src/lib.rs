@@ -73,7 +73,9 @@ pub mod relations_populate;
 
 pub mod augmemdb;
 pub mod fresh;
+pub mod governance;
 pub mod inventory;
+pub mod jev;
 #[cfg(feature = "kalm")]
 pub mod kalm_wire;
 /// S2-dense second stage (nomic + optional adapter encoder only; flag-gated arms).
@@ -124,6 +126,7 @@ pub mod twinlink;
 pub mod vault_export;
 pub mod vault_import;
 pub mod verify;
+pub mod wiki_sync;
 pub mod wire;
 
 pub mod navigation;

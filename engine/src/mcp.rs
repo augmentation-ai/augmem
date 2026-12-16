@@ -427,6 +427,16 @@ fn authorize_method(method: &str, p: &Value) -> Result<(), RpcError> {
                     "memory_context"
                         | "memory_query"
                         | "memory_save"
+                        | "memory_bootstrap"
+                        | "memory_decide"
+                        | "memory_pin"
+                        | "memory_board"
+                        | "memory_upkeep"
+                        | "memory_dm"
+                        | "memory_handoff"
+                        | "memory_sync_repo"
+                        | "scripted_tools_list"
+                        | "scripted_tools_run"
                         | "prompts/list"
                         | "prompts/get"
                         | "vault_use"
@@ -497,6 +507,16 @@ fn tools_list() -> Result<Value, RpcError> {
         json!({"name":"memory_context","description":"Native context retrieval using the same scoped V2/V3 context pipeline as HTTP /context.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"k":{"type":"integer","minimum":1,"maximum":32},"ns":{"type":"string"},"project_id":{"type":"string"},"exclude_ns":{"type":"string"},"render":{"type":"string","enum":["v2","v3"]},"budget_bytes":{"type":"integer","minimum":512,"maximum":32768},"session_id":{"type":"string"},"brief_id":{"type":"string"},"must_recall":{"type":"string"},"shown":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_query","description":"Legacy lexical BM25 query with judged results. This is not equivalent to memory_context or the V3 context pipeline.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"limit":{"type":"integer","minimum":1,"maximum":100},"p_floor":{"type":"number","minimum":0.0,"maximum":1.0},"ns":{"type":"string"},"project_id":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"memory_save","description":"Save one memory node in the caller's configured ACL space; writes are stamped from trusted transport principal configuration.","inputSchema":{"type":"object","properties":{"namespace":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"mem_type":{"type":"string","description":"Writer classification: episodic, semantic, decision, rule, trait, observation, event, system_status or unknown; unrecognized labels remain unknown."},"type":{"type":"string","description":"Ingest-compatible alias for mem_type; conflicting values are rejected."},"importance":{"type":"number","minimum":0.0,"maximum":1.0},"memory_record":crate::memory_record::input_schema()},"required":["namespace","content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
+        json!({"name":"memory_bootstrap","description":"Return a deterministic zero-LLM session-start priming packet: pinned rules, active non-superseded decisions, synced repository wikis/skills/git digests, and recent lessons.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"},"k":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
+        json!({"name":"memory_decide","description":"Save a binding decision in the `decisions` namespace after running a deterministic conflict guard against active decisions. Refuses overlapping decisions unless `supersedes` IDs or `force: true` are passed.","inputSchema":{"type":"object","properties":{"content":{"type":"string","minLength":1},"project_id":{"type":"string"},"supersedes":{"type":"array","items":{"type":"integer","minimum":1}},"force":{"type":"boolean"}},"required":["content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
+        json!({"name":"memory_pin","description":"Save a permanent standing rule in the `pinned` namespace (idempotent on exact content match).","inputSchema":{"type":"object","properties":{"content":{"type":"string","minLength":1},"project_id":{"type":"string"}},"required":["content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
+        json!({"name":"memory_board","description":"Run the deterministic zero-LLM Memory Invariants Board (store integrity, secret hygiene without exposing values, decision conflict audit, duplicate health, wiki coverage, encryption posture).","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
+        json!({"name":"memory_upkeep","description":"Run deterministic zero-LLM memory upkeep: links Supersedes decision chains and reversibly demotes exact duplicate records to on-demand reach without deleting history or touching pinned/skills.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"},"dry_run":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
+        json!({"name":"memory_dm","description":"Send or read signed cross-agent asynchronous messages in dm/<recipient> (action: send | inbox).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["send","inbox"]},"to":{"type":"string","minLength":1},"from":{"type":"string"},"message":{"type":"string"},"project_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["action","to"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
+        json!({"name":"memory_handoff","description":"Save a structured cross-session handoff packet into handoffs/<topic> with summary and next steps.","inputSchema":{"type":"object","properties":{"topic":{"type":"string","minLength":1},"from":{"type":"string","minLength":1},"summary":{"type":"string","minLength":1},"next_steps":{"type":"string"},"project_id":{"type":"string"}},"required":["topic","from","summary"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
+        json!({"name":"memory_sync_repo","description":"Index a local Git repository's Markdown docs, SKILL.md playbooks, and recent git commit digests into wiki/<slug>, skills/<slug>, and git/<slug> with heading breadcrumbs, content-hash deduplication, and inline secret guards (zero LLM calls).","inputSchema":{"type":"object","properties":{"path":{"type":"string","minLength":1},"name":{"type":"string"},"project_id":{"type":"string"},"core_only":{"type":"boolean"},"git_log_limit":{"type":"integer","minimum":0,"maximum":200},"dry_run":{"type":"boolean"}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
+        json!({"name":"scripted_tools_list","description":"List all 22 deterministic zero-token scripted tools for statistics, evaluation, and debugging (or return the full input schema for one named tool).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
+        json!({"name":"scripted_tools_run","description":"Execute one deterministic zero-token scripted tool (e.g. falsify, paired_delta, ab_ci, mde, stats, mirror, debug.replay, debug.diagnose, debug.autopsy) returning exact results and SHA-256 receipts.","inputSchema":{"type":"object","properties":{"op":{"type":"string","minLength":1},"args":{"type":"object"},"root":{"type":"string"}},"required":["op"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
     ];
     if configured_augvault_socket().is_some() {
         tools.push(augvault::vault_use_schema());
@@ -553,6 +573,199 @@ fn tools_call(
             body
         }
         "memory_save" => dispatch_legacy(store, name, &args)?,
+        "memory_bootstrap" => {
+            authorize_method(name, &args)?;
+            let pid = args.get("project_id").and_then(Value::as_str);
+            let k = args.get("k").and_then(Value::as_u64).unwrap_or(50) as usize;
+            let st = lock(store);
+            let pkt = crate::governance::bootstrap(&st, pid, k)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, e))?;
+            serde_json::to_value(&pkt)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize bootstrap: {e}")))?
+        }
+        "memory_decide" => {
+            authorize_method(name, &args)?;
+            let content = str_param(&args, "content")?;
+            let project_id = args
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let supersedes = args
+                .get("supersedes")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_u64).collect::<Vec<u64>>())
+                .unwrap_or_default();
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let mut st = lock(store);
+            let out = crate::governance::decide(
+                &mut st,
+                &crate::governance::DecideRequest {
+                    content,
+                    project_id,
+                    supersedes,
+                    force,
+                },
+            )
+            .map_err(|e| rpc_error(INVALID_PARAMS, e))?;
+            serde_json::to_value(&out)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize decide: {e}")))?
+        }
+        "memory_pin" => {
+            authorize_method(name, &args)?;
+            let content = str_param(&args, "content")?;
+            let pid = args.get("project_id").and_then(Value::as_str);
+            let mut st = lock(store);
+            let out = crate::governance::pin_rule(&mut st, &content, pid)
+                .map_err(|e| rpc_error(INVALID_PARAMS, e))?;
+            serde_json::to_value(&out)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize pin: {e}")))?
+        }
+        "memory_board" => {
+            authorize_method(name, &args)?;
+            let pid = args.get("project_id").and_then(Value::as_str);
+            let st = lock(store);
+            let rep = crate::governance::run_board(&st, None, pid)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, e))?;
+            serde_json::to_value(&rep)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize board: {e}")))?
+        }
+        "memory_upkeep" => {
+            authorize_method(name, &args)?;
+            let pid = args.get("project_id").and_then(Value::as_str);
+            let dry_run = args
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut st = lock(store);
+            let rep = crate::governance::upkeep(&mut st, pid, dry_run)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, e))?;
+            serde_json::to_value(&rep)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize upkeep: {e}")))?
+        }
+        "memory_dm" => {
+            authorize_method(name, &args)?;
+            let action = str_param(&args, "action")?;
+            let to = str_param(&args, "to")?;
+            let pid = args.get("project_id").and_then(Value::as_str);
+            match action.as_str() {
+                "send" => {
+                    let from = args
+                        .get("from")
+                        .and_then(Value::as_str)
+                        .unwrap_or("mcp-agent");
+                    let message = str_param(&args, "message")?;
+                    let mut st = lock(store);
+                    let out = crate::governance::dm_send(&mut st, &to, from, &message, pid)
+                        .map_err(|e| rpc_error(INVALID_PARAMS, e))?;
+                    serde_json::to_value(&out)
+                        .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize dm: {e}")))?
+                }
+                "inbox" => {
+                    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+                    let st = lock(store);
+                    let rows = crate::governance::dm_inbox(&st, &to, pid, limit)
+                        .map_err(|e| rpc_error(INTERNAL_ERROR, e))?;
+                    json!({"to": to, "messages": rows})
+                }
+                _ => {
+                    return Err(rpc_error(
+                        INVALID_PARAMS,
+                        "memory_dm action must be 'send' or 'inbox'",
+                    ))
+                }
+            }
+        }
+        "memory_handoff" => {
+            authorize_method(name, &args)?;
+            let topic = str_param(&args, "topic")?;
+            let from = str_param(&args, "from")?;
+            let summary = str_param(&args, "summary")?;
+            let next_steps = args.get("next_steps").and_then(Value::as_str).unwrap_or("");
+            let pid = args.get("project_id").and_then(Value::as_str);
+            let mut st = lock(store);
+            let out =
+                crate::governance::handoff_save(&mut st, &topic, &from, &summary, next_steps, pid)
+                    .map_err(|e| rpc_error(INVALID_PARAMS, e))?;
+            serde_json::to_value(&out)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize handoff: {e}")))?
+        }
+        "memory_sync_repo" => {
+            authorize_method(name, &args)?;
+            let path = str_param(&args, "path")?;
+            let opts = crate::wiki_sync::SyncRepoOptions {
+                source: path,
+                name: args.get("name").and_then(Value::as_str).map(str::to_owned),
+                project_id: args
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                core_only: args
+                    .get("core_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                git_log_limit: args
+                    .get("git_log_limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20) as usize,
+                dry_run: args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                allow_remote_https: false,
+            };
+            let mut st = lock(store);
+            let rep = crate::wiki_sync::sync_repo(&mut st, &opts)
+                .map_err(|e| rpc_error(INVALID_PARAMS, e))?;
+            serde_json::to_value(&rep)
+                .map_err(|e| rpc_error(INTERNAL_ERROR, format!("serialize sync_repo: {e}")))?
+        }
+        "scripted_tools_list" => {
+            authorize_method(name, &args)?;
+            if let Some(tool_name) = args.get("name").and_then(Value::as_str) {
+                match crate::jev::registry::schema(tool_name) {
+                    Some(sch) => json!({"name": tool_name, "schema": sch}),
+                    None => {
+                        return Err(rpc_error(
+                            INVALID_PARAMS,
+                            format!("unknown scripted tool: {tool_name}"),
+                        ));
+                    }
+                }
+            } else {
+                json!({"tools": crate::jev::registry::list()})
+            }
+        }
+        "scripted_tools_run" => {
+            authorize_method(name, &args)?;
+            let op = str_param(&args, "op")?;
+            let verb_args = args.get("args").cloned().unwrap_or_else(|| json!({}));
+            let roots: Vec<std::path::PathBuf> = args
+                .get("root")
+                .and_then(Value::as_str)
+                .map(|r| vec![std::path::PathBuf::from(r)])
+                .unwrap_or_default();
+            let ctx = crate::jev::verbs::Ctx::new(&roots);
+            let who = crate::jev::jev_ops::Caller::lead();
+            match crate::jev::registry::run(&op, &verb_args, &who, &ctx) {
+                Ok(run) => json!({
+                    "ok": true,
+                    "op": run.op,
+                    "result": run.result,
+                    "receipt": run.receipt,
+                }),
+                Err(err) => {
+                    return Ok(tool_result(
+                        json!({
+                            "ok": false,
+                            "op": op,
+                            "code": err.code(),
+                            "error": err.detail(),
+                        }),
+                        true,
+                    ));
+                }
+            }
+        }
         "vault_use" => {
             authorize_method(name, &args)?;
             let sock = configured_augvault_socket()
@@ -618,6 +831,35 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
             ],
             &["namespace", "content"],
         ),
+        "memory_bootstrap" => (&["project_id", "k"], &[]),
+        "memory_decide" => (
+            &["content", "project_id", "supersedes", "force"],
+            &["content"],
+        ),
+        "memory_pin" => (&["content", "project_id"], &["content"]),
+        "memory_board" => (&["project_id"], &[]),
+        "memory_upkeep" => (&["project_id", "dry_run"], &[]),
+        "memory_dm" => (
+            &["action", "to", "from", "message", "project_id", "limit"],
+            &["action", "to"],
+        ),
+        "memory_handoff" => (
+            &["topic", "from", "summary", "next_steps", "project_id"],
+            &["topic", "from", "summary"],
+        ),
+        "memory_sync_repo" => (
+            &[
+                "path",
+                "name",
+                "project_id",
+                "core_only",
+                "git_log_limit",
+                "dry_run",
+            ],
+            &["path"],
+        ),
+        "scripted_tools_list" => (&["name"], &[]),
+        "scripted_tools_run" => (&["op", "args", "root"], &["op"]),
         "vault_use" => {
             if configured_augvault_socket().is_none() {
                 return Err(rpc_error(INVALID_PARAMS, "unknown tool: vault_use"));
@@ -1475,7 +1717,7 @@ mod native_tools_tests {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         );
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 13);
         let legacy = tools.iter().find(|t| t["name"] == "memory_query").unwrap();
         assert!(legacy["description"]
             .as_str()
@@ -1521,6 +1763,16 @@ mod native_tools_tests {
             ("memory_context", false, false, false, false),
             ("memory_query", true, false, true, false),
             ("memory_save", false, false, false, false),
+            ("memory_bootstrap", true, false, true, false),
+            ("memory_decide", false, false, false, false),
+            ("memory_pin", false, false, true, false),
+            ("memory_board", true, false, true, false),
+            ("memory_upkeep", false, false, true, false),
+            ("memory_dm", false, false, false, false),
+            ("memory_handoff", false, false, false, false),
+            ("memory_sync_repo", false, false, true, false),
+            ("scripted_tools_list", true, false, true, false),
+            ("scripted_tools_run", true, false, true, false),
         ];
         assert_eq!(tools.len(), expect.len());
         for (name, read_only, destructive, idempotent, open_world) in expect {

@@ -34,12 +34,14 @@ mod envelope;
 mod eureka;
 mod evidence;
 mod fresh;
+mod governance;
 mod http_auth;
 mod http_guard;
 mod hv;
 mod ident_split;
 mod index;
 mod ingest;
+mod jev;
 mod judge;
 #[cfg(feature = "kalm")]
 mod kalm_wire;
@@ -123,6 +125,7 @@ mod vault_export;
 mod vault_import;
 mod verify;
 mod vf_backfill;
+mod wiki_sync;
 mod wire;
 
 /// relations-populate (bin tree mirrors lib).
@@ -1043,6 +1046,19 @@ fn main() {
         }
     };
     let _ = PROCESS_KEY.set(resolved_key);
+
+    // Optional production retrieval profile (`--profile production` or `AUGMEM_PROFILE=production`)
+    // enables the full multi-lane retrieval tuning defaults without overriding explicit user env.
+    let profile_arg =
+        arg_value(&args, "--profile").or_else(|| std::env::var("AUGMEM_PROFILE").ok());
+    if let Some(prof) = profile_arg.as_deref() {
+        if matches!(
+            prof.trim().to_ascii_lowercase().as_str(),
+            "production" | "prod" | "full"
+        ) {
+            let _ = governance::apply_production_profile();
+        }
+    }
 
     match cmd {
         "version" => {
@@ -5196,6 +5212,370 @@ fn main() {
         // function, no open needed.
         "kev-verdict" => {
             std::process::exit(kev::kev_verdict_cli(&args));
+        }
+
+        // v0.5.0: pure deterministic zero-token scripted tools (`augmem tools ...`).
+        "tools" => {
+            std::process::exit(jev::cli::main_with(&args));
+        }
+
+        // v0.5.0: Git / GitHub repository wiki-in-memory ingestion (`augmem sync-repo <dir-or-https-url>`).
+        "sync-repo" => {
+            let Some(source) = args.get(1).cloned() else {
+                eprintln!(
+                    "usage: augmem sync-repo <repo-dir-or-https-url> [--store PATH] [--name SLUG] [--project ID] [--core-only] [--git-log N] [--dry-run]"
+                );
+                std::process::exit(2);
+            };
+            let mut st = open_or_die(&store_path);
+            let opts = wiki_sync::SyncRepoOptions {
+                source,
+                name: arg_value(&args, "--name"),
+                project_id: arg_value(&args, "--project")
+                    .or_else(|| arg_value(&args, "--project-id")),
+                core_only: has_flag(&args, "--core-only"),
+                git_log_limit: arg_value(&args, "--git-log")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(20),
+                dry_run: has_flag(&args, "--dry-run"),
+                allow_remote_https: true,
+            };
+            match wiki_sync::sync_repo(&mut st, &opts) {
+                Ok(rep) => println!("{}", serde_json::to_string_pretty(&rep).unwrap()),
+                Err(e) => {
+                    eprintln!("augmem sync-repo: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        // v0.5.0: binding decision ledger with deterministic conflict guard & additive supersession.
+        "decide" => {
+            let content = arg_value(&args, "--text")
+                .or_else(|| {
+                    args.get(1..)
+                        .and_then(|s| s.iter().find(|a| !a.starts_with('-')).cloned())
+                })
+                .unwrap_or_default();
+            if content.trim().is_empty() {
+                eprintln!(
+                    "usage: augmem decide \"Decision text...\" [--store PATH] [--project ID] [--supersedes ID,ID] [--force]"
+                );
+                std::process::exit(2);
+            }
+            let supersedes: Vec<u64> = arg_value(&args, "--supersedes")
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(|s| s.trim().parse::<u64>().ok())
+                .collect();
+            let mut st = open_or_die(&store_path);
+            let req = governance::DecideRequest {
+                content,
+                project_id: arg_value(&args, "--project")
+                    .or_else(|| arg_value(&args, "--project-id")),
+                supersedes,
+                force: has_flag(&args, "--force"),
+            };
+            match governance::decide(&mut st, &req) {
+                Ok(out) => {
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    if out.status == "conflict_detected" {
+                        std::process::exit(3);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("augmem decide: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        // v0.5.0: permanent standing rules in `pinned`.
+        "pin" => {
+            let content = arg_value(&args, "--text")
+                .or_else(|| {
+                    args.get(1..)
+                        .and_then(|s| s.iter().find(|a| !a.starts_with('-')).cloned())
+                })
+                .unwrap_or_default();
+            if content.trim().is_empty() {
+                eprintln!("usage: augmem pin \"Standing rule...\" [--store PATH] [--project ID]");
+                std::process::exit(2);
+            }
+            let project_id =
+                arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));
+            let mut st = open_or_die(&store_path);
+            match governance::pin_rule(&mut st, &content, project_id.as_deref()) {
+                Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                Err(e) => {
+                    eprintln!("augmem pin: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        // v0.5.0: deterministic session-start priming packet (pinned + active decisions + synced wikis).
+        "bootstrap" => {
+            let project_id =
+                arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));
+            let limit = arg_value(&args, "--k")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(50);
+            let st = open_or_die(&store_path);
+            match governance::bootstrap(&st, project_id.as_deref(), limit) {
+                Ok(pkt) => {
+                    if has_flag(&args, "--json") {
+                        println!("{}", serde_json::to_string_pretty(&pkt).unwrap());
+                    } else {
+                        print!("{}", pkt.markdown);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("augmem bootstrap: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // v0.5.0: deterministic zero-LLM Memory Invariants Board (`augmem board`).
+        "board" => {
+            let project_id =
+                arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));
+            let st = open_or_die(&store_path);
+            match governance::run_board(&st, Some(&store_path), project_id.as_deref()) {
+                Ok(rep) => {
+                    if let Some(out_path) = arg_value(&args, "--out") {
+                        if let Err(e) = std::fs::write(&out_path, &rep.markdown) {
+                            eprintln!("augmem board: failed writing {out_path}: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    if has_flag(&args, "--json") {
+                        println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                    } else {
+                        print!("{}", rep.markdown);
+                    }
+                    if rep.violated > 0 {
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("augmem board: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // v0.5.0: lossless <4 KB NOW.md rolling compactor with mechanical receipt token conservation.
+        "compact-now" => {
+            let Some(file) = arg_value(&args, "--file").or_else(|| args.get(1).cloned()) else {
+                eprintln!(
+                    "usage: augmem compact-now --file NOW.md [--archive archive/NOW-archive.md] [--max-bytes 3800] [--dry-run]"
+                );
+                std::process::exit(2);
+            };
+            let file_path = std::path::PathBuf::from(&file);
+            let archive_path = arg_value(&args, "--archive")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    file_path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                        .join("archive")
+                        .join("NOW-archive.md")
+                });
+            let max_bytes = arg_value(&args, "--max-bytes")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(3800);
+            let opts = governance::CompactNowOptions {
+                file: file_path,
+                archive: archive_path,
+                max_bytes,
+                dry_run: has_flag(&args, "--dry-run"),
+            };
+            match governance::compact_now(&opts) {
+                Ok(rep) => println!("{}", serde_json::to_string_pretty(&rep).unwrap()),
+                Err(e) => {
+                    eprintln!("augmem compact-now: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        // v0.5.0: deterministic zero-LLM memory upkeep (supersession linking + reversible duplicate demotion).
+        "upkeep" => {
+            let project_id =
+                arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));
+            let dry_run = has_flag(&args, "--dry-run");
+            let mut st = open_or_die(&store_path);
+            match governance::upkeep(&mut st, project_id.as_deref(), dry_run) {
+                Ok(rep) => println!("{}", serde_json::to_string_pretty(&rep).unwrap()),
+                Err(e) => {
+                    eprintln!("augmem upkeep: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // v0.5.0: blind backup-and-restore parity drill (`DRILL_OK` + SHA-256 receipt).
+        "drill" => {
+            let st = open_or_die(&store_path);
+            match governance::backup_restore_drill(&st, &store_path) {
+                Ok(rep) => println!("{}", serde_json::to_string_pretty(&rep).unwrap()),
+                Err(e) => {
+                    eprintln!("augmem drill: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // v0.5.0: one-command full self-maintenance pass (upkeep + optional repo sync + compact-now + drill + board).
+        "maintain" => {
+            let project_id =
+                arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));
+            let mut repos = Vec::new();
+            for (i, a) in args.iter().enumerate() {
+                if a == "--repo" {
+                    if let Some(p) = args.get(i + 1) {
+                        repos.push(std::path::PathBuf::from(p));
+                    }
+                } else if let Some(p) = a.strip_prefix("--repo=") {
+                    repos.push(std::path::PathBuf::from(p));
+                }
+            }
+            let opts = governance::MaintainOptions {
+                store_path: store_path.clone(),
+                project_id,
+                repos,
+                now_file: arg_value(&args, "--now").map(std::path::PathBuf::from),
+                board_out: arg_value(&args, "--board-out").map(std::path::PathBuf::from),
+                run_drill: !has_flag(&args, "--skip-drill"),
+                dry_run: has_flag(&args, "--dry-run"),
+            };
+            let mut st = open_or_die(&store_path);
+            match governance::maintain(&mut st, &opts) {
+                Ok(rep) => {
+                    if has_flag(&args, "--json") {
+                        println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                    } else {
+                        println!(
+                            "augmem maintain: {} (upkeep: dup_demoted={}, decisions_linked={}, repos_synced={}, board={}/{} hold, violated={})",
+                            rep.status,
+                            rep.upkeep.duplicates_demoted,
+                            rep.upkeep.decisions_linked,
+                            rep.repos_synced,
+                            rep.board.holding,
+                            rep.board.total,
+                            rep.board.violated
+                        );
+                        if let Some(d) = &rep.drill {
+                            println!(
+                                "  drill: {} ({} nodes verified, sha256={})",
+                                d.status,
+                                d.restored_nodes,
+                                &d.receipt_sha256[..16]
+                            );
+                        }
+                        println!("  receipt_sha256: {}", rep.receipt_sha256);
+                    }
+                    if rep.board.violated > 0 {
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("augmem maintain: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // v0.5.0: idempotently seed the 6 standing Perfect Memory operating rules into `pinned`.
+        "seed-rules" => {
+            let project_id =
+                arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));
+            let mut st = open_or_die(&store_path);
+            match governance::seed_operating_rules(&mut st, project_id.as_deref()) {
+                Ok(rep) => println!("{}", serde_json::to_string_pretty(&rep).unwrap()),
+                Err(e) => {
+                    eprintln!("augmem seed-rules: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // v0.5.0: cross-agent signed async DM bus (`augmem dm send|inbox ...`).
+        "dm" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("");
+            let project_id =
+                arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));
+            match sub {
+                "send" => {
+                    let Some(to) = arg_value(&args, "--to") else {
+                        eprintln!("usage: augmem dm send --to AGENT --from AGENT --text \"...\" [--store PATH]");
+                        std::process::exit(2);
+                    };
+                    let from = arg_value(&args, "--from").unwrap_or_else(|| "agent".into());
+                    let msg = arg_value(&args, "--text").unwrap_or_default();
+                    let mut st = open_or_die(&store_path);
+                    match governance::dm_send(&mut st, &to, &from, &msg, project_id.as_deref()) {
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Err(e) => {
+                            eprintln!("augmem dm send: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                "inbox" => {
+                    let Some(who) = arg_value(&args, "--for").or_else(|| args.get(2).cloned())
+                    else {
+                        eprintln!("usage: augmem dm inbox --for AGENT [--limit N] [--store PATH]");
+                        std::process::exit(2);
+                    };
+                    let limit = arg_value(&args, "--limit")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(20);
+                    let st = open_or_die(&store_path);
+                    match governance::dm_inbox(&st, &who, project_id.as_deref(), limit) {
+                        Ok(rows) => println!("{}", serde_json::to_string_pretty(&rows).unwrap()),
+                        Err(e) => {
+                            eprintln!("augmem dm inbox: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                _ => {
+                    eprintln!("usage: augmem dm <send|inbox> ...");
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        // v0.5.0: structured cross-session handoff packets (`augmem handoff ...`).
+        "handoff" => {
+            let Some(topic) = arg_value(&args, "--topic").or_else(|| args.get(1).cloned()) else {
+                eprintln!("usage: augmem handoff --topic SLUG --from AGENT --summary \"...\" [--next \"...\"] [--store PATH]");
+                std::process::exit(2);
+            };
+            let from = arg_value(&args, "--from").unwrap_or_else(|| "agent".into());
+            let summary = arg_value(&args, "--summary").unwrap_or_default();
+            let next_steps = arg_value(&args, "--next").unwrap_or_default();
+            let project_id =
+                arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));
+            let mut st = open_or_die(&store_path);
+            match governance::handoff_save(
+                &mut st,
+                &topic,
+                &from,
+                &summary,
+                &next_steps,
+                project_id.as_deref(),
+            ) {
+                Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                Err(e) => {
+                    eprintln!("augmem handoff: {e}");
+                    std::process::exit(2);
+                }
+            }
         }
 
         // MODS: the native mods system. First mod: `you-should-know` — a side-reader that runs the

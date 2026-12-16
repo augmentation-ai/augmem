@@ -1,8 +1,8 @@
-# Integrating `augmem` with MCP Clients (v0.4.0)
+# Integrating `augmem` with MCP Clients (v0.5.0)
 
-`augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 3 tools: `memory_save`, `memory_query`, and `memory_context`. There is no background daemon, zero telemetry, and zero LLM calls mutating your stored records.
+`augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 13 built-in tools: core memory (`memory_context`, `memory_query`, `memory_save`), governance & session bootstrap (`memory_bootstrap`, `memory_decide`, `memory_pin`, `memory_board`), repo wiki-in-memory (`memory_sync_repo`), and 22 deterministic zero-token deterministic scripted tools for statistics and debugging (`scripted_tools_list`, `scripted_tools_run`) — plus optional `vault_use` when `AUGVAULT_SOCKET` is configured. There is no background daemon, zero telemetry, and zero LLM calls mutating your stored records.
 
-> **Zero-config hybrid dense+BM25:** Run `./scripts/fetch-models.sh` (Linux/macOS) or `.\scripts\fetch-models.ps1` (Windows PowerShell) once to download `nomic-embed-text-v1.5`. When `augmem --mcp --store ~/.augmem/memory.store` starts with no environment variables set, it automatically discovers `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <binary_dir>/models, ./models, ~/.augmem/models]` and enables full hybrid semantic + BM25 search out of the box.
+> **Zero-config hybrid dense+BM25 + bundled LoRA adapter:** Run `./scripts/fetch-models.sh` (Linux/macOS) or `.\scripts\fetch-models.ps1` (Windows PowerShell) once to download `nomic-embed-text-v1.5`. When `augmem --mcp --store ~/.augmem/memory.store` starts with no environment variables set, it automatically discovers `nomic-embed-text-v1.5` and the bundled rank-16 LoRA adapter (`adapters/augmem-t11-adapter.safetensors`) and enables full hybrid semantic + BM25 search out of the box. Pass `--profile production` to enable the full multi-lane production retrieval defaults.
 
 ---
 
