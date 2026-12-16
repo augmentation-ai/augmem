@@ -6,8 +6,8 @@ description: Use the 22 built-in zero-token deterministic scripted tools (`scrip
 # Deterministic Zero-Token Scripted Tools (`augmem tools`)
 
 `augmem` embeds 22 pure, zero-token Rust scripted tools with SHA-256 input/output receipts:
-- **Statistical & Eval:** `falsify` (bootstrap CI `KEEP`/`DROP`), `paired_delta` (flips + exact McNemar p-value), `delta`, `ab_ci`, `mde`, `armplan`, `stats` (`hit@k`, `MRR`, rank histogram), `autopsy`, `judgecal`, `kev_verdict`, `mirror`, `outcomes`.
-- **Agent & Loop Debugging:** `debug.replay`, `debug.diagnose`, `debug.autopsy` — diagnose stuck loops, repeated errors, and trace regressions deterministically with zero LLM tokens.
-- **Self-Test:** Run `augmem tools doctor` to replay all built-in known-answer parity vectors.
+- **Statistical & Eval (17):** `ab_ci`, `armplan`, `autopsy`, `delta`, `falsify` (bootstrap CI `KEEP`/`DROP`), `forge_suggest`, `judgecal`, `kev_verdict`, `knobs`, `mde`, `mirror`, `paired_delta` (flips + exact McNemar p-value), `reach`, `slatecensus`, `srs_due`, `srsknobs`, `stats` (`hit@k`, `MRR`, rank histogram).
+- **Agent & Loop Debugging (5):** `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch` — diagnose stuck loops, era diffs, repeated errors, and trace regressions deterministically with zero LLM tokens.
+- **CLI Self-Test:** Run `augmem tools doctor` (CLI-only) to replay all built-in known-answer parity vectors.
 
 Rule: use a scripted tool for every comparison, CI, or loop diagnosis and cite its `output_sha256` receipt.

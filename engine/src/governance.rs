@@ -176,6 +176,17 @@ pub fn decide(store: &mut Store, req: &DecideRequest) -> Result<DecideOutcome, S
     explicit_supersedes.sort_unstable();
     explicit_supersedes.dedup();
 
+    // Validate every superseded target is an existing live decision in the same project scope
+    // (never allow superseding pinned rules, skills, missing IDs, or cross-project records).
+    let valid_decision_ids: BTreeSet<u64> = all_decisions.iter().map(|n| n.id).collect();
+    for sid in &explicit_supersedes {
+        if !valid_decision_ids.contains(sid) {
+            return Err(format!(
+                "cannot supersede #{sid}: target must be an existing live decision in the same project scope"
+            ));
+        }
+    }
+
     let new_tokens = tokenize_keywords(trimmed);
     let mut conflicts: Vec<DecisionConflict> = Vec::new();
     for existing in &all_decisions {
@@ -777,6 +788,31 @@ fn is_core_now_heading(heading: &str) -> bool {
         || l.contains("next")
 }
 
+/// Normalize a path cleanly for overlap detection even when the target does not yet exist.
+fn resolve_path_for_overlap(p: &Path) -> Result<PathBuf, String> {
+    if let Ok(canon) = p.canonicalize() {
+        return Ok(canon);
+    }
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("cannot get cwd: {e}"))?
+            .join(p)
+    };
+    let parent = abs
+        .parent()
+        .ok_or_else(|| format!("invalid path without parent: {}", p.display()))?;
+    let name = abs
+        .file_name()
+        .ok_or_else(|| format!("invalid path without file name: {}", p.display()))?;
+    if let Ok(canon_parent) = parent.canonicalize() {
+        Ok(canon_parent.join(name))
+    } else {
+        Ok(abs)
+    }
+}
+
 /// Losslessly compact a rolling `NOW.md` file under `max_bytes` (hard cap 4095 bytes)
 /// while archiving displaced blocks and mechanically verifying 100% receipt token conservation.
 pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String> {
@@ -787,6 +823,29 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         .map_err(|e| format!("cannot inspect {}: {e}", opts.file.display()))?;
     if !meta.file_type().is_file() {
         return Err("NOW.md target must be a regular non-symlink file".into());
+    }
+    let tmp = opts.file.with_extension("md.tmp");
+    let file_norm = resolve_path_for_overlap(&opts.file)?;
+    let arch_norm = resolve_path_for_overlap(&opts.archive)?;
+    let tmp_norm = resolve_path_for_overlap(&tmp)?;
+    if file_norm == arch_norm || file_norm == tmp_norm || arch_norm == tmp_norm {
+        return Err(
+            "refused compact-now: --file, --archive, and temporary destination must be distinct paths"
+                .into(),
+        );
+    }
+    #[cfg(unix)]
+    if let Ok(ameta) = fs::symlink_metadata(&opts.archive) {
+        use std::os::unix::fs::MetadataExt;
+        if ameta.file_type().is_symlink() {
+            return Err("archive path must not be a symlink".into());
+        }
+        if meta.dev() == ameta.dev() && meta.ino() == ameta.ino() {
+            return Err(
+                "refused compact-now: --file and --archive refer to the same underlying inode"
+                    .into(),
+            );
+        }
     }
     let input = fs::read_to_string(&opts.file)
         .map_err(|e| format!("failed reading {}: {e}", opts.file.display()))?;
@@ -839,11 +898,26 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         sections.push((h, cur_body.trim_end().to_owned()));
     }
 
+    let archive_name = opts
+        .archive
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("NOW-archive.md");
+    let footer_sample = format!(
+        "## Archive Receipt\n- Displaced 9999 section(s) -> `{archive_name}` (sha256 `0000000000000000`)\n"
+    );
+    let archive_footer_reserve = footer_sample.len() + 16;
+    if archive_footer_reserve >= opts.max_bytes {
+        return Err(format!(
+            "max_bytes ({}) is too small to fit the archive receipt footer ({} bytes)",
+            opts.max_bytes, archive_footer_reserve
+        ));
+    }
+    let budget = opts.max_bytes.saturating_sub(archive_footer_reserve);
+
     // Partition into core (kept first) and chronological/older (displaced to archive as needed).
     let mut kept: Vec<(String, String)> = Vec::new();
     let mut displaced: Vec<(String, String)> = Vec::new();
-    let archive_footer_reserve = 220usize;
-    let budget = opts.max_bytes.saturating_sub(archive_footer_reserve);
 
     let mut used = preamble.len() + 2;
     for (idx, (h, b)) in sections.iter().enumerate() {
@@ -882,12 +956,6 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         compacted.push_str("\n\n");
     }
 
-    let archive_name = opts
-        .archive
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("NOW-archive.md");
-
     let mut archive_addition = String::new();
     for (h, b) in &final_displaced {
         let block = format!("{h}\n{b}\n");
@@ -897,20 +965,22 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         ));
     }
 
-    if compacted.len() + 140 > opts.max_bytes {
-        // Move entire input into archive and keep bounded head so hard cap is strictly honored.
+    if compacted.len() + archive_footer_reserve > opts.max_bytes {
+        // Move entire input into archive and keep bounded head so opts.max_bytes is strictly honored.
         let full_hash = sha256_hex(input.as_bytes());
         archive_addition.push_str(&format!(
             "\n<!-- augmem-now-archive-sha256:{full_hash} -->\n{input}\n"
         ));
-        let keep_bytes = opts.max_bytes.saturating_sub(140);
+        let keep_bytes = opts.max_bytes.saturating_sub(archive_footer_reserve);
         let mut cut = compacted.len().min(keep_bytes);
         while cut > 0 && !compacted.is_char_boundary(cut) {
             cut -= 1;
         }
         compacted.truncate(cut);
         compacted = compacted.trim_end().to_owned();
-        compacted.push_str("\n\n");
+        if !compacted.is_empty() {
+            compacted.push_str("\n\n");
+        }
     }
 
     let arch_sha = sha256_hex(archive_addition.as_bytes());
@@ -920,10 +990,11 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         &arch_sha[..16]
     ));
 
-    if compacted.len() > 4095 {
+    if compacted.len() > opts.max_bytes || compacted.len() > 4095 {
         return Err(format!(
-            "compacted NOW.md still exceeds 4095-byte hard cap ({} bytes)",
-            compacted.len()
+            "compacted NOW.md exceeds cap ({} bytes > max_bytes {})",
+            compacted.len(),
+            opts.max_bytes
         ));
     }
 
@@ -1029,12 +1100,25 @@ pub fn upkeep(
     nodes.sort_by_key(|n| n.id);
     let scanned_nodes = nodes.len();
 
-    // 1. Collect decision supersession edges (`old_id -> newer_id`).
+    // 1. Collect decision supersession edges (`old_id -> newer_id`) ONLY when `old_id` is ALSO
+    // an older decision in `namespace == "decisions"` with the exact same project scope
+    // (never allow superseding pinned rules, skills, or cross-project nodes).
+    let decision_projects: BTreeMap<u64, Option<String>> = nodes
+        .iter()
+        .filter(|n| n.namespace == "decisions")
+        .map(|n| {
+            (
+                n.id,
+                n.organization.as_ref().map(|o| o.project_id().to_owned()),
+            )
+        })
+        .collect();
     let mut supersede_map: BTreeMap<u64, u64> = BTreeMap::new();
     for n in &nodes {
         if n.namespace == "decisions" {
+            let cur_proj = n.organization.as_ref().map(|o| o.project_id().to_owned());
             for old_id in parse_superseded_ids(&n.content) {
-                if old_id < n.id {
+                if old_id < n.id && decision_projects.get(&old_id) == Some(&cur_proj) {
                     supersede_map.insert(old_id, n.id);
                 }
             }
@@ -1388,7 +1472,7 @@ pub struct DmOutcome {
     pub receipt_sha256: String,
 }
 
-/// Send a signed asynchronous cross-agent DM into `dm/<recipient>`.
+/// Send a caller-attributed asynchronous cross-agent DM into `dm/<recipient>` with a SHA-256 content receipt.
 pub fn dm_send(
     store: &mut Store,
     to: &str,
@@ -1656,6 +1740,80 @@ mod tests {
         assert!(report.tokens_conserved >= 45);
         assert!(fs::read_to_string(&now_path).unwrap().len() <= 4095);
         assert!(arch_path.exists());
+
+        // Regression P1-1: overlapping --file and --archive MUST be refused before any write.
+        let overlap = compact_now(&CompactNowOptions {
+            file: now_path.clone(),
+            archive: now_path.clone(),
+            max_bytes: 512,
+            dry_run: false,
+        });
+        assert!(overlap.is_err(), "overlapping file/archive must be refused");
+
+        // Regression P1-1b: --max-bytes 512 with long archive name must still stay <= 512 bytes.
+        let long_arch = dir.join(format!("archive/{}-archive.md", "a".repeat(90)));
+        fs::write(&now_path, &content).unwrap();
+        let tight = compact_now(&CompactNowOptions {
+            file: now_path.clone(),
+            archive: long_arch.clone(),
+            max_bytes: 512,
+            dry_run: false,
+        })
+        .unwrap();
+        assert!(
+            tight.output_bytes <= 512,
+            "got {} > 512",
+            tight.output_bytes
+        );
+        assert!(fs::read_to_string(&now_path).unwrap().len() <= 512);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decide_and_upkeep_never_supersede_pinned_rules_or_cross_project_nodes() {
+        let dir = temp_dir("pin-protect");
+        let mut st = Store::open_native(&dir.join("store")).unwrap();
+        let pin = pin_rule(
+            &mut st,
+            "Pinned rule must never be retired.",
+            Some("proj_a"),
+        )
+        .unwrap();
+
+        // Attempting to supersede a pinned rule via decide() must fail closed.
+        let bad = decide(
+            &mut st,
+            &DecideRequest {
+                content: "Try to retire pinned rule".into(),
+                project_id: Some("proj_a".into()),
+                supersedes: vec![pin.id],
+                force: false,
+            },
+        );
+        assert!(bad.is_err(), "decide must refuse superseding a pinned rule");
+
+        // Even if a raw decision record references pin.id in text, upkeep must NOT retire pin.id.
+        let now = unix_now();
+        let raw_id = st.alloc_ids(1);
+        let mut raw = Node::new(
+            raw_id,
+            "Bad raw decision",
+            format!("Supersedes {}: rogue text", pin.id),
+            "decisions",
+            Class::Memory,
+            "test",
+            now,
+        );
+        raw.organization = Some(Scope::new("local", "proj_a").unwrap());
+        st.put_document(&raw, ChunkGeometry::default(), now)
+            .unwrap();
+        st.commit().unwrap();
+
+        let up = upkeep(&mut st, Some("proj_a"), false).unwrap();
+        assert_eq!(up.decisions_linked, 0);
+        let boot = bootstrap(&st, Some("proj_a"), 50).unwrap();
+        assert_eq!(boot.pinned.len(), 1);
+        assert_eq!(boot.pinned[0].id, pin.id);
         let _ = fs::remove_dir_all(&dir);
     }
 

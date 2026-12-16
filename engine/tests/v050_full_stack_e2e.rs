@@ -4,7 +4,7 @@
 //! - Pinned rules + deterministic session bootstrap (`pin`, `bootstrap` / `memory_pin`, `memory_bootstrap`)
 //! - Zero-LLM Memory Invariants Board (`board` / `memory_board`, including secret-hygiene redaction)
 //! - Lossless `<4 KB` `NOW.md` rolling compaction (`compact-now`)
-//! - Zero-token deterministic JEV statistical & debugging verbs (`jev` / `jev_list`, `jev_run`)
+//! - Zero-token deterministic scripted tools (`tools` / `scripted_tools_list`, `scripted_tools_run`)
 //! - Bundled Nomic LoRA adapter auto-discovery & opt-out (`AUGMEM_NO_ADAPTER=1`)
 
 use serde_json::{json, Value};
@@ -124,7 +124,7 @@ fn init_sample_git_repo(repo: &Path) {
 }
 
 #[test]
-fn cli_full_stack_sync_repo_governance_board_compact_and_jev() {
+fn cli_full_stack_sync_repo_governance_board_compact_and_scripted_tools() {
     let dir = scratch_dir("cli");
     let store = dir.join("store");
     let repo = dir.join("demo-repo");
@@ -310,7 +310,7 @@ fn cli_full_stack_sync_repo_governance_board_compact_and_jev() {
 }
 
 #[test]
-fn mcp_full_stack_tools_governance_wiki_and_jev_roundtrip() {
+fn mcp_full_stack_tools_governance_wiki_and_scripted_tools_roundtrip() {
     let dir = scratch_dir("mcp");
     let store = dir.join("store");
     let repo = dir.join("mcp-repo");
@@ -347,7 +347,20 @@ fn mcp_full_stack_tools_governance_wiki_and_jev_roundtrip() {
         d1_id
     );
 
-    // 2. memory_sync_repo
+    // 2. memory_sync_repo: malformed string dry_run="true" MUST be rejected with -32602 (0 writes).
+    let bad_dry = mcp.call(
+        "tools/call",
+        json!({
+            "name": "memory_sync_repo",
+            "arguments": {"path": repo.to_string_lossy(), "name": "mcp-repo", "dry_run": "true"}
+        }),
+    );
+    assert_eq!(
+        bad_dry["error"]["code"], -32602,
+        "string dry_run must be refused with -32602: {bad_dry}"
+    );
+
+    // Valid memory_sync_repo call succeeds cleanly
     let synced = mcp.call(
         "tools/call",
         json!({

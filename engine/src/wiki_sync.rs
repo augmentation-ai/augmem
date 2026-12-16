@@ -332,12 +332,20 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-fn collect_existing_hashes(store: &Store, prefixes: &[String]) -> Result<BTreeSet<String>, String> {
+fn collect_existing_hashes(
+    store: &Store,
+    prefixes: &[String],
+    project_id: Option<&str>,
+) -> Result<BTreeSet<(String, String)>, String> {
     let mut seen = BTreeSet::new();
     store
         .for_each_node_strict(&mut |n| {
-            if n.state == State::Live && prefixes.contains(&n.namespace) {
-                seen.insert(sha256_hex(n.content.as_bytes()));
+            if n.state == State::Live
+                && n.parent.is_none()
+                && prefixes.contains(&n.namespace)
+                && n.organization.as_ref().map(|o| o.project_id()) == project_id
+            {
+                seen.insert((n.namespace, sha256_hex(n.content.as_bytes())));
             }
             true
         })
@@ -426,7 +434,8 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
     let skills_ns = format!("skills/{slug}");
     let git_ns = format!("git/{slug}");
     let tracked_namespaces = vec![wiki_ns.clone(), skills_ns.clone(), git_ns.clone()];
-    let mut existing = collect_existing_hashes(store, &tracked_namespaces)?;
+    let mut existing =
+        collect_existing_hashes(store, &tracked_namespaces, opts.project_id.as_deref())?;
 
     let ls_out = run_git(&repo_dir, &["ls-files", "-s", "--", "*.md", "*.MD"])?;
     let mut entries: Vec<(String, String)> = Vec::new();
@@ -518,11 +527,12 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
                 continue;
             }
             let digest = sha256_hex(content.as_bytes());
-            if existing.contains(&digest) {
+            let key = (target_ns.clone(), digest);
+            if existing.contains(&key) {
                 skipped_unchanged += 1;
                 continue;
             }
-            existing.insert(digest);
+            existing.insert(key);
             used_ns.insert(target_ns.clone());
             if !opts.dry_run {
                 let id = store.alloc_ids(1);
@@ -600,11 +610,12 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
                     continue;
                 }
                 let digest = sha256_hex(content.as_bytes());
-                if existing.contains(&digest) {
+                let key = (git_ns.clone(), digest);
+                if existing.contains(&key) {
                     skipped_unchanged += 1;
                     continue;
                 }
-                existing.insert(digest);
+                existing.insert(key);
                 used_ns.insert(git_ns.clone());
                 if !opts.dry_run {
                     let id = store.alloc_ids(1);
@@ -766,6 +777,15 @@ mod tests {
         assert_eq!(second.skills_saved, 0);
         assert_eq!(second.commits_saved, 0);
         assert_eq!(second.skipped_unchanged, 4);
+
+        // Syncing the same repo into a different project_id must NOT be deduplicated against proj_demo.
+        let mut opts_beta = opts.clone();
+        opts_beta.project_id = Some("proj_beta".into());
+        let beta = sync_repo(&mut store, &opts_beta).unwrap();
+        assert_eq!(beta.sections_saved, 2);
+        assert_eq!(beta.skills_saved, 1);
+        assert_eq!(beta.commits_saved, 1);
+        assert_eq!(beta.skipped_unchanged, 0);
 
         let _ = fs::remove_dir_all(&root);
     }
