@@ -1,8 +1,8 @@
-//! `autopsy`: per-set ANSWER-BEARING delta table from two `grade` stdout reports. Port of engine `substrate autopsy`.
+//! `autopsy`: per-set ANSWER-BEARING delta table from two `grade` stdout reports. Port of engine `augmem autopsy`.
 //! Parse rule (identical to the oracle): a line starting `--- ` sets the current set name (text up to the next space);
 //! a line containing `ANSWER-BEARING` with a `(` followed later by `%` yields the number between them for the current set.
 //! The oracle prints an empty table when it parsed nothing (a misread input is silent); this port errors instead.
-use crate::jev::verbs::verb::*;
+use crate::scripted_tools::tools::tool::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -31,7 +31,7 @@ pub fn parse_report(raw: &str) -> Vec<(String, f64)> {
     out
 }
 
-impl Verb for Autopsy {
+impl ScriptedTool for Autopsy {
     fn name(&self) -> &'static str {
         "autopsy"
     }
@@ -59,7 +59,7 @@ impl Verb for Autopsy {
             reference: "augmem autopsy",
         }
     }
-    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, VerbError> {
+    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, ToolError> {
         let strict = arg_bool(args, "strict", true);
         let a_label = arg_str(args, "a_label")
             .or(arg_str(args, "a_path"))
@@ -73,7 +73,7 @@ impl Verb for Autopsy {
         let b = parse_report(&ctx.text_input(args, "b")?);
         if strict && ctx.guards.on(Guard::Pairing) {
             if a.is_empty() || b.is_empty() {
-                return Err(VerbError::Input(format!(
+                return Err(ToolError::Input(format!(
                     "no '--- <set>' + 'ANSWER-BEARING ... (NN.N% ...)' rows parsed from {} (a: {} rows, b: {} rows): wrong file or wrong format",
                     if a.is_empty() { "a" } else { "b" },
                     a.len(),
@@ -112,12 +112,12 @@ impl Verb for Autopsy {
             );
             mean = json!({"base": ta / n, "arm": tb / n, "delta_pp": (tb - ta) / n});
         } else if strict && ctx.guards.on(Guard::Pairing) {
-            return Err(VerbError::Input(
+            return Err(ToolError::Input(
                 "no set names in common between a and b".into(),
             ));
         }
         Ok(
-            json!({"ok": true, "verb": "autopsy", "rows": rows, "mean": mean, "unmatched_in_b": unmatched, "report": report}),
+            json!({"ok": true, "tool": "autopsy", "rows": rows, "mean": mean, "unmatched_in_b": unmatched, "report": report}),
         )
     }
 }

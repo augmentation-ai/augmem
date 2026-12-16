@@ -1,12 +1,12 @@
 //! `mde`: minimum detectable effect from n, SD, alpha, power:  MDE = (z_{1-alpha/2} + z_{power}) * sd / sqrt(n)
 //! (one-sided: z_{1-alpha}). With `effect` given, also the n needed to detect it: ceil(((z_a + z_b) * sd / effect)^2).
-use crate::jev::verbs::stats::norm_inv_cdf;
-use crate::jev::verbs::verb::*;
+use crate::scripted_tools::tools::stats::norm_inv_cdf;
+use crate::scripted_tools::tools::tool::*;
 use serde_json::{json, Value};
 
 pub struct Mde;
 
-impl Verb for Mde {
+impl ScriptedTool for Mde {
     fn name(&self) -> &'static str {
         "mde"
     }
@@ -34,7 +34,7 @@ impl Verb for Mde {
             reference: "scripts/gen_vectors.py mde (statistics.NormalDist().inv_cdf)",
         }
     }
-    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, VerbError> {
+    fn compute(&self, args: &Value, ctx: &Ctx) -> Result<Value, ToolError> {
         let n = arg_u64(args, "n", 0);
         let sd = arg_f64(args, "sd", f64::NAN);
         let alpha = arg_f64(args, "alpha", 0.05);
@@ -42,13 +42,13 @@ impl Verb for Mde {
         let two = arg_bool(args, "two_sided", true);
         if ctx.guards.on(Guard::Range) {
             if n < 2 {
-                return Err(VerbError::Input("n must be >= 2".into()));
+                return Err(ToolError::Input("n must be >= 2".into()));
             }
             if !(sd.is_finite() && sd >= 0.0) {
-                return Err(VerbError::Input("sd must be finite and >= 0".into()));
+                return Err(ToolError::Input("sd must be finite and >= 0".into()));
             }
             if !(alpha > 0.0 && alpha < 0.5) || !(power >= 0.5 && power < 1.0) {
-                return Err(VerbError::Input(
+                return Err(ToolError::Input(
                     "alpha must be in (0,0.5), power in [0.5,1)".into(),
                 ));
             }
@@ -57,12 +57,12 @@ impl Verb for Mde {
         let zb = norm_inv_cdf(power);
         let mde = (za + zb) * sd / (n as f64).sqrt();
         let mut o = json!({
-            "ok": true, "verb": "mde", "n": n, "sd": sd, "alpha": alpha, "power": power, "two_sided": two,
+            "ok": true, "tool": "mde", "n": n, "sd": sd, "alpha": alpha, "power": power, "two_sided": two,
             "z_alpha": za, "z_power": zb, "mde": mde
         });
         if let Some(e) = args.get("effect").and_then(Value::as_f64) {
             if e <= 0.0 && ctx.guards.on(Guard::Range) {
-                return Err(VerbError::Input("effect must be > 0".into()));
+                return Err(ToolError::Input("effect must be > 0".into()));
             }
             let req = ((za + zb) * sd / e).powi(2).ceil();
             o["effect"] = json!(e);

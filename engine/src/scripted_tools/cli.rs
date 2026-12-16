@@ -1,23 +1,23 @@
-//! `jev list | describe | schema NAME | doctor | run NAME [ARGS.json|-] | usage DIR`.
+//! `scripted_tools list | describe | schema NAME | doctor | run NAME [ARGS.json|-] | usage DIR`.
 //! JSON on stdin, one JSON line on stdout. Exit 0 ok, 2 refused (schema/input/denied/too_large/unknown), 75 for `live`, 1 usage.
-use crate::jev::jev_finding as fnd;
-use crate::jev::jev_ops::{Caller, OpErr, MAX_ARGS_BYTES};
-use crate::jev::jev_usage::{observe, Observed, Outcome};
-use crate::jev::registry;
-use crate::jev::verbs::Ctx;
+use crate::scripted_tools::registry;
+use crate::scripted_tools::st_finding as fnd;
+use crate::scripted_tools::st_ops::{Caller, OpErr, MAX_ARGS_BYTES};
+use crate::scripted_tools::st_usage::{observe, Observed, Outcome};
+use crate::scripted_tools::tools::Ctx;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
 
 pub const HELP: &str = "usage: augmem tools list | describe | schema NAME | doctor | usage DIR | run NAME [ARGS.json|-] [--root DIR] [--caller lead|child] [--finding] [--usage-dir DIR]\n\
 \n\
-  list       every verb: name, about, permission, family\n\
-  describe   every verb with its full schema\n\
-  schema     one verb's input schema (JSON)\n\
+  list       every tool: name, about, permission, family\n\
+  describe   every tool with its full schema\n\
+  schema     one tool's input schema (JSON)\n\
   doctor     replay the known-answer vectors (15 snapshot ops + 114 saved parity fixtures); exit 2 if any is wrong\n\
-  run        run one verb: JSON args on stdin (or a file inside --root); prints {ok,op,result,receipt} (+ finding with --finding)\n\
+  run        run one tool: JSON args on stdin (or a file inside --root); prints {ok,op,result,receipt} (+ finding with --finding)\n\
              the receipt carries args_sha256 and output_sha256 (and the sha256 of any input file read)\n\
-  usage      counts per verb and outcome from DIR/jev-usage.jsonl (written by `run --usage-dir DIR`; no arguments or results are logged)\n\
+  usage      counts per tool and outcome from DIR/scripted-tools-usage.jsonl (written by `run --usage-dir DIR`; no arguments or results are logged)\n\
   Pure: no network, no clock, no environment, no model. Input files (a_path/b_path) are read only inside --root.\n";
 
 fn opt(a: &[String], k: &str) -> Option<String> {
@@ -64,7 +64,7 @@ fn load(src: &str, ctx: &Ctx) -> Result<Value, String> {
 }
 
 pub fn usage_summary(dir: &str) -> Value {
-    let path = PathBuf::from(dir).join("jev-usage.jsonl");
+    let path = PathBuf::from(dir).join("scripted-tools-usage.jsonl");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut by: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>> =
         Default::default();
@@ -82,7 +82,7 @@ pub fn usage_summary(dir: &str) -> Value {
             .entry(v["outcome"].as_str().unwrap_or("?").into())
             .or_default() += 1;
     }
-    json!({"calls": total, "first_at_unix_ms": if total == 0 { Value::Null } else { json!(first) }, "last_at_unix_ms": if total == 0 { Value::Null } else { json!(last) }, "by_verb": by})
+    json!({"calls": total, "first_at_unix_ms": if total == 0 { Value::Null } else { json!(first) }, "last_at_unix_ms": if total == 0 { Value::Null } else { json!(last) }, "by_tool": by})
 }
 
 pub fn main_with(argv: &[String]) -> i32 {
@@ -118,7 +118,7 @@ pub fn main_with(argv: &[String]) -> i32 {
                 println!(
                     "{}",
                     OpErr::Unknown(format!(
-                        "no such verb: {}",
+                        "no such tool: {}",
                         pos.get(1).map(|s| s.as_str()).unwrap_or("")
                     ))
                     .to_json()
@@ -127,12 +127,12 @@ pub fn main_with(argv: &[String]) -> i32 {
             }
         },
         "doctor" => {
-            let snap = crate::jev::jev_wire::doctor();
-            let stats = crate::jev::verbs::doctor::doctor_embedded();
+            let snap = crate::scripted_tools::st_wire::doctor();
+            let stats = crate::scripted_tools::tools::doctor::doctor_embedded();
             let ok = snap["all_ok"] == json!(true) && stats["all_parity_ok"] == json!(true);
             println!(
                 "{}",
-                json!({"schema": "jev.doctor/1", "all_ok": ok, "snapshot_ops": snap, "verbs": stats})
+                json!({"schema": "scripted_tools.doctor/1", "all_ok": ok, "snapshot_ops": snap, "tools": stats})
             );
             if ok {
                 0
@@ -169,28 +169,30 @@ pub fn main_with(argv: &[String]) -> i32 {
             let want_finding = flag(a, "--finding");
             let call = || registry::run(&name, &args, &who, &ctx);
             // usage telemetry only when the caller names a folder; it never holds arguments, results or error text
-            let result: Result<crate::jev::jev_ops::OpRun, OpErr> = match opt(a, "--usage-dir") {
-                Some(dir) => {
-                    let mut slot: Option<Result<crate::jev::jev_ops::OpRun, OpErr>> = None;
-                    let _ = observe(&PathBuf::from(dir), "cli", &who, &name, || {
-                        let r = call();
-                        let outcome = match &r {
-                            Ok(_) => Outcome::Ok,
-                            Err(OpErr::Denied(_)) => Outcome::Denied,
-                            Err(_) => Outcome::Rejected,
-                        };
-                        let executed = r.is_ok();
-                        slot = Some(r);
-                        Observed {
-                            result: Ok::<(), String>(()),
-                            outcome,
-                            executed,
-                        }
-                    });
-                    slot.unwrap_or_else(|| Err(OpErr::Input("not run".into())))
-                }
-                None => call(),
-            };
+            let result: Result<crate::scripted_tools::st_ops::OpRun, OpErr> =
+                match opt(a, "--usage-dir") {
+                    Some(dir) => {
+                        let mut slot: Option<Result<crate::scripted_tools::st_ops::OpRun, OpErr>> =
+                            None;
+                        let _ = observe(&PathBuf::from(dir), "cli", &who, &name, || {
+                            let r = call();
+                            let outcome = match &r {
+                                Ok(_) => Outcome::Ok,
+                                Err(OpErr::Denied(_)) => Outcome::Denied,
+                                Err(_) => Outcome::Rejected,
+                            };
+                            let executed = r.is_ok();
+                            slot = Some(r);
+                            Observed {
+                                result: Ok::<(), String>(()),
+                                outcome,
+                                executed,
+                            }
+                        });
+                        slot.unwrap_or_else(|| Err(OpErr::Input("not run".into())))
+                    }
+                    None => call(),
+                };
             match result {
                 Ok(r) => {
                     let mut out =

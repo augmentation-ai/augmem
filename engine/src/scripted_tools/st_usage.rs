@@ -1,10 +1,10 @@
-//! Privacy-minimal call records for the JEV native tool route.
+//! Privacy-minimal call records for the ScriptedTools native tool route.
 //!
 //! Records contain only an allowlisted operation, route, caller class, outcome,
 //! execution bit, wall-clock timestamp, and elapsed milliseconds. Arguments,
 //! results, child IDs, session IDs, and error strings are never persisted.
 
-use crate::jev::jev_ops::{self, Caller};
+use crate::scripted_tools::st_ops::{self, Caller};
 use std::{
     fs::OpenOptions,
     io::Write,
@@ -39,7 +39,7 @@ pub(crate) struct Observed<T> {
 }
 
 fn known_operation(op: &str) -> bool {
-    jev_ops::spec(op).is_some()
+    st_ops::spec(op).is_some()
         || matches!(
             op,
             "falsify"
@@ -57,7 +57,7 @@ fn append_event(home: &Path, event: &serde_json::Value) {
         return;
     };
     bytes.push(b'\n');
-    let path = home.join("jev-usage.jsonl");
+    let path = home.join("scripted-tools-usage.jsonl");
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
@@ -66,7 +66,7 @@ fn append_event(home: &Path, event: &serde_json::Value) {
         opts.mode(0o600);
         // The profile-local event stream is best-effort. On the Linux runtime,
         // refuse a final symlink atomically and make special files nonblocking;
-        // never let telemetry hang the verb or chmod a FIFO/device/socket.
+        // never let telemetry hang the tool or chmod a FIFO/device/socket.
         #[cfg(target_os = "linux")]
         opts.custom_flags(0o400000 | 0o4000); // O_NOFOLLOW | O_NONBLOCK
         #[cfg(not(target_os = "linux"))]
@@ -95,7 +95,7 @@ fn append_event(home: &Path, event: &serde_json::Value) {
     }
 }
 
-/// Run a JEV operation once, then record one bounded event for known verbs.
+/// Run a ScriptedTools operation once, then record one bounded event for known tools.
 /// Telemetry failure is intentionally fail-open and cannot change tool behavior.
 pub(crate) fn observe<T>(
     home: &Path,
@@ -113,7 +113,7 @@ pub(crate) fn observe<T>(
         append_event(
             home,
             &serde_json::json!({
-                "schema": "augmem.jev-usage/1",
+                "schema": "augmem.scripted-tool-usage/1",
                 "at_unix_ms": now.as_millis(),
                 "op": op,
                 "route": route,
@@ -143,7 +143,7 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fn scratch() -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(
-            "jev-usage-test-{}-{}",
+            "scripted_tools-usage-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -151,7 +151,7 @@ mod tests {
         p
     }
     fn events(home: &Path) -> Vec<Value> {
-        fs::read_to_string(home.join("jev-usage.jsonl"))
+        fs::read_to_string(home.join("scripted-tools-usage.jsonl"))
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -183,7 +183,7 @@ mod tests {
         assert_eq!(err, Err("fixture failure, never logged".into()));
         assert_eq!(calls.get(), 2, "the tool closure runs once per event");
         let rows = events(&home);
-        assert_eq!(rows.len(), 2, "one event per completed known-verb call");
+        assert_eq!(rows.len(), 2, "one event per completed known-tool call");
         assert_eq!(rows[0]["op"], "stats");
         assert_eq!(rows[0]["outcome"], "ok");
         assert_eq!(rows[1]["op"], "paired_delta");
@@ -214,7 +214,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                fs::metadata(home.join("jev-usage.jsonl"))
+                fs::metadata(home.join("scripted-tools-usage.jsonl"))
                     .unwrap()
                     .permissions()
                     .mode()
@@ -256,7 +256,7 @@ mod tests {
                 executed: false,
             });
         }
-        assert!(!home.join("jev-usage.jsonl").exists());
+        assert!(!home.join("scripted-tools-usage.jsonl").exists());
     }
 
     #[cfg(target_os = "linux")]
@@ -266,7 +266,7 @@ mod tests {
         let home = scratch();
         let target = home.join("unrelated.jsonl");
         fs::write(&target, b"preserve this file\n").unwrap();
-        symlink(&target, home.join("jev-usage.jsonl")).unwrap();
+        symlink(&target, home.join("scripted-tools-usage.jsonl")).unwrap();
         let result = observe(&home, "run", &Caller::lead(), "stats", || Observed {
             result: Ok("operation succeeded"),
             outcome: Outcome::Ok,
@@ -274,20 +274,22 @@ mod tests {
         });
         assert_eq!(result, Ok("operation succeeded"));
         assert_eq!(fs::read(&target).unwrap(), b"preserve this file\n");
-        assert!(fs::symlink_metadata(home.join("jev-usage.jsonl"))
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(home.join("scripted-tools-usage.jsonl"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn refuses_fifo_without_blocking_or_changing_operation_result() {
-        // jev-rs: rustix is not in the offline registry, so the FIFO is made with mkfifo(1); the test's meaning is unchanged
+        // scripted_tools-rs: rustix is not in the offline registry, so the FIFO is made with mkfifo(1); the test's meaning is unchanged
         use std::os::unix::fs::FileTypeExt;
         let home = scratch();
         assert!(std::process::Command::new("mkfifo")
-            .arg(home.join("jev-usage.jsonl"))
+            .arg(home.join("scripted-tools-usage.jsonl"))
             .status()
             .unwrap()
             .success());
@@ -297,9 +299,11 @@ mod tests {
             executed: true,
         });
         assert_eq!(result, Ok("operation succeeded"));
-        assert!(fs::symlink_metadata(home.join("jev-usage.jsonl"))
-            .unwrap()
-            .file_type()
-            .is_fifo());
+        assert!(
+            fs::symlink_metadata(home.join("scripted-tools-usage.jsonl"))
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
     }
 }

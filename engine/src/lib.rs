@@ -75,7 +75,6 @@ pub mod augmemdb;
 pub mod fresh;
 pub mod governance;
 pub mod inventory;
-pub mod jev;
 #[cfg(feature = "kalm")]
 pub mod kalm_wire;
 /// S2-dense second stage (nomic + optional adapter encoder only; flag-gated arms).
@@ -99,6 +98,7 @@ pub mod recall_feedback;
 pub mod recall_meta;
 pub mod resolve;
 pub mod scoped;
+pub mod scripted_tools;
 pub mod session_trail;
 pub mod shadow;
 pub mod ship;

@@ -1,16 +1,16 @@
-//! VB2 / VERB1 recovered contract: the allowlisted PURE (read-only) JEV op registry. std + serde_json + sha2 only.
+//! VB2 / VERB1 recovered contract: the allowlisted PURE (read-only) ScriptedTools op registry. std + serde_json + sha2 only.
 //!
 //! Every op has a schema (hx::schema subset, `additionalProperties:false`), a permission (`Open` or `LeadOnly`, the latter where
 //! the op reads sensitive state), and returns a bounded result plus a receipt (args/output sha256, sizes, caller role). Ops take
 //! their data as ARGUMENTS (inline text/JSON snapshot fixtures); none opens a file, a socket, the clock or the environment, and
-//! `live:true` is refused (exit 75, same as `augmem jev --live`). The five verbs-rs verbs (falsify, autopsy [grade-report
+//! `live:true` is refused (exit 75, same as `augmem scripted_tools --live`). The five scripted-tools tools (falsify, autopsy [grade-report
 //! delta], paired_delta, ab_ci, mde) are NOT re-implemented here; `debug.autopsy` below is the ARTIFACT autopsy and is a
 //! different thing from the grade-report `autopsy`.
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-pub const VERSION: &str = "jev-ops/1";
-pub const SCHEMA_RECEIPT: &str = "augmem.jev-receipt/1";
+pub const VERSION: &str = "scripted_tools-ops/1";
+pub const SCHEMA_RECEIPT: &str = "augmem.scripted-tool-receipt/1";
 pub const MAX_ARGS_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_OUT_BYTES: usize = 24_000;
 
@@ -117,7 +117,7 @@ impl OpErr {
     pub fn to_json(&self) -> Value {
         json!({"ok": false, "error": {"code": self.code(), "detail": self.detail()}})
     }
-    /// CLI exit code: 75 for `live` (same as `augmem jev --live`), 2 for every other refusal.
+    /// CLI exit code: 75 for `live` (same as `augmem scripted_tools --live`), 2 for every other refusal.
     pub fn exit(&self) -> i32 {
         if matches!(self, OpErr::Live) {
             75
@@ -273,8 +273,8 @@ pub fn s_arr(items: Value, max: u64) -> Value {
 pub const TSV_MAX: u64 = 1_000_000;
 
 // ---------------------------------------------------------------------------------------------- catalog
-use crate::jev::jev_calc as calc;
-use crate::jev::jev_debug as dbg;
+use crate::scripted_tools::st_calc as calc;
+use crate::scripted_tools::st_debug as dbg;
 
 fn sp(
     name: &'static str,
@@ -298,8 +298,8 @@ fn sp(
 pub fn catalog() -> Vec<OpSpec> {
     use Perm::{LeadOnly as L, Open as O};
     vec![
-        sp("stats", "Rank histogram, hit@k and MRR per arm and set from outcome TSV rows (set,item,rank,arm).", O, "stats", "roadmap 'rank histograms' (jev-tool-building); falsify TSV schema; RECONSTRUCTED (no engine arm in 79d)", calc::sch_stats),
-        sp("delta", "Item-level rank movement between two arms: improved/worsened/same, hit@k flips, top movers.", O, "stats", "monster S24 'delta'; RECONSTRUCTED (no engine arm in 79d); complements verbs-rs paired_delta", calc::sch_delta),
+        sp("stats", "Rank histogram, hit@k and MRR per arm and set from outcome TSV rows (set,item,rank,arm).", O, "stats", "roadmap 'rank histograms' (scripted_tools-tool-building); falsify TSV schema; RECONSTRUCTED (no engine arm in 79d)", calc::sch_stats),
+        sp("delta", "Item-level rank movement between two arms: improved/worsened/same, hit@k flips, top movers.", O, "stats", "monster S24 'delta'; RECONSTRUCTED (no engine arm in 79d); complements scripted-tools paired_delta", calc::sch_delta),
         sp("judgecal", "Judge calibration from (probability, label) pairs: Brier, log-loss, AUC, ECE/MCE and reliability bins.", O, "engine", "judge.rs 'composes with reliability calibration'; labcal.rs; RECONSTRUCTED (no engine arm in 79d)", calc::sch_judgecal),
         sp("armplan", "Paired-design arm plan: MDE at n or n for an effect, with Bonferroni vs one control (normal approx. of McNemar).", O, "engine", "labcal.rs 'MDE' + McNemar header; RECONSTRUCTED (no engine arm in 79d)", calc::sch_armplan),
         sp("reach", "Token reachability census of supplied documents under a truncation (I4 re-measured); a census, never a retrieval score.", L, "engine", "engine reach.rs measure() (algorithm port)", calc::sch_reach),
@@ -416,7 +416,7 @@ fn dispatch(name: &str, a: &Value) -> Result<Value, OpErr> {
     }
 }
 
-/// Hash chain over receipts (each receipt gets `chain:{prev,head}`); the hx executor chains the tool call, this chains the verb output.
+/// Hash chain over receipts (each receipt gets `chain:{prev,head}`); the hx executor chains the tool call, this chains the tool output.
 pub struct ReceiptChain {
     pub head: String,
 }

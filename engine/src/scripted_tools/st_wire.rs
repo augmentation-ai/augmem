@@ -1,8 +1,8 @@
-//! VB2: the crate-independent wiring layer for the JEV ops: profile settings, the Proteus shared-verbs organ interface (FOLD1),
-//! a jailed fixture reader for the CLI, and `doctor` (known-answer vectors, the runtime proof for `augmem jev doctor`).
+//! VB2: the crate-independent wiring layer for the ScriptedTools ops: profile settings, the Proteus shared-tools organ interface (FOLD1),
+//! a jailed fixture reader for the CLI, and `doctor` (known-answer vectors, the runtime proof for `augmem scripted_tools doctor`).
 //! std + serde_json only. The crate-bound glue (hx tool registration, engine HTTP sink, chanstore room sender, CLI) is jev_glue.rs.
-use crate::jev::jev_finding::{ns_allowed, room_name_ok, NAMESPACE_BASE};
-use crate::jev::jev_ops::{self as ops, Caller, OpErr, Perm};
+use crate::scripted_tools::st_finding::{ns_allowed, room_name_ok, NAMESPACE_BASE};
+use crate::scripted_tools::st_ops::{self as ops, Caller, OpErr, Perm};
 use serde_json::{json, Value};
 use std::path::{Component, Path};
 
@@ -33,10 +33,10 @@ pub fn loopback_base(url: &str) -> Option<String> {
     Some(format!("http://{host}:{port}"))
 }
 impl Settings {
-    /// profile.json: `"jev": {"enabled": true, "findings": {"enabled": true, "namespace": "system/findings/jev", "room": "ops", "engine_url": "http://127.0.0.1:7510"}}`.
-    /// Nothing is registered unless `jev.enabled` is true; findings need `jev.findings.enabled` as well, a loopback engine and an allowed namespace.
+    /// profile.json: `"scripted_tools": {"enabled": true, "findings": {"enabled": true, "namespace": "system/findings/scripted-tools", "room": "ops", "engine_url": "http://127.0.0.1:7510"}}`.
+    /// Nothing is registered unless `scripted_tools.enabled` is true; findings need `scripted_tools.findings.enabled` as well, a loopback engine and an allowed namespace.
     pub fn from_profile(cfg: &Value) -> Settings {
-        let j = &cfg["jev"];
+        let j = &cfg["scripted_tools"];
         let enabled = j["enabled"].as_bool().unwrap_or(false);
         let f = &j["findings"];
         Settings {
@@ -59,9 +59,9 @@ impl Settings {
     }
 }
 
-// ---------------------------------------------------------------------------------------------- Proteus shared-verbs organ (FOLD1)
+// ---------------------------------------------------------------------------------------------- Proteus shared-tools organ (FOLD1)
 #[derive(Debug, Clone)]
-pub struct JevVerb {
+pub struct JevScriptedTool {
     pub name: &'static str,
     pub organ: &'static str,
     pub write: bool,
@@ -73,14 +73,14 @@ pub enum JevErr {
     Failed(String),
 }
 /// The organ surface is read class and least-privilege: it runs as `child.proteus`, so lead-only ops are neither listed nor runnable.
-pub fn organ_catalog() -> Vec<JevVerb> {
+pub fn organ_catalog() -> Vec<JevScriptedTool> {
     vec![
-        JevVerb { name: "jev.list", organ: "jev", write: false, help: "jev.list: the allowlisted PURE JEV ops this organ may run (open permission only; no live reads, no writes)" },
-        JevVerb { name: "jev.run", organ: "jev", write: false, help: "jev.run NAME JSON: run one open pure JEV op (stats, delta, judgecal, armplan, knobs, srsknobs, srs_due) on a snapshot argument" },
+        JevScriptedTool { name: "scripted_tools.list", organ: "scripted_tools", write: false, help: "scripted_tools.list: the allowlisted PURE ScriptedTools ops this organ may run (open permission only; no live reads, no writes)" },
+        JevScriptedTool { name: "scripted_tools.run", organ: "scripted_tools", write: false, help: "scripted_tools.run NAME JSON: run one open pure ScriptedTools op (stats, delta, judgecal, armplan, knobs, srsknobs, srs_due) on a snapshot argument" },
     ]
 }
-pub fn organ_owns(verb: &str) -> bool {
-    organ_catalog().iter().any(|v| v.name == verb)
+pub fn organ_owns(tool: &str) -> bool {
+    organ_catalog().iter().any(|v| v.name == tool)
 }
 pub fn open_names() -> Vec<&'static str> {
     ops::catalog()
@@ -89,10 +89,10 @@ pub fn open_names() -> Vec<&'static str> {
         .map(|s| s.name)
         .collect()
 }
-pub fn organ_call(verb: &str, args: &[String]) -> Result<String, JevErr> {
-    match verb {
-        "jev.list" => Ok(open_names().join(", ")),
-        "jev.run" => {
+pub fn organ_call(tool: &str, args: &[String]) -> Result<String, JevErr> {
+    match tool {
+        "scripted_tools.list" => Ok(open_names().join(", ")),
+        "scripted_tools.run" => {
             let name = args
                 .first()
                 .ok_or_else(|| JevErr::Refused("need NAME".into()))?;
@@ -111,7 +111,9 @@ pub fn organ_call(verb: &str, args: &[String]) -> Result<String, JevErr> {
                 Err(e) => Err(JevErr::Refused(format!("{}: {}", e.code(), e.detail()))),
             }
         }
-        other => Err(JevErr::Refused(format!("{other} is not a jev verb"))),
+        other => Err(JevErr::Refused(format!(
+            "{other} is not a scripted_tools tool"
+        ))),
     }
 }
 
@@ -271,5 +273,5 @@ pub fn doctor() -> Value {
         .into_iter()
         .filter(|n| !covered.contains(n))
         .collect();
-    json!({"schema": "augmem.jev-doctor/1", "version": ops::VERSION, "all_ok": rows.iter().all(|r| r["ok"] == true) && uncovered.is_empty(), "vectors": rows, "ops_without_vector": uncovered})
+    json!({"schema": "augmem.scripted-tool-doctor/1", "version": ops::VERSION, "all_ok": rows.iter().all(|r| r["ok"] == true) && uncovered.is_empty(), "vectors": rows, "ops_without_vector": uncovered})
 }

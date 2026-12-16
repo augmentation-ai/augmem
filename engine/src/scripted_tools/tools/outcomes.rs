@@ -2,7 +2,7 @@
 //! never silently skipped (the oracle `falsify` silently maps an unparseable rank to 0; this port refuses it).
 //! TSV schema: set<TAB>item<TAB>rank<TAB>arm. rank = position of best gold, 0 = not found.
 //! answer-bearing := 0 < rank <= k.
-use crate::jev::verbs::verb::{Guard, Guards, VerbError};
+use crate::scripted_tools::tools::tool::{Guard, Guards, ToolError};
 use std::collections::BTreeMap;
 
 pub type Key = (String, String);
@@ -17,7 +17,7 @@ pub struct Outcomes {
     pub duplicates: usize,
 }
 
-pub fn parse_outcomes(text: &str, label: &str, g: &Guards) -> Result<Outcomes, VerbError> {
+pub fn parse_outcomes(text: &str, label: &str, g: &Guards) -> Result<Outcomes, ToolError> {
     let mut rank = BTreeMap::new();
     let mut seq: Vec<(Key, u64)> = Vec::new();
     let (mut rows, mut dups) = (0usize, 0usize);
@@ -27,7 +27,7 @@ pub fn parse_outcomes(text: &str, label: &str, g: &Guards) -> Result<Outcomes, V
         }
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() < 3 {
-            return Err(VerbError::Input(format!(
+            return Err(ToolError::Input(format!(
                 "{} line {}: expected set<TAB>item<TAB>rank[<TAB>arm], got {} field(s)",
                 label,
                 ln + 1,
@@ -38,7 +38,7 @@ pub fn parse_outcomes(text: &str, label: &str, g: &Guards) -> Result<Outcomes, V
             Ok(v) => v,
             Err(_) => {
                 if g.on(Guard::StrictRank) {
-                    return Err(VerbError::Input(format!(
+                    return Err(ToolError::Input(format!(
                         "{} line {}: column 3 must be a non-negative integer RANK, got {:?} (col 3 is rank, not label)",
                         label,
                         ln + 1,
@@ -58,7 +58,7 @@ pub fn parse_outcomes(text: &str, label: &str, g: &Guards) -> Result<Outcomes, V
         }
     }
     if rank.is_empty() {
-        return Err(VerbError::Input(format!("{}: no outcome rows", label)));
+        return Err(ToolError::Input(format!("{}: no outcome rows", label)));
     }
     Ok(Outcomes {
         rank,

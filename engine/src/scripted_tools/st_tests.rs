@@ -1,10 +1,10 @@
-//! VB2 tests for the JEV ops, debug suite, findings, room projection, parent/child schema and wiring layer.
+//! VB2 tests for the ScriptedTools ops, debug suite, findings, room projection, parent/child schema and wiring layer.
 //! Pure: no network, no engine, no room store. Fakes: `MemSink` / `MemRoom`.
-use crate::jev::jev_calc::*;
-use crate::jev::jev_debug::*;
-use crate::jev::jev_finding::*;
-use crate::jev::jev_ops::*;
-use crate::jev::jev_wire::*;
+use crate::scripted_tools::st_calc::*;
+use crate::scripted_tools::st_debug::*;
+use crate::scripted_tools::st_finding::*;
+use crate::scripted_tools::st_ops::*;
+use crate::scripted_tools::st_wire::*;
 use serde_json::{json, Value};
 
 fn lead() -> Caller {
@@ -47,7 +47,7 @@ fn catalog_is_the_allowlist_and_everything_else_is_refused() {
     ] {
         assert!(names.contains(&n), "{n}");
     }
-    // writers and verbs-rs verbs are not in this registry
+    // writers and scripted-tools tools are not in this registry
     for n in [
         "resolve",
         "falsify",
@@ -1282,7 +1282,7 @@ fn finding_namespaces_are_allowlisted_never_a_locked_or_user_namespace() {
         "user:alice",
         "system/findings",
         "system/findings/other",
-        "system/findings/jev/../../core",
+        "system/findings/scripted-tools/../../core",
         "",
         "project/x",
     ] {
@@ -1290,13 +1290,13 @@ fn finding_namespaces_are_allowlisted_never_a_locked_or_user_namespace() {
     }
     assert_eq!(
         to_node(&f, NAMESPACE_BASE, &lead()).unwrap().namespace,
-        "system/findings/jev/stats"
+        "system/findings/scripted-tools/stats"
     );
     assert_eq!(
-        to_node(&f, "system/findings/jev/lab", &lead())
+        to_node(&f, "system/findings/scripted-tools/lab", &lead())
             .unwrap()
             .namespace,
-        "system/findings/jev/lab/stats"
+        "system/findings/scripted-tools/lab/stats"
     );
     let mut big = f.clone();
     big["summary"] = json!("x".repeat(5000));
@@ -1311,7 +1311,7 @@ fn finding_namespaces_are_allowlisted_never_a_locked_or_user_namespace() {
             d.actor.as_str(),
             d.idempotency_key == f["id"].as_str().unwrap()
         ),
-        ("telemetry", "jev-verbs:lead", true)
+        ("telemetry", "scripted_tools-tools:lead", true)
     );
 }
 #[test]
@@ -1347,7 +1347,8 @@ fn room_projection_is_a_pointer_not_a_dump_and_routes_by_severity() {
     assert!(
         post.text.contains("refs: seq:3")
             && post.text.contains("args=")
-            && post.handoff_key == format!("jev-{}", rec.finding["id"].as_str().unwrap())
+            && post.handoff_key
+                == format!("scripted_tools-{}", rec.finding["id"].as_str().unwrap())
     );
     assert!(
         !post.text.contains("SECRET-CANARY")
@@ -1558,12 +1559,12 @@ fn settings_default_off_and_findings_need_their_own_flag_a_loopback_engine_and_a
             && s.namespace == NAMESPACE_BASE
     );
     let s = Settings::from_profile(
-        &json!({"jev": {"enabled": true}, "memory_engine": "http://127.0.0.1:7510"}),
+        &json!({"scripted_tools": {"enabled": true}, "memory_engine": "http://127.0.0.1:7510"}),
     );
     assert!(s.enabled && !s.findings, "findings are a separate opt-in");
     assert_eq!(s.engine.as_deref(), Some("http://127.0.0.1:7510"));
     let s = Settings::from_profile(
-        &json!({"jev": {"enabled": true, "findings": {"enabled": true, "room": "ops", "namespace": "core/identity", "engine_url": "http://evil.example:7510"}}, "memory_engine": "http://127.0.0.1:7510"}),
+        &json!({"scripted_tools": {"enabled": true, "findings": {"enabled": true, "room": "ops", "namespace": "core/identity", "engine_url": "http://evil.example:7510"}}, "memory_engine": "http://127.0.0.1:7510"}),
     );
     assert!(
         s.findings && s.namespace == NAMESPACE_BASE && s.room.as_deref() == Some("ops"),
@@ -1574,12 +1575,13 @@ fn settings_default_off_and_findings_need_their_own_flag_a_loopback_engine_and_a
         "an explicit non-loopback engine_url is dropped, not replaced"
     );
     assert!(
-        !Settings::from_profile(&json!({"jev": {"findings": {"enabled": true}}})).findings,
-        "findings need jev.enabled"
+        !Settings::from_profile(&json!({"scripted_tools": {"findings": {"enabled": true}}}))
+            .findings,
+        "findings need scripted_tools.enabled"
     );
     assert_eq!(
         Settings::from_profile(
-            &json!({"jev": {"enabled": true, "findings": {"enabled": true, "room": "bad room"}}})
+            &json!({"scripted_tools": {"enabled": true, "findings": {"enabled": true, "room": "bad room"}}})
         )
         .room,
         None
@@ -1614,15 +1616,15 @@ fn proteus_organ_is_read_class_least_privilege_and_refuses_what_it_should() {
     let cat = organ_catalog();
     assert_eq!(
         cat.iter().map(|v| v.name).collect::<Vec<_>>(),
-        ["jev.list", "jev.run"]
+        ["scripted_tools.list", "scripted_tools.run"]
     );
     assert!(
-        cat.iter().all(|v| !v.write && v.organ == "jev")
-            && organ_owns("jev.run")
-            && !organ_owns("verbs.run")
-            && !organ_owns("jev.write")
+        cat.iter().all(|v| !v.write && v.organ == "scripted_tools")
+            && organ_owns("scripted_tools.run")
+            && !organ_owns("tools.run")
+            && !organ_owns("scripted_tools.write")
     );
-    let list = organ_call("jev.list", &[]).unwrap();
+    let list = organ_call("scripted_tools.list", &[]).unwrap();
     assert!(
         list.contains("stats")
             && list.contains("srs_due")
@@ -1631,7 +1633,7 @@ fn proteus_organ_is_read_class_least_privilege_and_refuses_what_it_should() {
         "lead-only ops are not exposed: {list}"
     );
     let out = organ_call(
-        "jev.run",
+        "scripted_tools.run",
         &["stats".into(), json!({"tsv": TSV_A}).to_string()],
     )
     .unwrap();
@@ -1658,20 +1660,21 @@ fn proteus_organ_is_read_class_least_privilege_and_refuses_what_it_should() {
             "live_refused",
         ),
     ] {
-        match organ_call("jev.run", &args) {
+        match organ_call("scripted_tools.run", &args) {
             Err(JevErr::Refused(m)) => assert!(m.contains(why), "{m} should mention {why}"),
             other => panic!("{args:?}: {other:?}"),
         }
     }
     assert!(matches!(
-        organ_call("jev.nope", &[]),
+        organ_call("scripted_tools.nope", &[]),
         Err(JevErr::Refused(_))
     ));
 }
 #[test]
 fn fixture_reader_stays_inside_its_root() {
-    let root = std::env::temp_dir().join(format!("jev-vb2-root-{}", std::process::id()));
-    let outside = std::env::temp_dir().join(format!("jev-vb2-out-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("scripted_tools-vb2-root-{}", std::process::id()));
+    let outside =
+        std::env::temp_dir().join(format!("scripted_tools-vb2-out-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&outside);
     std::fs::create_dir_all(root.join("sub")).unwrap();
