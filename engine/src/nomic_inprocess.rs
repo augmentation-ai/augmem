@@ -300,7 +300,7 @@ impl NomicInProcess {
         };
         let weights = spec.onnx_path();
         let tokenizer = PathBuf::from(super::resolve_nomic_tokenizer());
-        let adapter = super::env_any(&["AUGMEM_NOMIC_ADAPTER", "NOMIC_ADAPTER"]).map(PathBuf::from);
+        let adapter = super::resolve_nomic_adapter();
         let files = AssetFiles::open(&weights, &tokenizer, adapter.as_deref())?;
         let assets = files.identity()?;
         let era = legacy_era(spec, &assets, producer, now)?;
@@ -489,7 +489,7 @@ pub fn write_profile(out: &Path) -> std::result::Result<String, EncodeError> {
         .ok_or_else(|| bad("no Nomic model spec"))?;
     let weights = spec.onnx_path();
     let tokenizer = PathBuf::from(super::resolve_nomic_tokenizer());
-    let adapter = super::env_any(&["AUGMEM_NOMIC_ADAPTER", "NOMIC_ADAPTER"]).map(PathBuf::from);
+    let adapter = super::resolve_nomic_adapter();
     let files = AssetFiles::open(&weights, &tokenizer, adapter.as_deref())?;
     let assets = files.identity()?;
     let era = legacy_era(&spec, &assets, "augmem-profile", "epoch:0")?;

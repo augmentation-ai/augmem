@@ -1429,6 +1429,67 @@ pub fn resolve_nomic_tokenizer() -> String {
     NOMIC_TOKENIZER.into()
 }
 
+/// Auto-discover the bundled Nomic LoRA adapter (`augmem-t11-adapter.safetensors`)
+/// unless explicitly disabled (`AUGMEM_NO_ADAPTER=1`) or overridden via
+/// `AUGMEM_NOMIC_ADAPTER` / `NOMIC_ADAPTER`. Refuses symlinked adapter files.
+pub fn resolve_nomic_adapter() -> Option<PathBuf> {
+    if let Some(off) = env_any(&["AUGMEM_NO_ADAPTER"]) {
+        if matches!(
+            off.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ) {
+            return None;
+        }
+    }
+    if let Some(explicit) = env_any(&["AUGMEM_NOMIC_ADAPTER", "NOMIC_ADAPTER"]) {
+        return Some(PathBuf::from(explicit));
+    }
+    let mut candidates: Vec<PathBuf> = Vec::with_capacity(6);
+    if let Some(dir) = env_any(&["AUGMEM_MODELS"]) {
+        let base = PathBuf::from(dir);
+        candidates.push(base.join("adapters").join("augmem-t11-adapter.safetensors"));
+        if let Some(parent) = base.parent() {
+            candidates.push(
+                parent
+                    .join("adapters")
+                    .join("augmem-t11-adapter.safetensors"),
+            );
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(
+                parent
+                    .join("adapters")
+                    .join("augmem-t11-adapter.safetensors"),
+            );
+        }
+    }
+    candidates.push(PathBuf::from("adapters").join("augmem-t11-adapter.safetensors"));
+    if let Some(home) = env_any(&["HOME", "USERPROFILE"]) {
+        let aug_home = PathBuf::from(home).join(".augmem");
+        candidates.push(
+            aug_home
+                .join("adapters")
+                .join("augmem-t11-adapter.safetensors"),
+        );
+        candidates.push(
+            aug_home
+                .join("models")
+                .join("adapters")
+                .join("augmem-t11-adapter.safetensors"),
+        );
+    }
+    for cand in candidates {
+        if let Ok(meta) = std::fs::symlink_metadata(&cand) {
+            if meta.file_type().is_file() && meta.len() > 0 {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
 pub fn resolve_nomic_transport() -> String {
     if let Some(t) = env_any(&["AUGMEM_NOMIC_TRANSPORT", "SUBSTRATE_NOMIC_TRANSPORT"]) {
         return t;
@@ -1809,9 +1870,8 @@ pub const NOMIC_TOKENIZER: &str = "models/nomic-embed-text-v1.5/tokenizer.json";
 pub fn nomic_model_blake3(base: &str) -> String {
     let mut h = blake3::Hasher::new();
     h.update(base.as_bytes());
-    if let Some(ap) = env_any(&["AUGMEM_NOMIC_ADAPTER", "NOMIC_ADAPTER"]) {
-        let ah = blake3_file_hex(std::path::Path::new(&ap))
-            .unwrap_or_else(|_| "ADAPTER-UNREADABLE".into());
+    if let Some(ap) = resolve_nomic_adapter() {
+        let ah = blake3_file_hex(&ap).unwrap_or_else(|_| "ADAPTER-UNREADABLE".into());
         h.update(ah.as_bytes());
     }
     h.finalize().to_hex().to_string()

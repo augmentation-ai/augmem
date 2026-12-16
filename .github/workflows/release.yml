@@ -31,7 +31,7 @@ jobs:
       - name: Build and verify the release pair before any artifact upload
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.4.0 ]]
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.5.0 ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           python3 -m venv "$RUNNER_TEMP/build"
           py="$RUNNER_TEMP/build/bin/python"
@@ -124,6 +124,8 @@ jobs:
           chmod 0755 "${STAGE}/scripts/fetch-models.sh"
           cp -R python "${STAGE}/python"
           cp -R templates "${STAGE}/templates"
+          if [ -d adapters ]; then cp -R adapters "${STAGE}/adapters"; fi
+          if [ -d skills ]; then cp -R skills "${STAGE}/skills"; fi
           cp examples/quickstart.py "${STAGE}/examples/quickstart.py"
           cp bench/longmemeval_retrieval.py "${STAGE}/bench/longmemeval_retrieval.py"
           mkdir -p dist

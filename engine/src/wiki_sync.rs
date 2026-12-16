@@ -1,0 +1,772 @@
+//! Native Git & GitHub repository wiki-in-memory ingestion (`augmem sync-repo`).
+//!
+//! Zero-LLM deterministic ingestion of repository documentation, Markdown wikis,
+//! `SKILL.md` playbooks, and recent git commit digests into `wiki/<slug>`,
+//! `skills/<slug>`, and `git/<slug>` namespaces with exact git commit/blob provenance,
+//! heading breadcrumbs (`File.md § H1 > H2 > H3`), content-hash deduplication,
+//! and inline secret hygiene checks.
+
+use crate::chunk::ChunkGeometry;
+use crate::node::{Class, MemType, Node, State};
+use crate::organization::Scope;
+use crate::store::Store;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB per Markdown file
+const MAX_SECTION_BYTES: usize = 3200;
+const MAX_GIT_LOG_DEFAULT: usize = 20;
+const MAX_GIT_LOG_CAP: usize = 200;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncRepoOptions {
+    /// Local git repository path or `https://github.com/org/repo[.git]` URL.
+    pub source: String,
+    /// Optional slug override (defaults to repository directory / name).
+    pub name: Option<String>,
+    /// Optional project scope stamped onto saved nodes.
+    pub project_id: Option<String>,
+    /// When true, only sync core docs (README, docs/, wiki/, ADR, CHANGELOG, SKILL.md, etc.).
+    pub core_only: bool,
+    /// Number of recent git commits to index into `git/<slug>` (0 disables).
+    pub git_log_limit: usize,
+    /// When true, scan and report without writing to the store.
+    pub dry_run: bool,
+    /// Allow cloning HTTPS GitHub/Git URLs (true for CLI, false for MCP unless explicitly enabled).
+    pub allow_remote_https: bool,
+}
+
+impl Default for SyncRepoOptions {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            name: None,
+            project_id: None,
+            core_only: false,
+            git_log_limit: MAX_GIT_LOG_DEFAULT,
+            dry_run: false,
+            allow_remote_https: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncRepoReport {
+    pub schema: String,
+    pub slug: String,
+    pub head_commit: String,
+    pub remote_url: Option<String>,
+    pub dry_run: bool,
+    pub files_scanned: usize,
+    pub sections_saved: usize,
+    pub skills_saved: usize,
+    pub commits_saved: usize,
+    pub skipped_unchanged: usize,
+    pub skipped_secret_guard: usize,
+    pub skipped_non_regular: usize,
+    pub namespaces: Vec<String>,
+    pub saved_ids: Vec<u64>,
+    pub receipt_sha256: String,
+}
+
+#[derive(Debug, Clone)]
+struct SectionChunk {
+    heading_path: String,
+    body: String,
+}
+
+struct TempCloneGuard {
+    path: Option<PathBuf>,
+}
+
+impl Drop for TempCloneGuard {
+    fn drop(&mut self) {
+        if let Some(p) = &self.path {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+}
+
+/// Normalize a repository name into a safe namespace slug (`[a-z0-9-]`).
+pub fn slugify(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .rsplit('/')
+        .next()
+        .unwrap_or("repo");
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_dash = false;
+    for ch in trimmed.chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "repo".to_owned()
+    } else {
+        out
+    }
+}
+
+/// Strict HTTPS-only remote validation: refuses `file://`, `ssh://`, `ext::`, `-` flags, etc.
+pub fn validate_remote_https_url(url: &str) -> Result<String, String> {
+    let u = url.trim();
+    if u.is_empty() || u.len() > 512 {
+        return Err("remote URL must be 1..=512 bytes".into());
+    }
+    if u.starts_with('-') || u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(
+            "remote URL contains invalid leading dash, whitespace, or control chars".into(),
+        );
+    }
+    if !u.starts_with("https://") {
+        return Err("only https:// remote repository URLs are permitted".into());
+    }
+    let rest = &u["https://".len()..];
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() || host.contains('@') || host.contains("..") {
+        return Err("remote URL host must not contain credentials or traversal".into());
+    }
+    // Block loopback and link-local literals for SSRF defense.
+    let host_no_port = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    if matches!(host_no_port.as_str(), "localhost" | "127.0.0.1" | "::1")
+        || host_no_port.starts_with("127.")
+        || host_no_port.starts_with("169.254.")
+        || host_no_port.starts_with("10.")
+        || host_no_port.starts_with("192.168.")
+    {
+        return Err("remote URL refuses loopback or private network hosts".into());
+    }
+    Ok(u.to_owned())
+}
+
+/// Deterministic check for inline secrets before saving repository text to memory.
+pub fn detect_inline_secret(text: &str) -> Option<&'static str> {
+    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+        return Some("private_key_block");
+    }
+    for (label, prefix, min_tail) in [
+        ("github_pat", "ghp_", 30usize),
+        ("github_fine_pat", "github_pat_", 30),
+        ("aws_access_key", "AKIA", 16),
+        ("webhook_secret", "whsec_", 24),
+        ("openai_proj_key", "sk-proj-", 24),
+        ("anthropic_key", "sk-ant-", 24),
+        ("stripe_live_key", "sk_live_", 24),
+    ] {
+        let mut rest = text;
+        while let Some(idx) = rest.find(prefix) {
+            let after = &rest[idx + prefix.len()..];
+            let token_len = after
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+                .count();
+            if token_len >= min_tail {
+                return Some(label);
+            }
+            rest = after;
+        }
+    }
+    None
+}
+
+/// Returns true if a relative repo path qualifies under `--core-only`.
+pub fn is_core_doc(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    if !lower.ends_with(".md") {
+        return false;
+    }
+    if !rel_path.contains('/') {
+        return true; // Root markdown files (README.md, CHANGELOG.md, etc.)
+    }
+    lower.starts_with("docs/")
+        || lower.starts_with("wiki/")
+        || lower.starts_with("adr/")
+        || lower.starts_with("handoffs/")
+        || lower.ends_with("/skill.md")
+        || lower.contains("readme")
+        || lower.contains("roadmap")
+        || lower.contains("north-star")
+        || lower.contains("architecture")
+}
+
+/// Split Markdown text into heading-scoped sections (`H1 > H2 > H3`) bounded by `MAX_SECTION_BYTES`.
+pub fn split_markdown_sections(markdown: &str) -> Vec<(String, String)> {
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut current_heading = String::new();
+    let mut current_lines: Vec<String> = Vec::new();
+    let mut raw_sections: Vec<(String, String)> = Vec::new();
+    let mut in_fence = false;
+
+    let flush = |heading: &str, lines: &mut Vec<String>, out: &mut Vec<(String, String)>| {
+        let body = lines.join("\n").trim().to_owned();
+        lines.clear();
+        if !body.is_empty() {
+            out.push((heading.to_owned(), body));
+        }
+    };
+
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            current_lines.push(line.to_owned());
+            continue;
+        }
+        if !in_fence && trimmed.starts_with('#') {
+            let level = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&level) {
+                let rest = trimmed[level..].trim();
+                if !rest.is_empty() && trimmed.as_bytes().get(level) == Some(&b' ') {
+                    flush(&current_heading, &mut current_lines, &mut raw_sections);
+                    while stack.last().is_some_and(|(lvl, _)| *lvl >= level) {
+                        stack.pop();
+                    }
+                    stack.push((level, rest.to_owned()));
+                    current_heading = stack
+                        .iter()
+                        .map(|(_, h)| h.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" > ");
+                    continue;
+                }
+            }
+        }
+        current_lines.push(line.to_owned());
+    }
+    flush(&current_heading, &mut current_lines, &mut raw_sections);
+
+    // Sub-split oversized sections cleanly on line boundaries.
+    let mut bounded: Vec<(String, String)> = Vec::new();
+    for (heading, body) in raw_sections {
+        if body.len() <= MAX_SECTION_BYTES {
+            bounded.push((heading, body));
+            continue;
+        }
+        let mut part = 1usize;
+        let mut buf = String::new();
+        for line in body.lines() {
+            if !buf.is_empty() && buf.len() + line.len() + 1 > MAX_SECTION_BYTES {
+                let part_head = if heading.is_empty() {
+                    format!("part {part}")
+                } else {
+                    format!("{heading} (part {part})")
+                };
+                bounded.push((part_head, buf.trim().to_owned()));
+                buf.clear();
+                part += 1;
+            }
+            if !buf.is_empty() {
+                buf.push('\n');
+            }
+            buf.push_str(line);
+        }
+        if !buf.trim().is_empty() {
+            let part_head = if heading.is_empty() {
+                format!("part {part}")
+            } else {
+                format!("{heading} (part {part})")
+            };
+            bounded.push((part_head, buf.trim().to_owned()));
+        }
+    }
+    bounded
+}
+
+fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run git {:?}: {e}", args))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "git {:?} exited {}: {}",
+            args,
+            out.status,
+            stderr.trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn remote_to_web_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches(".git");
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        // Strip any accidental userinfo before @
+        let host_path = rest.rsplit('@').next().unwrap_or(rest);
+        return Some(format!("https://{host_path}"));
+    }
+    if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        return Some(format!("https://github.com/{rest}"));
+    }
+    None
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    format!("{:x}", h.finalize())
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn collect_existing_hashes(store: &Store, prefixes: &[String]) -> Result<BTreeSet<String>, String> {
+    let mut seen = BTreeSet::new();
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.state == State::Live && prefixes.contains(&n.namespace) {
+                seen.insert(sha256_hex(n.content.as_bytes()));
+            }
+            true
+        })
+        .map_err(|e| format!("failed to scan existing wiki records: {e}"))?;
+    Ok(seen)
+}
+
+/// Sync a local Git repository (or HTTPS GitHub repo URL) into `wiki/<slug>`, `skills/<slug>`, and `git/<slug>`.
+pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoReport, String> {
+    let src = opts.source.trim();
+    if src.is_empty() {
+        return Err("source path or HTTPS URL is required".into());
+    }
+
+    let mut _clone_guard = TempCloneGuard { path: None };
+    let repo_dir: PathBuf = if src.starts_with("https://") || src.starts_with("http://") {
+        if !opts.allow_remote_https {
+            return Err(
+                "remote HTTPS cloning is disabled in this mode; pass a local repo path".into(),
+            );
+        }
+        let clean_url = validate_remote_https_url(src)?;
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "augmem-sync-repo-{}-{}",
+            std::process::id(),
+            unix_now()
+        ));
+        let status = Command::new("git")
+            .args([
+                "-c",
+                "core.symlinks=false",
+                "clone",
+                "--depth",
+                "1",
+                "--no-tags",
+                "--",
+                &clean_url,
+            ])
+            .arg(&tmp_dir)
+            .output()
+            .map_err(|e| format!("failed to spawn git clone: {e}"))?;
+        if !status.status.success() {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(format!(
+                "git clone failed: {}",
+                String::from_utf8_lossy(&status.stderr).trim()
+            ));
+        }
+        _clone_guard.path = Some(tmp_dir.clone());
+        tmp_dir
+    } else {
+        let p = PathBuf::from(src);
+        let meta = fs::symlink_metadata(&p)
+            .map_err(|e| format!("cannot inspect source path {}: {e}", p.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("source path must be a real non-symlink directory".into());
+        }
+        p.canonicalize()
+            .map_err(|e| format!("cannot canonicalize source path: {e}"))?
+    };
+
+    let head = run_git(&repo_dir, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    let remote_web = run_git(&repo_dir, &["remote", "get-url", "origin"])
+        .ok()
+        .and_then(|u| remote_to_web_url(&u));
+
+    let slug = match &opts.name {
+        Some(n) if !n.trim().is_empty() => slugify(n),
+        _ => {
+            if let Some(web) = &remote_web {
+                slugify(web)
+            } else {
+                slugify(
+                    repo_dir
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("repo"),
+                )
+            }
+        }
+    };
+
+    let wiki_ns = format!("wiki/{slug}");
+    let skills_ns = format!("skills/{slug}");
+    let git_ns = format!("git/{slug}");
+    let tracked_namespaces = vec![wiki_ns.clone(), skills_ns.clone(), git_ns.clone()];
+    let mut existing = collect_existing_hashes(store, &tracked_namespaces)?;
+
+    let ls_out = run_git(&repo_dir, &["ls-files", "-s", "--", "*.md", "*.MD"])?;
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for line in ls_out.lines() {
+        let Some((meta, rel)) = line.split_once('\t') else {
+            continue;
+        };
+        let parts: Vec<&str> = meta.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let mode = parts[0];
+        let blob = parts[1];
+        if mode == "120000" {
+            continue; // Refuse git symlinks
+        }
+        if rel.contains("..") || rel.starts_with('/') {
+            continue;
+        }
+        if opts.core_only && !is_core_doc(rel) {
+            continue;
+        }
+        entries.push((rel.to_owned(), blob.to_owned()));
+    }
+    entries.sort();
+
+    let now = unix_now();
+    let mut files_scanned = 0usize;
+    let mut sections_saved = 0usize;
+    let mut skills_saved = 0usize;
+    let mut commits_saved = 0usize;
+    let mut skipped_unchanged = 0usize;
+    let mut skipped_secret_guard = 0usize;
+    let mut skipped_non_regular = 0usize;
+    let mut saved_ids: Vec<u64> = Vec::new();
+    let mut used_ns: BTreeSet<String> = BTreeSet::new();
+
+    for (rel, blob) in &entries {
+        let full = repo_dir.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            skipped_non_regular += 1;
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.len() > MAX_FILE_BYTES {
+            skipped_non_regular += 1;
+            continue;
+        }
+        let Ok(bytes) = fs::read(&full) else {
+            skipped_non_regular += 1;
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            skipped_non_regular += 1;
+            continue;
+        };
+        files_scanned += 1;
+
+        let changed_date = run_git(
+            &repo_dir,
+            &["log", "-1", "--format=%ad", "--date=short", "--", rel],
+        )
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|_| "unknown".to_owned());
+
+        let blob_short = &blob[..blob.len().min(10)];
+        let link_part = remote_web
+            .as_ref()
+            .map(|w| format!(", {w}/blob/{head}/{rel}"))
+            .unwrap_or_default();
+
+        let is_skill =
+            rel.eq_ignore_ascii_case("SKILL.md") || rel.to_ascii_lowercase().ends_with("/skill.md");
+        let target_ns = if is_skill { &skills_ns } else { &wiki_ns };
+        let sections = split_markdown_sections(&text);
+
+        for (heading, body) in sections {
+            let section_hdr = if heading.is_empty() {
+                format!(
+                    "{slug} repository wiki: {rel} (git blob {blob_short}, changed {changed_date}{link_part}):"
+                )
+            } else {
+                format!(
+                    "{slug} repository wiki: {rel} § {heading} (git blob {blob_short}, changed {changed_date}{link_part}):"
+                )
+            };
+            let content = format!("{section_hdr}\n{body}");
+            if detect_inline_secret(&content).is_some() {
+                skipped_secret_guard += 1;
+                continue;
+            }
+            let digest = sha256_hex(content.as_bytes());
+            if existing.contains(&digest) {
+                skipped_unchanged += 1;
+                continue;
+            }
+            existing.insert(digest);
+            used_ns.insert(target_ns.clone());
+            if !opts.dry_run {
+                let id = store.alloc_ids(1);
+                let title = if heading.is_empty() {
+                    format!("{slug}: {rel}")
+                } else {
+                    format!("{slug}: {rel} § {heading}")
+                };
+                let mut n = Node::new(
+                    id,
+                    title,
+                    &content,
+                    target_ns,
+                    Class::Memory,
+                    "sync-repo".to_owned(),
+                    now,
+                );
+                n.mem_type = if is_skill {
+                    MemType::Rule
+                } else {
+                    MemType::Semantic
+                };
+                n.importance = if is_skill { 0.85 } else { 0.65 };
+                if let Some(pid) = &opts.project_id {
+                    n.organization = Some(
+                        Scope::new("local", pid).map_err(|e| format!("invalid project_id: {e}"))?,
+                    );
+                }
+                store
+                    .put_document(&n, ChunkGeometry::default(), now)
+                    .map_err(|e| format!("failed saving {rel}: {e}"))?;
+                saved_ids.push(id);
+            }
+            if is_skill {
+                skills_saved += 1;
+            } else {
+                sections_saved += 1;
+            }
+        }
+    }
+
+    // Index recent git commit digests by day into `git/<slug>`.
+    let log_limit = opts.git_log_limit.min(MAX_GIT_LOG_CAP);
+    if log_limit > 0 {
+        let limit_arg = format!("-n{log_limit}");
+        if let Ok(log_out) = run_git(
+            &repo_dir,
+            &[
+                "log",
+                &limit_arg,
+                "--date=short",
+                "--pretty=format:%ad\t%h\t%s",
+            ],
+        ) {
+            let mut by_day: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for line in log_out.lines() {
+                let mut parts = line.splitn(3, '\t');
+                let (Some(day), Some(sha), Some(subj)) = (parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                by_day
+                    .entry(day.to_owned())
+                    .or_default()
+                    .push(format!("- {sha}: {subj}"));
+            }
+            for (day, commits) in by_day {
+                let content = format!(
+                    "{slug} git commit digest ({day}, head {}):\n{}",
+                    &head[..head.len().min(10)],
+                    commits.join("\n")
+                );
+                if detect_inline_secret(&content).is_some() {
+                    skipped_secret_guard += 1;
+                    continue;
+                }
+                let digest = sha256_hex(content.as_bytes());
+                if existing.contains(&digest) {
+                    skipped_unchanged += 1;
+                    continue;
+                }
+                existing.insert(digest);
+                used_ns.insert(git_ns.clone());
+                if !opts.dry_run {
+                    let id = store.alloc_ids(1);
+                    let mut n = Node::new(
+                        id,
+                        format!("{slug} git digest {day}"),
+                        &content,
+                        &git_ns,
+                        Class::Memory,
+                        "sync-repo".to_owned(),
+                        now,
+                    );
+                    n.mem_type = MemType::Event;
+                    n.importance = 0.55;
+                    if let Some(pid) = &opts.project_id {
+                        n.organization = Some(
+                            Scope::new("local", pid)
+                                .map_err(|e| format!("invalid project_id: {e}"))?,
+                        );
+                    }
+                    store
+                        .put_document(&n, ChunkGeometry::default(), now)
+                        .map_err(|e| format!("failed saving git digest {day}: {e}"))?;
+                    saved_ids.push(id);
+                }
+                commits_saved += 1;
+            }
+        }
+    }
+
+    if !opts.dry_run && !saved_ids.is_empty() {
+        store
+            .commit()
+            .map_err(|e| format!("failed committing synced repo: {e}"))?;
+    }
+
+    let namespaces: Vec<String> = used_ns.into_iter().collect();
+    let receipt_input = format!(
+        "{slug}|{head}|{files_scanned}|{sections_saved}|{skills_saved}|{commits_saved}|{skipped_unchanged}|{skipped_secret_guard}"
+    );
+    Ok(SyncRepoReport {
+        schema: "augmem.sync-repo/1".into(),
+        slug,
+        head_commit: head,
+        remote_url: remote_web,
+        dry_run: opts.dry_run,
+        files_scanned,
+        sections_saved,
+        skills_saved,
+        commits_saved,
+        skipped_unchanged,
+        skipped_secret_guard,
+        skipped_non_regular,
+        namespaces,
+        saved_ids,
+        receipt_sha256: sha256_hex(receipt_input.as_bytes()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "augmem-wikisync-{tag}-{}-{}",
+            std::process::id(),
+            unix_now()
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn split_markdown_tracks_heading_breadcrumbs_and_ignores_fences() {
+        let md = "# Guide\nIntro text.\n## Setup\n```bash\n# not a heading\necho hi\n```\n### Linux\nRun binary.\n";
+        let secs = split_markdown_sections(md);
+        assert_eq!(secs.len(), 3);
+        assert_eq!(secs[0].0, "Guide");
+        assert_eq!(secs[1].0, "Guide > Setup");
+        assert!(secs[1].1.contains("# not a heading"));
+        assert_eq!(secs[2].0, "Guide > Setup > Linux");
+    }
+
+    #[test]
+    fn remote_url_validation_blocks_ssrf_and_non_https() {
+        assert!(validate_remote_https_url("https://github.com/org/repo").is_ok());
+        assert!(validate_remote_https_url("file:///etc/passwd").is_err());
+        assert!(validate_remote_https_url("ssh://git@github.com/org/repo").is_err());
+        assert!(validate_remote_https_url("https://127.0.0.1/repo").is_err());
+        assert!(validate_remote_https_url("https://localhost/repo").is_err());
+        assert!(validate_remote_https_url("--upload-pack=sh").is_err());
+    }
+
+    #[test]
+    fn sync_repo_indexes_markdown_skills_git_log_dedups_and_blocks_secrets() {
+        let root = temp_dir("e2e");
+        let repo = root.join("sample-repo");
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        fs::create_dir_all(repo.join("skills/deploy")).unwrap();
+
+        let git = |args: &[&str]| {
+            let st = Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {:?} failed", args);
+        };
+
+        git(&["init", "-q"]);
+        fs::write(
+            repo.join("README.md"),
+            "# Sample Project\nLocal-first architecture.\n## Quickstart\nRun augmem.\n",
+        )
+        .unwrap();
+        let fake_tok = format!("{}{}", "ghp", "_1234567890abcdefghijklmnopqrstuvwxyz1234");
+        fs::write(
+            repo.join("docs/secrets-fixture.md"),
+            format!("# Bad Section\nToken: {fake_tok}\n"),
+        )
+        .unwrap();
+        fs::write(
+            repo.join("skills/deploy/SKILL.md"),
+            "# Deploy Skill\nAlways verify checksums before rollout.\n",
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "initial docs and skill"]);
+
+        let store_path = root.join("store");
+        let mut store = Store::open_native(&store_path).unwrap();
+        let opts = SyncRepoOptions {
+            source: repo.to_string_lossy().into_owned(),
+            name: Some("sample-project".into()),
+            project_id: Some("proj_demo".into()),
+            core_only: false,
+            git_log_limit: 5,
+            dry_run: false,
+            allow_remote_https: false,
+        };
+
+        let first = sync_repo(&mut store, &opts).unwrap();
+        assert_eq!(first.slug, "sample-project");
+        assert_eq!(first.sections_saved, 2);
+        assert_eq!(first.skills_saved, 1);
+        assert_eq!(first.commits_saved, 1);
+        assert_eq!(first.skipped_secret_guard, 1);
+
+        // Re-running must be 100% idempotent (0 new saves).
+        let second = sync_repo(&mut store, &opts).unwrap();
+        assert_eq!(second.sections_saved, 0);
+        assert_eq!(second.skills_saved, 0);
+        assert_eq!(second.commits_saved, 0);
+        assert_eq!(second.skipped_unchanged, 4);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
