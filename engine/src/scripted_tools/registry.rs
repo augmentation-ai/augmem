@@ -96,7 +96,7 @@ pub fn run(name: &str, args: &Value, who: &Caller, ctx: &Ctx) -> Result<OpRun, O
     let reg = Registry::standard();
     let tool = reg.get(name).ok_or_else(|| {
         OpErr::Unknown(format!(
-            "`{}` is not a ScriptedTools tool (run `scripted_tools list`)",
+            "`{}` is not a scripted tool (run `augmem tools list` or MCP `scripted_tools_list`)",
             crate::scripted_tools::st_ops::clip(name, 60)
         ))
     })?;

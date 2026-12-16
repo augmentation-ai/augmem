@@ -1,6 +1,12 @@
 ---
 name: self-maintenance
 description: Run deterministic zero-LLM self-maintenance on your augmem store — upkeep, blind backup-and-restore parity drill, repo wiki refresh, <4 KB NOW.md compaction, and 6-invariant health board.
+triggers:
+  - self-maintenance
+  - invariants board
+  - backup drill
+  - restore drill
+  - augmem maintain
 ---
 
 # Deterministic Self-Maintenance (`augmem maintain`)

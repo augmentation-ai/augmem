@@ -1,6 +1,12 @@
 ---
 name: diagnosing-bugs
 description: Disciplined root-cause debugging loop for hard bugs, regressions, and performance issues. Enforces RED-first reproduction at real runtime seams, 3-5 falsifiable hypotheses, one-variable probes, regression tests, and saving root causes to lessons/.
+triggers:
+  - regression
+  - root cause
+  - flaky test
+  - stack trace
+  - reproduce failure
 ---
 
 # Disciplined Bug Forensics

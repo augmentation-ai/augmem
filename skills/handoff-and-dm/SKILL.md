@@ -1,6 +1,12 @@
 ---
 name: handoff-and-dm
 description: Coordinate seamlessly across sessions and across multiple AI assistants (Claude Code, Codex, Cursor, Gemini, local models) using caller-attributed async DMs (`memory_dm`) and structured handoffs (`memory_handoff`).
+triggers:
+  - handoff
+  - cross-agent
+  - async dm
+  - sibling agent
+  - dm inbox
 ---
 
 # Multi-Agent Handoffs & Async DMs

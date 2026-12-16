@@ -40,6 +40,12 @@ pub fn apply_production_profile() -> Vec<(&'static str, &'static str)> {
         ("SUBSTRATE_KALM_DOC_WINDOW", "1"),
         ("SUBSTRATE_KALM_RECALL_TOPK", "50"),
         ("SUBSTRATE_RERANK_POOL", "50"),
+        ("SUBSTRATE_NS_FAM_CAP", "2"),
+        ("SUBSTRATE_MMR_POOL", "24"),
+        ("SUBSTRATE_ABSTAIN_ENTITY", "1"),
+        ("SUBSTRATE_RECALL_V2", "refmap,correction,abstain,diversity"),
+        ("SUBSTRATE_RECALL_FEEDBACK", "1"),
+        ("SUBSTRATE_FSRS", "1"),
         ("AUG_MEMORY_QUERY_VECTOR_REUSE", "1"),
     ];
     let mut applied = Vec::new();
@@ -624,7 +630,7 @@ pub fn run_board(
         id: "INV-STORE-INTEGRITY".into(),
         status: "HOLDS".into(),
         summary: format!(
-            "strict decode clean across {live_nodes} live node(s) in {} namespace(s) (backend={})",
+            "strict decode clean across {live_nodes} live root document(s) in {} namespace(s) (backend={})",
             namespaces.len(),
             store.backend_name()
         ),
@@ -1798,6 +1804,387 @@ pub fn handoff_save(
     })
 }
 
+/// Namespace for additive, reversible recall-ranking feedback records (`augmem rate` / MCP `memory_rate`).
+pub const RATINGS_NAMESPACE: &str = "feedback/ratings";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RateRequest {
+    pub op: String, // "rate" | "inspect" | "undo" | "reset"
+    pub record_id: Option<u64>,
+    pub verdict: Option<String>, // "useful" | "wrong" | "stale" | "irrelevant"
+    pub correct_id: Option<u64>,
+    pub rating_id: Option<u64>,
+    pub note: Option<String>,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RatingEvent {
+    pub rating_id: u64,
+    pub record_id: u64,
+    pub verdict: String,
+    pub prev_importance: f32,
+    pub new_importance: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correct_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correct_prev_importance: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correct_new_importance: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub active: bool,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RateOutcome {
+    pub schema: String,
+    pub op: String,
+    pub status: String,
+    pub rank_adjusted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_id: Option<u64>,
+    pub reverted_count: usize,
+    pub active_ratings: usize,
+    pub events: Vec<RatingEvent>,
+    pub receipt_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredRatingPayload {
+    kind: String, // "rate" | "undo" | "reset"
+    #[serde(default)]
+    record_id: u64,
+    #[serde(default)]
+    verdict: String,
+    #[serde(default)]
+    prev_importance: f32,
+    #[serde(default)]
+    new_importance: f32,
+    #[serde(default)]
+    correct_id: Option<u64>,
+    #[serde(default)]
+    correct_prev_importance: Option<f32>,
+    #[serde(default)]
+    correct_new_importance: Option<f32>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    reverted_ids: Vec<u64>,
+}
+
+fn load_rating_events(store: &Store, project_id: Option<&str>) -> Result<Vec<RatingEvent>, String> {
+    let mut raw: Vec<(u64, i64, StoredRatingPayload)> = Vec::new();
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.state == State::Live
+                && n.parent.is_none()
+                && n.namespace == RATINGS_NAMESPACE
+                && (project_id.is_none()
+                    || n.organization.as_ref().map(|o| o.project_id()) == project_id)
+            {
+                if let Ok(payload) = serde_json::from_str::<StoredRatingPayload>(&n.content) {
+                    raw.push((n.id, n.created_at, payload));
+                }
+            }
+            true
+        })
+        .map_err(|e| format!("failed scanning rating log: {e}"))?;
+    raw.sort_by_key(|(id, _, _)| *id);
+
+    let mut reverted: BTreeSet<u64> = BTreeSet::new();
+    for (_, _, p) in &raw {
+        if p.kind == "undo" || p.kind == "reset" {
+            for rid in &p.reverted_ids {
+                reverted.insert(*rid);
+            }
+        }
+    }
+
+    let mut events = Vec::new();
+    for (id, at, p) in raw {
+        if p.kind == "rate" {
+            events.push(RatingEvent {
+                rating_id: id,
+                record_id: p.record_id,
+                verdict: p.verdict,
+                prev_importance: p.prev_importance,
+                new_importance: p.new_importance,
+                correct_id: p.correct_id,
+                correct_prev_importance: p.correct_prev_importance,
+                correct_new_importance: p.correct_new_importance,
+                note: p.note,
+                active: !reverted.contains(&id),
+                at,
+            });
+        }
+    }
+    Ok(events)
+}
+
+/// Deterministic, additive, reversible recall-ranking feedback loop (`augmem rate` / MCP `memory_rate`).
+///
+/// Logs every verdict (`useful` | `wrong` | `stale` | `irrelevant`, plus optional `correct_id`)
+/// in `feedback/ratings`, nudges node ranking importance gently within `[0.10, 1.00]` without
+/// ever editing the rated record's text, and supports exact `inspect`, `undo`, and `reset`.
+pub fn rate_memory(store: &mut Store, req: &RateRequest) -> Result<RateOutcome, String> {
+    let op = req.op.trim().to_ascii_lowercase();
+    let pid = req.project_id.as_deref();
+    match op.as_str() {
+        "inspect" => {
+            let events = load_rating_events(store, pid)?;
+            let active_ratings = events.iter().filter(|e| e.active).count();
+            let receipt =
+                sha256_hex(format!("rate-inspect|{active_ratings}|{}", events.len()).as_bytes());
+            Ok(RateOutcome {
+                schema: "augmem.rate/1".into(),
+                op: "inspect".into(),
+                status: "ok".into(),
+                rank_adjusted: false,
+                rating_id: None,
+                reverted_count: 0,
+                active_ratings,
+                events,
+                receipt_sha256: receipt,
+            })
+        }
+        "rate" => {
+            let record_id = req
+                .record_id
+                .ok_or_else(|| "record_id is required for op=rate".to_owned())?;
+            let verdict = req
+                .verdict
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .ok_or_else(|| {
+                    "verdict is required for op=rate (useful|wrong|stale|irrelevant)".to_owned()
+                })?;
+            let delta: f32 = match verdict.as_str() {
+                "useful" => 0.08,
+                "wrong" | "stale" | "irrelevant" => -0.12,
+                other => {
+                    return Err(format!(
+                        "invalid verdict '{other}': must be useful, wrong, stale, or irrelevant"
+                    ))
+                }
+            };
+            if let Some(note) = req.note.as_deref() {
+                if let Some(kind) = detect_inline_secret(note) {
+                    return Err(format!(
+                        "refused rating note containing secret pattern: {kind}"
+                    ));
+                }
+            }
+            let mut target = store
+                .get_node(record_id)
+                .map_err(|e| format!("failed loading record #{record_id}: {e}"))?
+                .ok_or_else(|| format!("record #{record_id} not found"))?;
+            if target.state != State::Live || target.parent.is_some() {
+                return Err(format!("record #{record_id} is not an active root record"));
+            }
+            let prev_imp = target.importance;
+            let new_imp = (prev_imp + delta).clamp(0.10, 1.00);
+            target.importance = new_imp;
+
+            let mut correct_pair: Option<(Node, f32, f32)> = None;
+            if let Some(cid) = req.correct_id {
+                if cid == record_id {
+                    return Err("correct_id must differ from record_id".into());
+                }
+                let mut cnode = store
+                    .get_node(cid)
+                    .map_err(|e| format!("failed loading correct_id #{cid}: {e}"))?
+                    .ok_or_else(|| format!("correct_id #{cid} not found"))?;
+                if cnode.state != State::Live || cnode.parent.is_some() {
+                    return Err(format!("correct_id #{cid} is not an active root record"));
+                }
+                let c_prev = cnode.importance;
+                let c_new = (c_prev + 0.10).clamp(0.10, 1.00);
+                cnode.importance = c_new;
+                correct_pair = Some((cnode, c_prev, c_new));
+            }
+
+            let rank_adjusted = (new_imp - prev_imp).abs() > f32::EPSILON
+                || correct_pair
+                    .as_ref()
+                    .is_some_and(|(_, cp, cn)| (cn - cp).abs() > f32::EPSILON);
+
+            store
+                .put_node(&target)
+                .map_err(|e| format!("failed updating importance on #{record_id}: {e}"))?;
+            if let Some((ref cnode, _, _)) = correct_pair {
+                store
+                    .put_node(cnode)
+                    .map_err(|e| format!("failed updating importance on #{}: {e}", cnode.id))?;
+            }
+
+            let now = unix_now();
+            let rating_id = store.alloc_ids(1);
+            let payload = StoredRatingPayload {
+                kind: "rate".into(),
+                record_id,
+                verdict: verdict.clone(),
+                prev_importance: prev_imp,
+                new_importance: new_imp,
+                correct_id: req.correct_id,
+                correct_prev_importance: correct_pair.as_ref().map(|(_, cp, _)| *cp),
+                correct_new_importance: correct_pair.as_ref().map(|(_, _, cn)| *cn),
+                note: req.note.clone(),
+                reverted_ids: Vec::new(),
+            };
+            let body = serde_json::to_string(&payload)
+                .map_err(|e| format!("failed serializing rating event: {e}"))?;
+            let mut log_node = Node::new(
+                rating_id,
+                format!("Rating #{rating_id}: {verdict} on #{record_id}"),
+                &body,
+                RATINGS_NAMESPACE,
+                Class::Memory,
+                "learnloop".to_owned(),
+                now,
+            );
+            log_node.mem_type = MemType::Event;
+            log_node.importance = 0.2;
+            log_node.reach = Reach::OnDemand;
+            if let Some(p) = pid {
+                log_node.organization =
+                    Some(Scope::new("local", p).map_err(|e| format!("invalid project_id: {e}"))?);
+            }
+            store
+                .put_document(&log_node, ChunkGeometry::default(), now)
+                .map_err(|e| format!("failed saving rating log: {e}"))?;
+            store
+                .commit()
+                .map_err(|e| format!("failed committing rating: {e}"))?;
+
+            let events = load_rating_events(store, pid)?;
+            let active_ratings = events.iter().filter(|e| e.active).count();
+            let receipt = sha256_hex(
+                format!("rate|{rating_id}|{record_id}|{verdict}|{prev_imp:.4}|{new_imp:.4}")
+                    .as_bytes(),
+            );
+            Ok(RateOutcome {
+                schema: "augmem.rate/1".into(),
+                op: "rate".into(),
+                status: "recorded".into(),
+                rank_adjusted,
+                rating_id: Some(rating_id),
+                reverted_count: 0,
+                active_ratings,
+                events,
+                receipt_sha256: receipt,
+            })
+        }
+        "undo" | "reset" => {
+            let events = load_rating_events(store, pid)?;
+            let mut to_revert: Vec<RatingEvent> = if op == "reset" {
+                events.into_iter().filter(|e| e.active).collect()
+            } else if let Some(rid) = req.rating_id {
+                let Some(ev) = events.into_iter().find(|e| e.rating_id == rid && e.active) else {
+                    return Err(format!("active rating #{rid} not found"));
+                };
+                vec![ev]
+            } else {
+                match events.into_iter().rev().find(|e| e.active) {
+                    Some(ev) => vec![ev],
+                    None => Vec::new(),
+                }
+            };
+            // Revert in reverse chronological order so stacked nudges restore exact original values.
+            to_revert.sort_by_key(|e| std::cmp::Reverse(e.rating_id));
+
+            let mut reverted_ids = Vec::new();
+            for ev in &to_revert {
+                if let Ok(Some(mut n)) = store.get_node(ev.record_id) {
+                    n.importance = ev.prev_importance;
+                    store.put_node(&n).map_err(|e| {
+                        format!("failed restoring importance on #{}: {e}", ev.record_id)
+                    })?;
+                }
+                if let (Some(cid), Some(cprev)) = (ev.correct_id, ev.correct_prev_importance) {
+                    if let Ok(Some(mut cn)) = store.get_node(cid) {
+                        cn.importance = cprev;
+                        store
+                            .put_node(&cn)
+                            .map_err(|e| format!("failed restoring importance on #{cid}: {e}"))?;
+                    }
+                }
+                reverted_ids.push(ev.rating_id);
+            }
+
+            let reverted_count = reverted_ids.len();
+            let mut log_id = None;
+            if reverted_count > 0 {
+                let now = unix_now();
+                let rid = store.alloc_ids(1);
+                let payload = StoredRatingPayload {
+                    kind: op.clone(),
+                    record_id: 0,
+                    verdict: String::new(),
+                    prev_importance: 0.0,
+                    new_importance: 0.0,
+                    correct_id: None,
+                    correct_prev_importance: None,
+                    correct_new_importance: None,
+                    note: req.note.clone(),
+                    reverted_ids: reverted_ids.clone(),
+                };
+                let body = serde_json::to_string(&payload)
+                    .map_err(|e| format!("failed serializing {op} log: {e}"))?;
+                let mut log_node = Node::new(
+                    rid,
+                    format!("Rating {op}: reverted {reverted_count}"),
+                    &body,
+                    RATINGS_NAMESPACE,
+                    Class::Memory,
+                    "learnloop".to_owned(),
+                    now,
+                );
+                log_node.mem_type = MemType::Event;
+                log_node.importance = 0.2;
+                log_node.reach = Reach::OnDemand;
+                if let Some(p) = pid {
+                    log_node.organization = Some(
+                        Scope::new("local", p).map_err(|e| format!("invalid project_id: {e}"))?,
+                    );
+                }
+                store
+                    .put_document(&log_node, ChunkGeometry::default(), now)
+                    .map_err(|e| format!("failed saving {op} log: {e}"))?;
+                store
+                    .commit()
+                    .map_err(|e| format!("failed committing {op}: {e}"))?;
+                log_id = Some(rid);
+            }
+
+            let updated = load_rating_events(store, pid)?;
+            let active_ratings = updated.iter().filter(|e| e.active).count();
+            let receipt = sha256_hex(
+                format!("rate-{op}|{reverted_count}|{reverted_ids:?}|{active_ratings}").as_bytes(),
+            );
+            Ok(RateOutcome {
+                schema: "augmem.rate/1".into(),
+                op,
+                status: if reverted_count > 0 {
+                    "reverted".into()
+                } else {
+                    "noop".into()
+                },
+                rank_adjusted: reverted_count > 0,
+                rating_id: log_id,
+                reverted_count,
+                active_ratings,
+                events: updated,
+                receipt_sha256: receipt,
+            })
+        }
+        other => Err(format!(
+            "invalid rate op '{other}': must be rate, inspect, undo, or reset"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2205,6 +2592,125 @@ mod tests {
         assert_eq!(maint.drill.as_ref().unwrap().status, "DRILL_OK");
         assert_eq!(maint.board.violated, 0);
         assert!(dir.join("BOARD.md").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rate_learnloop_nudges_importance_and_reverses_cleanly_on_undo_and_reset() {
+        let dir = temp_dir("learnloop");
+        let mut st = Store::open_native(&dir.join("store")).unwrap();
+        let now = unix_now();
+        let id_a = st.alloc_ids(1);
+        let mut na = Node::new(
+            id_a,
+            "Fact A",
+            "Server binds loopback 127.0.0.1 only.",
+            "notes",
+            Class::Memory,
+            "test",
+            now,
+        );
+        na.importance = 0.50;
+        na.organization = Some(Scope::new("local", "proj_r").unwrap());
+        st.put_document(&na, ChunkGeometry::default(), now).unwrap();
+
+        let id_b = st.alloc_ids(1);
+        let mut nb = Node::new(
+            id_b,
+            "Fact B",
+            "Stale port note.",
+            "notes",
+            Class::Memory,
+            "test",
+            now,
+        );
+        nb.importance = 0.60;
+        nb.organization = Some(Scope::new("local", "proj_r").unwrap());
+        st.put_document(&nb, ChunkGeometry::default(), now).unwrap();
+        st.commit().unwrap();
+
+        let r1 = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "rate".into(),
+                record_id: Some(id_b),
+                verdict: Some("stale".into()),
+                correct_id: Some(id_a),
+                rating_id: None,
+                note: Some("Fact A is current".into()),
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert!(r1.rank_adjusted);
+        assert_eq!(r1.active_ratings, 1);
+        assert!((st.get_node(id_b).unwrap().unwrap().importance - 0.48).abs() < 1e-5);
+        assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.60).abs() < 1e-5);
+
+        // Undo restores exact prior importance on both records.
+        let u = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "undo".into(),
+                record_id: None,
+                verdict: None,
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(u.reverted_count, 1);
+        assert_eq!(u.active_ratings, 0);
+        assert!((st.get_node(id_b).unwrap().unwrap().importance - 0.60).abs() < 1e-5);
+        assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.50).abs() < 1e-5);
+
+        // Multiple ratings then reset restores original importance cleanly.
+        let _ = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "rate".into(),
+                record_id: Some(id_a),
+                verdict: Some("useful".into()),
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        let _ = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "rate".into(),
+                record_id: Some(id_a),
+                verdict: Some("useful".into()),
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.66).abs() < 1e-5);
+        let reset = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "reset".into(),
+                record_id: None,
+                verdict: None,
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(reset.reverted_count, 2);
+        assert_eq!(reset.active_ratings, 0);
+        assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.50).abs() < 1e-5);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,6 +1,12 @@
 ---
 name: wiki-in-memory
 description: Keep any local Git or public GitHub repository's Markdown docs, wikis, SKILL.md playbooks, and recent git commit history indexed inside augmem with zero LLM calls.
+triggers:
+  - sync-repo
+  - wiki in memory
+  - index repository
+  - github wiki
+  - sync docs
 ---
 
 # Repository & GitHub Wiki-in-Memory (`augmem sync-repo`)

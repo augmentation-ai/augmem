@@ -274,7 +274,11 @@ fn parse_frontmatter_and_body(content: &str) -> (BTreeMap<String, String>, Strin
 
 /// Extract a `SkillRecord` from a live memory node under `skills/<slug>` or `skills`.
 pub fn parse_skill_node(node: &Node) -> Option<SkillRecord> {
-    if !node.is_live() || node.class != Class::Memory || !node.derived_from.is_empty() {
+    if !node.is_live()
+        || node.parent.is_some()
+        || node.class != Class::Memory
+        || !node.derived_from.is_empty()
+    {
         return None;
     }
     let ns = node.namespace.trim();
@@ -373,7 +377,11 @@ fn node_visible_for_active_acl(store: &Store, node: &Node) -> bool {
 pub fn list_skills(store: &Store) -> Result<Vec<SkillRecord>, StoreError> {
     let mut by_slug: BTreeMap<String, SkillRecord> = BTreeMap::new();
     store.for_each_node(&mut |node| {
-        if !node.is_live() || node.class != Class::Memory || !node.derived_from.is_empty() {
+        if !node.is_live()
+            || node.parent.is_some()
+            || node.class != Class::Memory
+            || !node.derived_from.is_empty()
+        {
             return true;
         }
         let ns = node.namespace.trim();
