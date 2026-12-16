@@ -1442,7 +1442,13 @@ pub fn resolve_nomic_adapter() -> Option<PathBuf> {
         }
     }
     if let Some(explicit) = env_any(&["AUGMEM_NOMIC_ADAPTER", "NOMIC_ADAPTER"]) {
-        return Some(PathBuf::from(explicit));
+        let path = PathBuf::from(explicit);
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_file() && meta.len() > 0 {
+                return Some(path);
+            }
+        }
+        return None;
     }
     let mut candidates: Vec<PathBuf> = Vec::with_capacity(6);
     if let Some(dir) = env_any(&["AUGMEM_MODELS"]) {

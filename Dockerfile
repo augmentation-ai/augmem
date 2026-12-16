@@ -30,13 +30,16 @@ RUN cargo build --locked --release --features v3-monolith --bin augmem \
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates libgcc-s1 \
+      ca-certificates git libgcc-s1 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 augmem \
     && useradd --system --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin augmem \
     && install -d -m 0700 -o 10001 -g 10001 /data
 
 COPY --from=builder /src/target/release/augmem /usr/local/bin/augmem
+COPY --chmod=0644 adapters/augmem-t11-adapter.safetensors /usr/local/bin/adapters/augmem-t11-adapter.safetensors
+COPY skills /usr/share/augmem/skills
+COPY templates/AGENTS.md /usr/share/augmem/AGENTS.md
 COPY --from=builder /src/LICENSE /usr/share/doc/augmem/LICENSE
 COPY --from=builder /src/NOTICE /usr/share/doc/augmem/NOTICE
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

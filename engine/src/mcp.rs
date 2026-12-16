@@ -512,7 +512,7 @@ fn tools_list() -> Result<Value, RpcError> {
         json!({"name":"memory_pin","description":"Save a permanent standing rule in the `pinned` namespace (idempotent on exact content match).","inputSchema":{"type":"object","properties":{"content":{"type":"string","minLength":1},"project_id":{"type":"string"}},"required":["content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"memory_board","description":"Run the deterministic zero-LLM Memory Invariants Board (store integrity, secret hygiene without exposing values, decision conflict audit, duplicate health, wiki coverage, encryption posture).","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"memory_upkeep","description":"Run deterministic zero-LLM memory upkeep: links Supersedes decision chains and reversibly demotes exact duplicate records to on-demand reach without deleting history or touching pinned/skills.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"},"dry_run":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
-        json!({"name":"memory_dm","description":"Send or read signed cross-agent asynchronous messages in dm/<recipient> (action: send | inbox).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["send","inbox"]},"to":{"type":"string","minLength":1},"from":{"type":"string"},"message":{"type":"string"},"project_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["action","to"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
+        json!({"name":"memory_dm","description":"Send or read caller-attributed cross-agent asynchronous messages in dm/<recipient> with SHA-256 content receipts (action: send | inbox).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["send","inbox"]},"to":{"type":"string","minLength":1},"from":{"type":"string"},"message":{"type":"string"},"project_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["action","to"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_handoff","description":"Save a structured cross-session handoff packet into handoffs/<topic> with summary and next steps.","inputSchema":{"type":"object","properties":{"topic":{"type":"string","minLength":1},"from":{"type":"string","minLength":1},"summary":{"type":"string","minLength":1},"next_steps":{"type":"string"},"project_id":{"type":"string"}},"required":["topic","from","summary"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_sync_repo","description":"Index a local Git repository's Markdown docs, SKILL.md playbooks, and recent git commit digests into wiki/<slug>, skills/<slug>, and git/<slug> with heading breadcrumbs, content-hash deduplication, and inline secret guards (zero LLM calls).","inputSchema":{"type":"object","properties":{"path":{"type":"string","minLength":1},"name":{"type":"string"},"project_id":{"type":"string"},"core_only":{"type":"boolean"},"git_log_limit":{"type":"integer","minimum":0,"maximum":200},"dry_run":{"type":"boolean"}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"scripted_tools_list","description":"List all 22 deterministic zero-token scripted tools for statistics, evaluation, and debugging (or return the full input schema for one named tool).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
@@ -906,10 +906,86 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
         "shown",
         "mem_type",
         "type",
+        "path",
+        "name",
+        "action",
+        "to",
+        "from",
+        "message",
+        "topic",
+        "summary",
+        "next_steps",
+        "op",
+        "root",
     ] {
         if let Some(value) = object.get(key) {
             if !value.is_string() {
                 return Err(rpc_error(INVALID_PARAMS, format!("{key} must be a string")));
+            }
+        }
+    }
+    for key in ["force", "dry_run", "core_only"] {
+        if let Some(value) = object.get(key) {
+            if !value.is_boolean() {
+                return Err(rpc_error(
+                    INVALID_PARAMS,
+                    format!("{key} must be a boolean"),
+                ));
+            }
+        }
+    }
+    if let Some(value) = object.get("git_log_limit") {
+        match value.as_u64() {
+            Some(n) if n <= 200 => {}
+            _ => {
+                return Err(rpc_error(
+                    INVALID_PARAMS,
+                    "git_log_limit must be an integer in 0..=200",
+                ))
+            }
+        }
+    }
+    if name == "memory_bootstrap" {
+        if let Some(value) = object.get("k") {
+            match value.as_u64() {
+                Some(n) if (1..=200).contains(&n) => {}
+                _ => return Err(rpc_error(INVALID_PARAMS, "k must be an integer in 1..=200")),
+            }
+        }
+    }
+    if let Some(value) = object.get("supersedes") {
+        let Some(arr) = value.as_array() else {
+            return Err(rpc_error(
+                INVALID_PARAMS,
+                "supersedes must be an array of positive integers",
+            ));
+        };
+        for item in arr {
+            match item.as_u64() {
+                Some(n) if n >= 1 => {}
+                _ => {
+                    return Err(rpc_error(
+                        INVALID_PARAMS,
+                        "supersedes elements must be integers >= 1",
+                    ))
+                }
+            }
+        }
+    }
+    if name == "scripted_tools_run" {
+        if let Some(value) = object.get("args") {
+            if !value.is_object() {
+                return Err(rpc_error(INVALID_PARAMS, "args must be a JSON object"));
+            }
+        }
+    }
+    if name == "memory_dm" {
+        if let Some(act) = object.get("action").and_then(Value::as_str) {
+            if act != "send" && act != "inbox" {
+                return Err(rpc_error(
+                    INVALID_PARAMS,
+                    "memory_dm action must be 'send' or 'inbox'",
+                ));
             }
         }
     }

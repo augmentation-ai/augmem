@@ -185,6 +185,9 @@ jobs:
           trap 'rm -rf "$VERIFY"' EXIT
           tar -xzf "dist/augmem-${TAG}-${TARGET}.tar.gz" -C "${VERIFY}"
           python3 scripts/smoke-release-bin.py --dir "${VERIFY}" --bin "${BIN_NAME}" --expect-version "${TAG}"
+          printf '%s  %s\n' 'f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e' "${VERIFY}/adapters/augmem-t11-adapter.safetensors" | shasum -a 256 -c -
+          skill_count="$(find "${VERIFY}/skills" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l | tr -d ' ')"
+          [ "${skill_count}" -eq 12 ] || { echo "expected 12 bundled skills, found ${skill_count}" >&2; exit 1; }
 
       - name: Check the glibc floor (Linux)
         if: runner.os == 'Linux'
@@ -216,6 +219,10 @@ jobs:
           $Py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
           & $Py scripts/smoke-release-bin.py --dir $Verify --bin $BinName --expect-version $Tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $AdapterHash = (Get-FileHash -Algorithm SHA256 (Join-Path $Verify "adapters/augmem-t11-adapter.safetensors")).Hash.ToLower()
+          if ($AdapterHash -ne "f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e") { throw "adapter hash mismatch: $AdapterHash" }
+          $SkillCount = (Get-ChildItem -Path (Join-Path $Verify "skills") -Filter "SKILL.md" -Recurse).Count
+          if ($SkillCount -ne 12) { throw "expected 12 bundled skills, found $SkillCount" }
 
       - name: Upload release artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
