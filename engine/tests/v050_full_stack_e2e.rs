@@ -327,7 +327,7 @@ fn mcp_full_stack_tools_governance_wiki_and_scripted_tools_roundtrip() {
 
     let d1 = mcp.call(
         "tools/call",
-        json!({"name": "memory_decide", "arguments": {"content": "Use deterministic zero-LLM verification verbs for all eval statistics"}}),
+        json!({"name": "memory_decide", "arguments": {"content": "Use deterministic zero-LLM scripted tools for all eval statistics"}}),
     );
     assert_eq!(d1["result"]["structuredContent"]["status"], "saved");
     let d1_id = d1["result"]["structuredContent"]["saved_id"]
@@ -336,7 +336,7 @@ fn mcp_full_stack_tools_governance_wiki_and_scripted_tools_roundtrip() {
 
     let d_conflict = mcp.call(
         "tools/call",
-        json!({"name": "memory_decide", "arguments": {"content": "Stop using deterministic zero-LLM verification verbs for all eval statistics"}}),
+        json!({"name": "memory_decide", "arguments": {"content": "Stop using deterministic zero-LLM scripted tools for all eval statistics"}}),
     );
     assert_eq!(
         d_conflict["result"]["structuredContent"]["status"],
