@@ -1,4 +1,6 @@
 # augmem
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-augmentation-ai-augmem-ada8ed8d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-augmentation-ai-augmem-ada8ed8d)
+
 
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.3.2)
