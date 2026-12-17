@@ -106,7 +106,7 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 
 ## What's included, and what's not
 
-This repository is the **complete local memory engine and zero-LLM self-maintaining operating layer**: the native Rust core, bundled rank-16 Nomic LoRA adapter (`adapters/augmem-t11-adapter.safetensors`), Git/GitHub wiki-in-memory ingestion (`sync-repo`), native governance & invariants board (`decide`, `pin`, `bootstrap`, `board`, `compact-now`, `seed-rules`), zero-LLM self-maintenance (`upkeep`, blind restore `drill`, one-command `maintain` + systemd timer templates), cross-agent async messaging (`dm`, `handoff`), 22 zero-token deterministic scripted tools (`tools` / `scripted_tools_list` / `scripted_tools_run`), 12 clean-room agent playbooks (`skills/` + `templates/AGENTS.md`), MCP `stdio` server (13 built-in tools + optional `vault_use`), Python client, and IDE integration templates. That includes:
+This repository is the **complete local memory engine and zero-LLM self-maintaining operating layer**: the native Rust core, bundled rank-16 Nomic LoRA adapter (`adapters/augmem-t11-adapter.safetensors`), Git/GitHub wiki-in-memory ingestion (`sync-repo`), native governance & invariants board (`decide`, `pin`, `bootstrap`, `board`, `compact-now`, `seed-rules`), zero-LLM self-maintenance (`upkeep`, blind restore `drill`, one-command `maintain` + systemd timer templates), cross-agent async messaging (`dm`, `handoff`), 22 zero-token deterministic scripted tools (`tools` / `scripted_tools_list` / `scripted_tools_run`), 12 clean-room agent playbooks (`skills/` + `templates/AGENTS.md`), MCP `stdio` server (14 built-in tools + optional `vault_use`), Python client, and IDE integration templates. That includes:
 
 - Hybrid retrieval (BM25 + dense vectors + bundled rank-16 LoRA adapter, fused, optional cross-encoder rerank, `--profile production` preset).
 - Write-time organisation & governance: namespaces, classes, additive supersession with automatic conflict guards, pinned rules, session bootstrap, 6-invariant health board, provenance on every record, and a built-in secret guard that refuses credential-shaped saves.
@@ -212,7 +212,7 @@ docker run -i --rm \
 
 If you prefer keeping the default container user (`10001:10001`) with a host directory, point `--mount` at a dedicated `0700` folder recursively owned by `10001:10001` (`sudo chown -R 10001:10001 /path/to/augmem-data`, including existing `memory.store/store.mdbx`). Never run the container as `root` (`uid 0`).
 
-`tools/list` advertises 13 built-in tools (plus optional `vault_use` when `AUGVAULT_SOCKET` is configured):
+`tools/list` advertises 14 built-in tools (plus optional `vault_use` when `AUGVAULT_SOCKET` is configured):
 
 | Tool | Use it for |
 |---|---|

@@ -244,6 +244,11 @@ pub fn serve_stdio_path(store_path: &Path, key: Option<&KeySource>) -> Result<()
                             Arc::clone(&shared_idx),
                         );
                         let resp = handle_line_with_runtime(&store, &runtime, &line);
+                        // Fold any queued recall feedback synchronously within this scoped
+                        // per-RPC store lifetime (background folder thread is disabled in --mcp).
+                        if crate::recall_feedback::feedback_enabled() {
+                            let _ = crate::recall_feedback::fold_pending(&store);
+                        }
                         // Explicitly drop runtime + store BEFORE flushing stdout so
                         // flock is guaranteed released by the time the client sees the reply.
                         drop(runtime);
@@ -1143,18 +1148,25 @@ fn attach_skill_hints(
 fn prompts_list(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> {
     authorize_method("prompts/list", p)?;
     let st = lock(store);
-    let skills = crate::skills::list_skills(&st)
+    let skills = crate::skills::list_skills_all(&st)
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill list failed: {e}")))?;
+    let slug_counts = crate::skills::skill_slug_counts(&skills);
     let prompts: Vec<Value> = skills
         .into_iter()
         .map(|s| {
+            let pname = crate::skills::prompt_name_for_record(&s, &slug_counts);
             json!({
-                "name": s.prompt_name(),
+                "name": pname,
                 "description": s.description,
                 "arguments": [
                     {
                         "name": "task",
                         "description": "Optional task context to pair with this skill.",
+                        "required": false
+                    },
+                    {
+                        "name": "project_id",
+                        "description": "Optional project scope when multiple projects define the same skill slug.",
                         "required": false
                     }
                 ]
@@ -1170,24 +1182,37 @@ fn prompts_get(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> 
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| rpc_error(INVALID_PARAMS, "prompts/get requires a prompt name"))?;
-    let slug = crate::skills::parse_prompt_slug(prompt_name).ok_or_else(|| {
+    let (slug, name_project) = crate::skills::parse_prompt_name(prompt_name).ok_or_else(|| {
         rpc_error(
             INVALID_PARAMS,
             format!("unknown skill prompt: {prompt_name}"),
         )
     })?;
-    let task_arg = match p.get("arguments") {
-        None | Some(Value::Null) => None,
-        Some(Value::Object(map)) => match map.get("task") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) => Some(s.as_str()),
-            Some(_) => {
-                return Err(rpc_error(
-                    INVALID_PARAMS,
-                    "prompts/get argument task must be a string",
-                ))
-            }
-        },
+    let (task_arg, arg_project) = match p.get("arguments") {
+        None | Some(Value::Null) => (None, None),
+        Some(Value::Object(map)) => {
+            let task = match map.get("task") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => {
+                    return Err(rpc_error(
+                        INVALID_PARAMS,
+                        "prompts/get argument task must be a string",
+                    ))
+                }
+            };
+            let proj = match map.get("project_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => {
+                    return Err(rpc_error(
+                        INVALID_PARAMS,
+                        "prompts/get argument project_id must be a string",
+                    ))
+                }
+            };
+            (task, proj)
+        }
         Some(_) => {
             return Err(rpc_error(
                 INVALID_PARAMS,
@@ -1195,8 +1220,9 @@ fn prompts_get(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> 
             ))
         }
     };
+    let effective_project = name_project.as_deref().or(arg_project);
     let st = lock(store);
-    let skill = crate::skills::get_skill_by_slug(&st, &slug)
+    let skill = crate::skills::get_skill_by_prompt(&st, &slug, effective_project)
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill lookup failed: {e}")))?
         .ok_or_else(|| {
             rpc_error(

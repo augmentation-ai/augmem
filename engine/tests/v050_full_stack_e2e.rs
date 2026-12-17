@@ -468,3 +468,131 @@ fn mcp_full_stack_tools_governance_wiki_and_scripted_tools_roundtrip() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_production_profile_releases_flock_between_rpcs_and_cli_rejects_bad_rating_id() {
+    let run_cli = |args: &[&str]| {
+        Command::new(augmem_bin())
+            .args(args)
+            .output()
+            .expect("run augmem cli")
+    };
+    let dir = scratch_dir("mcp-prod-flock");
+    let store = dir.join("store");
+
+    // Populate the store first via CLI.
+    let seeded = run_cli(&[
+        "seed-rules",
+        "--store",
+        &store.to_string_lossy(),
+        "--project",
+        "alpha",
+    ]);
+    assert!(seeded.status.success());
+
+    // Regression P2: malformed --rating-id MUST exit 2 instead of silently undoing latest.
+    let bad_rate = run_cli(&[
+        "rate",
+        "--op",
+        "undo",
+        "--rating-id",
+        "oops",
+        "--store",
+        &store.to_string_lossy(),
+    ]);
+    assert_eq!(
+        bad_rate.status.code(),
+        Some(2),
+        "malformed --rating-id must exit 2, stderr={}",
+        String::from_utf8_lossy(&bad_rate.stderr)
+    );
+
+    // Regression P1-1: spawn `--mcp --profile production` (enabling RECALL_FEEDBACK=1 + FSRS=1)
+    // and execute consecutive memory_context -> memory_board -> sibling CLI board -> memory_context.
+    // Must NEVER panic (debug_assert Arc strong_count == 1) and must release flock synchronously.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_augmem"));
+    cmd.args([
+        "--mcp",
+        "--profile",
+        "production",
+        "--store",
+        &store.to_string_lossy(),
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    for (k, _) in std::env::vars() {
+        if k.starts_with("NOMIC_")
+            || k.starts_with("KALM_")
+            || k.starts_with("AUGMEM_")
+            || k.starts_with("AUGVAULT_")
+        {
+            cmd.env_remove(&k);
+        }
+    }
+    let mut child = cmd.spawn().expect("spawn production mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut rpc = |id: u64, method: &str, params: Value| -> Value {
+        let req = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        writeln!(stdin, "{req}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("valid mcp json")
+    };
+
+    let init = rpc(
+        1,
+        "initialize",
+        json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}),
+    );
+    assert!(init.get("result").is_some(), "init failed: {init}");
+
+    let ctx1 = rpc(
+        2,
+        "tools/call",
+        json!({"name":"memory_context","arguments":{"query":"zero LLMs organize memory","project_id":"alpha","k":3}}),
+    );
+    assert!(ctx1.get("error").is_none(), "ctx1 failed: {ctx1}");
+
+    // Immediately follow with memory_board on the same MCP session (must NOT hit busy/panic).
+    let brd = rpc(
+        3,
+        "tools/call",
+        json!({"name":"memory_board","arguments":{"project_id":"alpha"}}),
+    );
+    assert!(brd.get("error").is_none(), "board after ctx failed: {brd}");
+    assert_eq!(brd["result"]["structuredContent"]["violated"], 0);
+
+    // Sibling CLI process opens the exact same store while MCP stays open (proves flock released!).
+    let sibling = run_cli(&[
+        "board",
+        "--store",
+        &store.to_string_lossy(),
+        "--project",
+        "alpha",
+        "--json",
+    ]);
+    assert!(
+        sibling.status.success(),
+        "sibling CLI board must succeed while production MCP is idle: {}",
+        String::from_utf8_lossy(&sibling.stderr)
+    );
+
+    // Second memory_context after sibling access succeeds cleanly too.
+    let ctx2 = rpc(
+        4,
+        "tools/call",
+        json!({"name":"memory_context","arguments":{"query":"additive history","project_id":"alpha","k":3}}),
+    );
+    assert!(ctx2.get("error").is_none(), "ctx2 failed: {ctx2}");
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(
+        status.success(),
+        "production MCP exited abnormally: {status}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -5609,17 +5609,30 @@ fn main() {
 
         // v0.5.0: reversible auto-learning recall rating loop (`augmem rate ...`).
         "rate" => {
+            let parse_opt_u64 = |flag: &str| -> Option<u64> {
+                match arg_value(&args, flag) {
+                    None => None,
+                    Some(raw) => match raw.trim().parse::<u64>() {
+                        Ok(n) if n >= 1 => Some(n),
+                        _ => {
+                            eprintln!(
+                                "augmem rate: {flag} must be a positive integer >= 1, got '{raw}'"
+                            );
+                            std::process::exit(2);
+                        }
+                    },
+                }
+            };
             let op = arg_value(&args, "--op")
                 .or_else(|| args.get(1).filter(|a| !a.starts_with('-')).cloned())
                 .unwrap_or_else(|| "rate".into());
+            let record_id = parse_opt_u64("--record").or_else(|| parse_opt_u64("--record-id"));
             let req = governance::RateRequest {
                 op,
-                record_id: arg_value(&args, "--record")
-                    .or_else(|| arg_value(&args, "--record-id"))
-                    .and_then(|v| v.parse::<u64>().ok()),
+                record_id,
                 verdict: arg_value(&args, "--verdict"),
-                correct_id: arg_value(&args, "--correct-id").and_then(|v| v.parse::<u64>().ok()),
-                rating_id: arg_value(&args, "--rating-id").and_then(|v| v.parse::<u64>().ok()),
+                correct_id: parse_opt_u64("--correct-id"),
+                rating_id: parse_opt_u64("--rating-id"),
                 note: arg_value(&args, "--note"),
                 project_id: arg_value(&args, "--project")
                     .or_else(|| arg_value(&args, "--project-id")),
