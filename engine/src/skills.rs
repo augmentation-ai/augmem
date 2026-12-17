@@ -80,6 +80,45 @@ pub fn parse_prompt_slug(prompt_name: &str) -> Option<String> {
     sanitize_slug(raw)
 }
 
+/// Parse an MCP prompt name supporting both `skill_<slug>` and project-disambiguated
+/// `skill_<slug>@<project_id>`.
+pub fn parse_prompt_name(prompt_name: &str) -> Option<(String, Option<String>)> {
+    let raw = prompt_name.trim().strip_prefix(SKILL_PROMPT_PREFIX)?;
+    if let Some((raw_slug, raw_proj)) = raw.split_once('@') {
+        let slug = sanitize_slug(raw_slug)?;
+        let proj = raw_proj.trim().to_ascii_lowercase();
+        if proj.is_empty() {
+            return None;
+        }
+        Some((slug, Some(proj)))
+    } else {
+        Some((sanitize_slug(raw)?, None))
+    }
+}
+
+/// Count how many distinct `(slug, project_id)` entries exist per `slug`.
+pub fn skill_slug_counts(skills: &[SkillRecord]) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for s in skills {
+        *counts.entry(s.slug.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Format the MCP prompt name for a skill record, keeping `skill_<slug>` when unique
+/// and disambiguating with `@<project_id>` only when multiple scopes define the same slug.
+pub fn prompt_name_for_record(
+    skill: &SkillRecord,
+    slug_counts: &BTreeMap<String, usize>,
+) -> String {
+    if slug_counts.get(&skill.slug).copied().unwrap_or(0) > 1 {
+        if let Some(proj) = skill.project_id.as_deref() {
+            return format!("{SKILL_PROMPT_PREFIX}{}@{proj}", skill.slug);
+        }
+    }
+    prompt_name_for_slug(&skill.slug)
+}
+
 /// Sanitize a skill slug into lowercase `[a-z0-9_-]`, bounded to 1..=64 bytes.
 pub fn sanitize_slug(raw: &str) -> Option<String> {
     let mut out = String::new();
@@ -373,9 +412,10 @@ fn node_visible_for_active_acl(store: &Store, node: &Node) -> bool {
 }
 
 /// Load all live, ACL-visible native skills from `store`, keeping the newest additive
-/// record (highest `node.id`) per canonical `slug`, sorted deterministically by `slug`.
-pub fn list_skills(store: &Store) -> Result<Vec<SkillRecord>, StoreError> {
-    let mut by_slug: BTreeMap<String, SkillRecord> = BTreeMap::new();
+/// record (highest `node.id`) per `(slug, project_id)` pair so sibling projects with
+/// identically named skills never overwrite one another.
+pub fn list_skills_all(store: &Store) -> Result<Vec<SkillRecord>, StoreError> {
+    let mut by_key: BTreeMap<(String, Option<String>), SkillRecord> = BTreeMap::new();
     store.for_each_node(&mut |node| {
         if !node.is_live()
             || node.parent.is_some()
@@ -392,26 +432,75 @@ pub fn list_skills(store: &Store) -> Result<Vec<SkillRecord>, StoreError> {
             return true;
         }
         if let Some(skill) = parse_skill_node(&node) {
-            let replace = match by_slug.get(&skill.slug) {
+            let key = (skill.slug.clone(), skill.project_id.clone());
+            let replace = match by_key.get(&key) {
                 Some(prev) => skill.id > prev.id,
                 None => true,
             };
             if replace {
-                by_slug.insert(skill.slug.clone(), skill);
+                by_key.insert(key, skill);
             }
         }
         true
     })?;
+    Ok(by_key.into_values().collect())
+}
+
+/// Load all live, ACL-visible native skills from `store`, keeping the newest additive
+/// record (highest `node.id`) per canonical `slug`, sorted deterministically by `slug`.
+pub fn list_skills(store: &Store) -> Result<Vec<SkillRecord>, StoreError> {
+    let mut by_slug: BTreeMap<String, SkillRecord> = BTreeMap::new();
+    for skill in list_skills_all(store)? {
+        let replace = match by_slug.get(&skill.slug) {
+            Some(prev) => skill.id > prev.id,
+            None => true,
+        };
+        if replace {
+            by_slug.insert(skill.slug.clone(), skill);
+        }
+    }
     Ok(by_slug.into_values().collect())
+}
+
+/// Find one live, ACL-visible skill by canonical `slug` and optional `project_id` scope.
+pub fn get_skill_by_prompt(
+    store: &Store,
+    slug: &str,
+    project_id: Option<&str>,
+) -> Result<Option<SkillRecord>, StoreError> {
+    let Some(clean) = sanitize_slug(slug) else {
+        return Ok(None);
+    };
+    let all = list_skills_all(store)?;
+    if let Some(proj) = project_id
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+    {
+        if let Some(exact) = all
+            .iter()
+            .find(|s| s.slug == clean && s.project_id.as_deref() == Some(proj.as_str()))
+        {
+            return Ok(Some(exact.clone()));
+        }
+        return Ok(all
+            .into_iter()
+            .find(|s| s.slug == clean && s.project_id.is_none()));
+    }
+    if let Some(global) = all
+        .iter()
+        .find(|s| s.slug == clean && s.project_id.is_none())
+    {
+        return Ok(Some(global.clone()));
+    }
+    Ok(all
+        .into_iter()
+        .filter(|s| s.slug == clean)
+        .max_by_key(|s| s.id))
 }
 
 /// Find one live, ACL-visible skill by canonical `slug`.
 pub fn get_skill_by_slug(store: &Store, slug: &str) -> Result<Option<SkillRecord>, StoreError> {
-    let Some(clean) = sanitize_slug(slug) else {
-        return Ok(None);
-    };
-    let skills = list_skills(store)?;
-    Ok(skills.into_iter().find(|s| s.slug == clean))
+    get_skill_by_prompt(store, slug, None)
 }
 
 fn padded_contains(haystack_padded: &str, needle: &str) -> bool {
@@ -514,19 +603,58 @@ pub fn match_store_skills(
     project_scope: Option<&str>,
     ns_scope: Option<&str>,
 ) -> Result<Vec<SkillHit>, StoreError> {
-    let skills = list_skills(store)?;
-    if crate::myelination::enabled() {
+    let all_skills = list_skills_all(store)?;
+    let slug_counts = skill_slug_counts(&all_skills);
+    let q_tokens = normalize_tokens(query);
+    let q_padded = format!(" {} ", q_tokens.join(" "));
+    // Filter by scope BEFORE picking the winning record per slug so syncing identical
+    // skills into project B never hides project A's skill triggers or prompt lookup.
+    let mut eligible_by_slug: BTreeMap<String, SkillRecord> = BTreeMap::new();
+    for skill in all_skills {
+        if !project_scope_allows(
+            skill.project_id.as_deref(),
+            &q_padded,
+            project_scope,
+            ns_scope,
+        ) {
+            continue;
+        }
+        let replace = match eligible_by_slug.get(&skill.slug) {
+            None => true,
+            Some(prev) => {
+                // Prefer project-specific match over global fallback; tie-break by newest id.
+                match (&skill.project_id, &prev.project_id) {
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    _ => skill.id > prev.id,
+                }
+            }
+        };
+        if replace {
+            eligible_by_slug.insert(skill.slug.clone(), skill);
+        }
+    }
+    let scoped_skills: Vec<SkillRecord> = eligible_by_slug.into_values().collect();
+    let mut hits = if crate::myelination::enabled() {
         let myelin = crate::myelination::MyelinTable::load_from_store(store, true)?;
-        return Ok(route_skills_with_myelin(
-            &skills,
+        route_skills_with_myelin(
+            &scoped_skills,
             query,
             project_scope,
             ns_scope,
             project_scope.or(ns_scope),
             Some(&myelin),
-        ));
+        )
+    } else {
+        match_skills(&scoped_skills, query, project_scope, ns_scope)
+    };
+    let by_id: BTreeMap<u64, &SkillRecord> = scoped_skills.iter().map(|s| (s.id, s)).collect();
+    for hit in &mut hits {
+        if let Some(rec) = by_id.get(&hit.id) {
+            hit.prompt_name = prompt_name_for_record(rec, &slug_counts);
+        }
     }
-    Ok(match_skills(&skills, query, project_scope, ns_scope))
+    Ok(hits)
 }
 
 fn is_stopword(tok: &str) -> bool {
@@ -971,6 +1099,74 @@ mod tests {
             vec!["alpha-eq", "zeta-eq"],
             "TRIGGER_STOPWORDS query tokens must never trigger myelination routing boosts"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_project_identical_skills_keep_independent_triggers_and_prompt_lookup() {
+        let dir = std::env::temp_dir().join(format!(
+            "augmem-skills-multiproj-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut st = Store::open_native(&dir).unwrap();
+        let mut na = Node::new(
+            st.alloc_ids(1),
+            "Alpha skill",
+            "---\nname: diagnosing-bugs\ndescription: Alpha debug skill\ntriggers:\n  - regression\n---\nAlpha body",
+            "skills/diagnosing-bugs",
+            Class::Memory,
+            "sync-repo",
+            100,
+        );
+        na.organization = Some(crate::organization::Scope::new("local", "alpha").unwrap());
+        let id_a = na.id;
+        st.put_document(&na, crate::chunk::ChunkGeometry::default(), 100)
+            .unwrap();
+
+        let mut nb = Node::new(
+            st.alloc_ids(1),
+            "Beta skill",
+            "---\nname: diagnosing-bugs\ndescription: Beta debug skill\ntriggers:\n  - regression\n---\nBeta body",
+            "skills/diagnosing-bugs",
+            Class::Memory,
+            "sync-repo",
+            200,
+        );
+        nb.organization = Some(crate::organization::Scope::new("local", "beta").unwrap());
+        let id_b = nb.id;
+        st.put_document(&nb, crate::chunk::ChunkGeometry::default(), 200)
+            .unwrap();
+        st.commit().unwrap();
+
+        let hits_a = match_store_skills(&st, "diagnose a regression", Some("alpha"), None).unwrap();
+        assert_eq!(hits_a.len(), 1);
+        assert_eq!(hits_a[0].id, id_a);
+        assert_eq!(hits_a[0].prompt_name, "skill_diagnosing-bugs@alpha");
+
+        let hits_b = match_store_skills(&st, "diagnose a regression", Some("beta"), None).unwrap();
+        assert_eq!(hits_b.len(), 1);
+        assert_eq!(hits_b[0].id, id_b);
+        assert_eq!(hits_b[0].prompt_name, "skill_diagnosing-bugs@beta");
+
+        let (slug_a, proj_a) = parse_prompt_name(&hits_a[0].prompt_name).unwrap();
+        let opened_a = get_skill_by_prompt(&st, &slug_a, proj_a.as_deref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened_a.id, id_a);
+        assert!(opened_a.body.contains("Alpha body"));
+
+        let (slug_b, proj_b) = parse_prompt_name(&hits_b[0].prompt_name).unwrap();
+        let opened_b = get_skill_by_prompt(&st, &slug_b, proj_b.as_deref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened_b.id, id_b);
+        assert!(opened_b.body.contains("Beta body"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -309,6 +309,7 @@ impl RetrievalRuntime {
     /// before stdout is flushed.
     pub(crate) fn disable_background_supervisors() {
         disable_fresh_supervisor();
+        crate::recall_feedback::disable_folder();
     }
 
     /// Short-lived retrieval runtime for per-RPC MCP handles. Reuses the

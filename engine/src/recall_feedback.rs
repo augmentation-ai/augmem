@@ -38,6 +38,7 @@ use crate::node::Node;
 use crate::srs::{Memory, Params};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const FEEDBACK_ENV: &str = "SUBSTRATE_RECALL_FEEDBACK";
@@ -247,9 +248,18 @@ pub fn fold_pending(store: &Arc<Mutex<Store>>) -> Result<FoldReport, String> {
     }
 }
 
-/// Start the folder thread once (flag off: never). Called lazily from `/context`.
+static FOLDER_DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// Disable the background recall-feedback folder thread for short-lived per-RPC
+/// transports (such as concurrent stdio `--mcp`) so no background loop retains
+/// an `Arc<Mutex<Store>>` clone (and its exclusive `flock`) past an RPC.
+pub(crate) fn disable_folder() {
+    FOLDER_DISABLED.store(true, Ordering::Release);
+}
+
+/// Start the folder thread once (flag off or disabled: never). Called lazily from `/context`.
 pub fn ensure_folder(store: &Arc<Mutex<Store>>) {
-    if !feedback_enabled() {
+    if !feedback_enabled() || FOLDER_DISABLED.load(Ordering::Acquire) {
         return;
     }
     static STARTED: OnceLock<()> = OnceLock::new();

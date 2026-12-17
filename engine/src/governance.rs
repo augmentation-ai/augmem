@@ -1874,15 +1874,29 @@ struct StoredRatingPayload {
     reverted_ids: Vec<u64>,
 }
 
-fn load_rating_events(store: &Store, project_id: Option<&str>) -> Result<Vec<RatingEvent>, String> {
+fn verdict_delta(verdict: &str) -> Result<f32, String> {
+    match verdict {
+        "useful" => Ok(0.08),
+        "wrong" | "stale" | "irrelevant" => Ok(-0.12),
+        other => Err(format!(
+            "invalid verdict '{other}': must be useful, wrong, stale, or irrelevant"
+        )),
+    }
+}
+
+fn load_rating_log(
+    store: &Store,
+    project_id: Option<&str>,
+) -> Result<(Vec<RatingEvent>, Option<u64>), String> {
     let mut raw: Vec<(u64, i64, StoredRatingPayload)> = Vec::new();
     store
         .for_each_node_strict(&mut |n| {
+            // Exact optional-project scope equality (matches decide/bootstrap/upkeep):
+            // global (None) and project-scoped (Some(p)) rating ledgers are strictly isolated.
             if n.state == State::Live
                 && n.parent.is_none()
                 && n.namespace == RATINGS_NAMESPACE
-                && (project_id.is_none()
-                    || n.organization.as_ref().map(|o| o.project_id()) == project_id)
+                && n.organization.as_ref().map(|o| o.project_id()) == project_id
             {
                 if let Ok(payload) = serde_json::from_str::<StoredRatingPayload>(&n.content) {
                     raw.push((n.id, n.created_at, payload));
@@ -1894,11 +1908,15 @@ fn load_rating_events(store: &Store, project_id: Option<&str>) -> Result<Vec<Rat
     raw.sort_by_key(|(id, _, _)| *id);
 
     let mut reverted: BTreeSet<u64> = BTreeSet::new();
-    for (_, _, p) in &raw {
+    let mut last_reset_id: Option<u64> = None;
+    for (id, _, p) in &raw {
         if p.kind == "undo" || p.kind == "reset" {
             for rid in &p.reverted_ids {
                 reverted.insert(*rid);
             }
+        }
+        if p.kind == "reset" {
+            last_reset_id = Some(*id);
         }
     }
 
@@ -1920,7 +1938,65 @@ fn load_rating_events(store: &Store, project_id: Option<&str>) -> Result<Vec<Rat
             });
         }
     }
-    Ok(events)
+    Ok((events, last_reset_id))
+}
+
+fn load_rating_events(store: &Store, project_id: Option<&str>) -> Result<Vec<RatingEvent>, String> {
+    Ok(load_rating_log(store, project_id)?.0)
+}
+
+/// Recompute exact importance for every affected node from its pre-rating baseline
+/// (since the last `reset`, if any) by replaying all remaining active rating events in order.
+fn replay_rating_importances(
+    store: &mut Store,
+    all_events: &[RatingEvent],
+    last_reset_id: Option<u64>,
+    newly_reverted: &BTreeSet<u64>,
+    affected_nodes: &BTreeSet<u64>,
+) -> Result<(), String> {
+    let epoch_floor = last_reset_id.unwrap_or(0);
+    for &nid in affected_nodes {
+        // Find the earliest rating event in the current epoch (after last reset) that touched `nid`.
+        let mut baseline: Option<f32> = None;
+        for ev in all_events {
+            if ev.rating_id <= epoch_floor {
+                continue;
+            }
+            if ev.record_id == nid {
+                baseline = Some(ev.prev_importance);
+                break;
+            }
+            if ev.correct_id == Some(nid) {
+                if let Some(cp) = ev.correct_prev_importance {
+                    baseline = Some(cp);
+                    break;
+                }
+            }
+        }
+        let Some(mut imp) = baseline else {
+            continue;
+        };
+        for ev in all_events {
+            if ev.rating_id <= epoch_floor || !ev.active || newly_reverted.contains(&ev.rating_id) {
+                continue;
+            }
+            if ev.record_id == nid {
+                if let Ok(d) = verdict_delta(&ev.verdict) {
+                    imp = (imp + d).clamp(0.10, 1.00);
+                }
+            }
+            if ev.correct_id == Some(nid) {
+                imp = (imp + 0.10).clamp(0.10, 1.00);
+            }
+        }
+        if let Ok(Some(mut node)) = store.get_node(nid) {
+            node.importance = imp;
+            store
+                .put_node(&node)
+                .map_err(|e| format!("failed replaying importance on #{nid}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Deterministic, additive, reversible recall-ranking feedback loop (`augmem rate` / MCP `memory_rate`).
@@ -1960,15 +2036,7 @@ pub fn rate_memory(store: &mut Store, req: &RateRequest) -> Result<RateOutcome, 
                 .ok_or_else(|| {
                     "verdict is required for op=rate (useful|wrong|stale|irrelevant)".to_owned()
                 })?;
-            let delta: f32 = match verdict.as_str() {
-                "useful" => 0.08,
-                "wrong" | "stale" | "irrelevant" => -0.12,
-                other => {
-                    return Err(format!(
-                        "invalid verdict '{other}': must be useful, wrong, stale, or irrelevant"
-                    ))
-                }
-            };
+            let delta = verdict_delta(&verdict)?;
             if let Some(note) = req.note.as_deref() {
                 if let Some(kind) = detect_inline_secret(note) {
                     return Err(format!(
@@ -1982,6 +2050,11 @@ pub fn rate_memory(store: &mut Store, req: &RateRequest) -> Result<RateOutcome, 
                 .ok_or_else(|| format!("record #{record_id} not found"))?;
             if target.state != State::Live || target.parent.is_some() {
                 return Err(format!("record #{record_id} is not an active root record"));
+            }
+            if target.organization.as_ref().map(|o| o.project_id()) != pid {
+                return Err(format!(
+                    "cannot rate #{record_id}: target record does not belong to the requested project scope"
+                ));
             }
             let prev_imp = target.importance;
             let new_imp = (prev_imp + delta).clamp(0.10, 1.00);
@@ -1998,6 +2071,11 @@ pub fn rate_memory(store: &mut Store, req: &RateRequest) -> Result<RateOutcome, 
                     .ok_or_else(|| format!("correct_id #{cid} not found"))?;
                 if cnode.state != State::Live || cnode.parent.is_some() {
                     return Err(format!("correct_id #{cid} is not an active root record"));
+                }
+                if cnode.organization.as_ref().map(|o| o.project_id()) != pid {
+                    return Err(format!(
+                        "cannot reference correct_id #{cid}: target record does not belong to the requested project scope"
+                    ));
                 }
                 let c_prev = cnode.importance;
                 let c_new = (c_prev + 0.10).clamp(0.10, 1.00);
@@ -2077,41 +2155,43 @@ pub fn rate_memory(store: &mut Store, req: &RateRequest) -> Result<RateOutcome, 
             })
         }
         "undo" | "reset" => {
-            let events = load_rating_events(store, pid)?;
-            let mut to_revert: Vec<RatingEvent> = if op == "reset" {
-                events.into_iter().filter(|e| e.active).collect()
+            let (all_events, last_reset_id) = load_rating_log(store, pid)?;
+            let to_revert: Vec<RatingEvent> = if op == "reset" {
+                all_events.iter().filter(|e| e.active).cloned().collect()
             } else if let Some(rid) = req.rating_id {
-                let Some(ev) = events.into_iter().find(|e| e.rating_id == rid && e.active) else {
+                let Some(ev) = all_events
+                    .iter()
+                    .find(|e| e.rating_id == rid && e.active)
+                    .cloned()
+                else {
                     return Err(format!("active rating #{rid} not found"));
                 };
                 vec![ev]
             } else {
-                match events.into_iter().rev().find(|e| e.active) {
+                match all_events.iter().rev().find(|e| e.active).cloned() {
                     Some(ev) => vec![ev],
                     None => Vec::new(),
                 }
             };
-            // Revert in reverse chronological order so stacked nudges restore exact original values.
-            to_revert.sort_by_key(|e| std::cmp::Reverse(e.rating_id));
 
             let mut reverted_ids = Vec::new();
+            let mut newly_reverted = BTreeSet::new();
+            let mut affected_nodes = BTreeSet::new();
             for ev in &to_revert {
-                if let Ok(Some(mut n)) = store.get_node(ev.record_id) {
-                    n.importance = ev.prev_importance;
-                    store.put_node(&n).map_err(|e| {
-                        format!("failed restoring importance on #{}: {e}", ev.record_id)
-                    })?;
-                }
-                if let (Some(cid), Some(cprev)) = (ev.correct_id, ev.correct_prev_importance) {
-                    if let Ok(Some(mut cn)) = store.get_node(cid) {
-                        cn.importance = cprev;
-                        store
-                            .put_node(&cn)
-                            .map_err(|e| format!("failed restoring importance on #{cid}: {e}"))?;
-                    }
-                }
                 reverted_ids.push(ev.rating_id);
+                newly_reverted.insert(ev.rating_id);
+                affected_nodes.insert(ev.record_id);
+                if let Some(cid) = ev.correct_id {
+                    affected_nodes.insert(cid);
+                }
             }
+            replay_rating_importances(
+                store,
+                &all_events,
+                last_reset_id,
+                &newly_reverted,
+                &affected_nodes,
+            )?;
 
             let reverted_count = reverted_ids.len();
             let mut log_id = None;
@@ -2711,6 +2791,135 @@ mod tests {
         assert_eq!(reset.reverted_count, 2);
         assert_eq!(reset.active_ratings, 0);
         assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.50).abs() < 1e-5);
+
+        // Regression P1-2 (Astra): selective undo of earlier rating A when later rating B is still active
+        // MUST replay B from original baseline (0.50 -> A +0.08 = 0.58 -> B -0.12 = 0.46 -> undo A => 0.38 -> reset => 0.50 -> C +0.08 => 0.58).
+        let ra = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "rate".into(),
+                record_id: Some(id_a),
+                verdict: Some("useful".into()),
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        let rb = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "rate".into(),
+                record_id: Some(id_a),
+                verdict: Some("wrong".into()),
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.46).abs() < 1e-5);
+        assert!(rb.rating_id.is_some());
+        let undo_a = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "undo".into(),
+                record_id: None,
+                verdict: None,
+                correct_id: None,
+                rating_id: ra.rating_id,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(undo_a.reverted_count, 1);
+        assert_eq!(undo_a.active_ratings, 1);
+        assert!(
+            (st.get_node(id_a).unwrap().unwrap().importance - 0.38).abs() < 1e-5,
+            "selective undo of A must replay remaining active B from baseline 0.50 -> 0.38, got {}",
+            st.get_node(id_a).unwrap().unwrap().importance
+        );
+        let reset2 = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "reset".into(),
+                record_id: None,
+                verdict: None,
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(reset2.active_ratings, 0);
+        assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.50).abs() < 1e-5);
+        let _rc = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "rate".into(),
+                record_id: Some(id_a),
+                verdict: Some("useful".into()),
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.58).abs() < 1e-5);
+
+        // Regression P1-3 (Astra): cross-project and global(None) rating / undo MUST be strictly isolated.
+        assert!(
+            rate_memory(
+                &mut st,
+                &RateRequest {
+                    op: "rate".into(),
+                    record_id: Some(id_a),
+                    verdict: Some("wrong".into()),
+                    correct_id: None,
+                    rating_id: None,
+                    note: None,
+                    project_id: Some("beta".into()),
+                },
+            )
+            .is_err(),
+            "beta must not be able to rate proj_r record"
+        );
+        let global_undo = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "undo".into(),
+                record_id: None,
+                verdict: None,
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            global_undo.reverted_count, 0,
+            "global undo must not touch proj_r ratings"
+        );
+        let proj_inspect = rate_memory(
+            &mut st,
+            &RateRequest {
+                op: "inspect".into(),
+                record_id: None,
+                verdict: None,
+                correct_id: None,
+                rating_id: None,
+                note: None,
+                project_id: Some("proj_r".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(proj_inspect.active_ratings, 1);
 
         let _ = fs::remove_dir_all(&dir);
     }
