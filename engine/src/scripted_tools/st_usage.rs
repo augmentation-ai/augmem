@@ -64,13 +64,10 @@ fn append_event(home: &Path, event: &serde_json::Value) {
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         opts.mode(0o600);
-        // The profile-local event stream is best-effort. On the Linux runtime,
-        // refuse a final symlink atomically and make special files nonblocking;
-        // never let telemetry hang the tool or chmod a FIFO/device/socket.
-        #[cfg(target_os = "linux")]
-        opts.custom_flags(0o400000 | 0o4000); // O_NOFOLLOW | O_NONBLOCK
-        #[cfg(not(target_os = "linux"))]
-        return;
+        // The profile-local event stream is best-effort. Across all Unix targets
+        // (Linux x86_64/aarch64, macOS), refuse a final symlink atomically and
+        // make special files nonblocking using portable libc constants.
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let Ok(mut file) = opts.open(&path) else {
             return;
         };
@@ -247,9 +244,9 @@ mod tests {
     }
 
     #[test]
-    fn unknown_names_and_catalog_are_not_recorded_as_verbs() {
+    fn unknown_names_and_catalog_are_not_recorded_as_tools() {
         let home = scratch();
-        for op in ["catalog", "native_jev_run", "made_up_private_name"] {
+        for op in ["catalog", "native_scripted_run", "made_up_private_name"] {
             let _: Result<(), String> = observe(&home, "run", &Caller::lead(), op, || Observed {
                 result: Err("unknown".into()),
                 outcome: Outcome::Rejected,
@@ -259,7 +256,7 @@ mod tests {
         assert!(!home.join("scripted-tools-usage.jsonl").exists());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn refuses_symlink_without_touching_target_and_keeps_operation_result() {
         use std::os::unix::fs::symlink;

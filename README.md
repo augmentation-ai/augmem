@@ -226,9 +226,10 @@ If you prefer keeping the default container user (`10001:10001`) with a host dir
 | `memory_upkeep` | Deterministic `Supersedes` graph linking + reversible exact-duplicate demotion (never deletes history or touches `pinned`/`skills/*`). |
 | `memory_dm` | Caller-attributed async cross-agent messaging in `dm/<recipient>` (`send` / `inbox`) with SHA-256 content receipts. |
 | `memory_handoff` | Structured cross-session handoff packets in `handoffs/<topic>`. |
-| `memory_sync_repo` | Index a local Git repo's Markdown docs, `SKILL.md` playbooks, and recent git commit digests into memory (zero LLM calls, secret-guarded, project-scoped). |
+| `memory_rate` | Reversible auto-learning recall ratings (`rate`, `undo`, `reset`, `inspect`) with deterministic importance replay and project scoping. |
+| `memory_sync_repo` | Index a local Git repo's Markdown docs, `SKILL.md` playbooks, and recent git commit digests into memory (zero LLM calls, secret-guarded, project-scoped; requires `--mcp-root` or `AUGMEM_MCP_ROOT`). |
 | `scripted_tools_list` | List all 22 deterministic zero-token scripted tools or fetch one tool's JSON input schema. |
-| `scripted_tools_run` | Execute one deterministic zero-token scripted tool (`falsify`, `paired_delta`, `ab_ci`, `mde`, `stats`, `debug.replay`, `debug.diagnose`, `debug.autopsy`, etc.) with SHA-256 input/output receipts. |
+| `scripted_tools_run` | Execute one deterministic zero-token scripted tool (`falsify`, `paired_delta`, `ab_ci`, `mde`, `stats`, `debug.replay`, `debug.diagnose`, `debug.autopsy`, etc.) with SHA-256 input/output receipts (optional `root` file reads require `--mcp-root` / `AUGMEM_MCP_ROOT`). |
 
 **Zero-config dense retrieval:** After running `scripts/fetch-models.sh` (or `scripts/fetch-models.ps1` on Windows), `augmem --mcp --store ~/.augmem/memory.store` automatically finds `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <exe_dir>/models, ./models, ~/.augmem/models]` and runs full hybrid dense + BM25 search with zero environment variables. Optional overrides use `AUGMEM_*` (`AUGMEM_MODELS`, `AUGMEM_ENCODER`, `AUGMEM_MODEL_PATH`, `AUGMEM_TOKENIZER_PATH`, `AUGMEM_DIM`).
 

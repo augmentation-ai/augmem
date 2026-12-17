@@ -1162,9 +1162,14 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
             }
         }
         if !archive_addition.is_empty() {
-            let mut af = OpenOptions::new()
-                .create(true)
-                .append(true)
+            let mut archive_opts = OpenOptions::new();
+            archive_opts.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                archive_opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut af = archive_opts
                 .open(&opts.archive)
                 .map_err(|e| format!("failed opening archive: {e}"))?;
             #[cfg(unix)]

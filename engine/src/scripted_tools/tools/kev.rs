@@ -266,11 +266,11 @@ impl ScriptedTool for KevVerdict {
 }
 
 #[cfg(test)]
-mod verb_tests {
+mod tool_tests {
     use super::*;
     use crate::scripted_tools::tools::tool::Registry;
     #[test]
-    fn verb_matches_the_cli_arm_and_fails_open() {
+    fn tool_matches_the_cli_arm_and_fails_open() {
         let reg = Registry::standard();
         let ctx = Ctx::new(&[]);
         let r = reg

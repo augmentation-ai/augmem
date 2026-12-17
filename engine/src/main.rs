@@ -281,6 +281,26 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
     None
 }
 
+fn arg_value_strict(args: &[String], flag: &str) -> Result<Option<String>, String> {
+    // Distinguish a flag supplied without a value (e.g. trailing `--rating-id`) from
+    // an omitted optional flag so destructive/mutating operations never silently fall
+    // back to a default target.
+    for i in (0..args.len()).rev() {
+        let a = &args[i];
+        if a == flag {
+            return match args.get(i + 1) {
+                Some(val) => Ok(Some(val.clone())),
+                None => Err(format!("{flag} requires a value")),
+            };
+        } else if let Some(rest) = a.strip_prefix(flag) {
+            if let Some(val) = rest.strip_prefix('=') {
+                return Ok(Some(val.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn arg_values(args: &[String], flag: &str) -> Vec<String> {
     args.iter()
         .enumerate()
@@ -5228,6 +5248,14 @@ fn main() {
         // v0.2.0: per-RPC short-lived store flock so multiple local MCP clients
         // (e.g. Claude Code + Cursor + Codex) can stay connected simultaneously.
         "--mcp" => {
+            match arg_value_strict(&args, "--mcp-root") {
+                Ok(Some(root)) => std::env::set_var("AUGMEM_MCP_ROOT", root),
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("augmem --mcp: {e}");
+                    std::process::exit(2);
+                }
+            }
             if let Err(e) = mcp::serve_stdio_path(&store_path, process_key()) {
                 eprintln!(
                     "augmem: cannot open native store at {}: {e}",
@@ -5609,8 +5637,17 @@ fn main() {
 
         // v0.5.0: reversible auto-learning recall rating loop (`augmem rate ...`).
         "rate" => {
+            let opt_str = |flag: &str| -> Option<String> {
+                match arg_value_strict(&args, flag) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("augmem rate: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            };
             let parse_opt_u64 = |flag: &str| -> Option<u64> {
-                match arg_value(&args, flag) {
+                match opt_str(flag) {
                     None => None,
                     Some(raw) => match raw.trim().parse::<u64>() {
                         Ok(n) if n >= 1 => Some(n),
@@ -5623,19 +5660,18 @@ fn main() {
                     },
                 }
             };
-            let op = arg_value(&args, "--op")
+            let op = opt_str("--op")
                 .or_else(|| args.get(1).filter(|a| !a.starts_with('-')).cloned())
                 .unwrap_or_else(|| "rate".into());
             let record_id = parse_opt_u64("--record").or_else(|| parse_opt_u64("--record-id"));
             let req = governance::RateRequest {
                 op,
                 record_id,
-                verdict: arg_value(&args, "--verdict"),
+                verdict: opt_str("--verdict"),
                 correct_id: parse_opt_u64("--correct-id"),
                 rating_id: parse_opt_u64("--rating-id"),
-                note: arg_value(&args, "--note"),
-                project_id: arg_value(&args, "--project")
-                    .or_else(|| arg_value(&args, "--project-id")),
+                note: opt_str("--note"),
+                project_id: opt_str("--project").or_else(|| opt_str("--project-id")),
             };
             let mut st = open_or_die(&store_path);
             match governance::rate_memory(&mut st, &req) {

@@ -524,10 +524,15 @@ fn project_scope_allows(
     if req_norm.is_empty() {
         return true;
     }
+    // When an explicit project scope is provided, require exact normalized project
+    // equality for project-scoped skills (retaining global `skill_project: None`
+    // fallback above). Never fall through to query text or namespace matching on an
+    // explicit project mismatch, or mentioning a sibling project name in a query
+    // leaks that sibling project's skill.
     if let Some(proj) = project_scope {
-        let proj_padded = format!(" {} ", normalize_tokens(proj).join(" "));
-        if padded_contains(&proj_padded, &req_norm) {
-            return true;
+        let proj_norm = normalize_tokens(proj).join(" ");
+        if !proj_norm.is_empty() {
+            return proj_norm == req_norm;
         }
     }
     if let Some(ns) = ns_scope {
@@ -1147,6 +1152,22 @@ mod tests {
         assert_eq!(hits_a.len(), 1);
         assert_eq!(hits_a[0].id, id_a);
         assert_eq!(hits_a[0].prompt_name, "skill_diagnosing-bugs@alpha");
+
+        // Regression: explicitly selecting project "alpha" MUST NEVER leak project "beta"'s skill
+        // even when the query mentions "beta" verbatim.
+        let hits_a_mentions_beta = match_store_skills(
+            &st,
+            "diagnose a regression in the beta release",
+            Some("alpha"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(hits_a_mentions_beta.len(), 1);
+        assert_eq!(hits_a_mentions_beta[0].id, id_a);
+        assert_eq!(
+            hits_a_mentions_beta[0].prompt_name,
+            "skill_diagnosing-bugs@alpha"
+        );
 
         let hits_b = match_store_skills(&st, "diagnose a regression", Some("beta"), None).unwrap();
         assert_eq!(hits_b.len(), 1);

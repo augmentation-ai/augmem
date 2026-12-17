@@ -4,6 +4,7 @@
 //! re-verified through /proc/self/fd to still live under the root (closes the check-then-open race).
 use std::fs::OpenOptions;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -85,7 +86,7 @@ pub fn resolve_in(
     if path.is_empty() || path.contains('\0') || path.chars().count() > 4096 {
         return Err(JailErr::Policy("bad_path", "empty/NUL/too long"));
     }
-    let p = if path.starts_with('/') {
+    let p = if Path::new(path).is_absolute() {
         PathBuf::from(path)
     } else {
         cwd.join(path)
@@ -143,8 +144,8 @@ pub fn open_read(
 ) -> Result<(std::fs::File, u64), JailErr> {
     let mut o = OpenOptions::new();
     o.read(true);
-    #[cfg(target_os = "linux")]
-    o.custom_flags(0o400000 | 0o4000); // O_NOFOLLOW | O_NONBLOCK
+    #[cfg(unix)]
+    o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let f = o.open(real).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             JailErr::NotFound
@@ -153,13 +154,18 @@ pub fn open_read(
         }
     })?;
     let md = f.metadata().map_err(|e| JailErr::Runtime(e.to_string()))?;
-    let ft = md.file_type();
-    if !md.is_file()
-        || ft.is_fifo()
-        || ft.is_socket()
-        || ft.is_char_device()
-        || ft.is_block_device()
-    {
+    let is_special = {
+        #[cfg(unix)]
+        {
+            let ft = md.file_type();
+            ft.is_fifo() || ft.is_socket() || ft.is_char_device() || ft.is_block_device()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    if !md.is_file() || is_special {
         return Err(JailErr::Policy("not_regular", "not a regular file"));
     }
     #[cfg(target_os = "linux")]

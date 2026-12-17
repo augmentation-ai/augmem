@@ -1,4 +1,4 @@
-//! VB2 / VERB1 recovered contract: the allowlisted PURE (read-only) ScriptedTools op registry. std + serde_json + sha2 only.
+//! ScriptedTools contract: the allowlisted PURE (read-only) ScriptedTools op registry. std + serde_json + sha2 only.
 //!
 //! Every op has a schema (hx::schema subset, `additionalProperties:false`), a permission (`Open` or `LeadOnly`, the latter where
 //! the op reads sensitive state), and returns a bounded result plus a receipt (args/output sha256, sizes, caller role). Ops take
@@ -330,7 +330,7 @@ pub fn describe() -> Value {
     )
 }
 
-/// Compact listing for `native_verbs` (name, permission, family); full schemas come from `native_jev_*` with op=catalog.
+/// Compact listing for `scripted_tools_list` (name, permission, family); full schemas come from `scripted_tools_list` with a tool name.
 pub fn summary() -> Value {
     Value::Array(
         catalog()

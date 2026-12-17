@@ -1,6 +1,6 @@
 //! VB2: the crate-independent wiring layer for the ScriptedTools ops: profile settings, the Proteus shared-tools organ interface (FOLD1),
 //! a jailed fixture reader for the CLI, and `doctor` (known-answer vectors, the runtime proof for `augmem scripted_tools doctor`).
-//! std + serde_json only. The crate-bound glue (hx tool registration, engine HTTP sink, chanstore room sender, CLI) is jev_glue.rs.
+//! std + serde_json only. The crate-bound glue (tool registration, engine HTTP sink, room sender, CLI) is in mcp.rs / main.rs.
 use crate::scripted_tools::st_finding::{ns_allowed, room_name_ok, NAMESPACE_BASE};
 use crate::scripted_tools::st_ops::{self as ops, Caller, OpErr, Perm};
 use serde_json::{json, Value};
@@ -61,22 +61,22 @@ impl Settings {
 
 // ---------------------------------------------------------------------------------------------- Proteus shared-tools organ (FOLD1)
 #[derive(Debug, Clone)]
-pub struct JevScriptedTool {
+pub struct OrganScriptedTool {
     pub name: &'static str,
     pub organ: &'static str,
     pub write: bool,
     pub help: &'static str,
 }
 #[derive(Debug, Clone)]
-pub enum JevErr {
+pub enum OrganErr {
     Refused(String),
     Failed(String),
 }
 /// The organ surface is read class and least-privilege: it runs as `child.proteus`, so lead-only ops are neither listed nor runnable.
-pub fn organ_catalog() -> Vec<JevScriptedTool> {
+pub fn organ_catalog() -> Vec<OrganScriptedTool> {
     vec![
-        JevScriptedTool { name: "scripted_tools.list", organ: "scripted_tools", write: false, help: "scripted_tools.list: the allowlisted PURE ScriptedTools ops this organ may run (open permission only; no live reads, no writes)" },
-        JevScriptedTool { name: "scripted_tools.run", organ: "scripted_tools", write: false, help: "scripted_tools.run NAME JSON: run one open pure ScriptedTools op (stats, delta, judgecal, armplan, knobs, srsknobs, srs_due) on a snapshot argument" },
+        OrganScriptedTool { name: "scripted_tools.list", organ: "scripted_tools", write: false, help: "scripted_tools.list: the allowlisted PURE ScriptedTools ops this organ may run (open permission only; no live reads, no writes)" },
+        OrganScriptedTool { name: "scripted_tools.run", organ: "scripted_tools", write: false, help: "scripted_tools.run NAME JSON: run one open pure ScriptedTools op (stats, delta, judgecal, armplan, knobs, srsknobs, srs_due) on a snapshot argument" },
     ]
 }
 pub fn organ_owns(tool: &str) -> bool {
@@ -89,29 +89,29 @@ pub fn open_names() -> Vec<&'static str> {
         .map(|s| s.name)
         .collect()
 }
-pub fn organ_call(tool: &str, args: &[String]) -> Result<String, JevErr> {
+pub fn organ_call(tool: &str, args: &[String]) -> Result<String, OrganErr> {
     match tool {
         "scripted_tools.list" => Ok(open_names().join(", ")),
         "scripted_tools.run" => {
             let name = args
                 .first()
-                .ok_or_else(|| JevErr::Refused("need NAME".into()))?;
+                .ok_or_else(|| OrganErr::Refused("need NAME".into()))?;
             let text = args
                 .get(1)
-                .ok_or_else(|| JevErr::Refused("need JSON args".into()))?;
+                .ok_or_else(|| OrganErr::Refused("need JSON args".into()))?;
             let a: Value = serde_json::from_str(text)
-                .map_err(|e| JevErr::Refused(format!("args are not JSON: {e}")))?;
+                .map_err(|e| OrganErr::Refused(format!("args are not JSON: {e}")))?;
             match ops::run(name, &a, &Caller::child("proteus")) {
                 Ok(r) => {
                     Ok(json!({"op": r.op, "result": r.result, "receipt": r.receipt}).to_string())
                 }
                 Err(e @ OpErr::TooLarge(_)) => {
-                    Err(JevErr::Failed(format!("{}: {}", e.code(), e.detail())))
+                    Err(OrganErr::Failed(format!("{}: {}", e.code(), e.detail())))
                 }
-                Err(e) => Err(JevErr::Refused(format!("{}: {}", e.code(), e.detail()))),
+                Err(e) => Err(OrganErr::Refused(format!("{}: {}", e.code(), e.detail()))),
             }
         }
-        other => Err(JevErr::Refused(format!(
+        other => Err(OrganErr::Refused(format!(
             "{other} is not a scripted_tools tool"
         ))),
     }

@@ -382,7 +382,9 @@ pub mod flock_ledger {
     use serde::{Deserialize, Serialize};
     use std::fs::{self, File, OpenOptions};
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
+    #[cfg(unix)]
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -486,7 +488,10 @@ pub mod flock_ledger {
     impl std::error::Error for LedgerError {}
 
     pub struct FlockGuard {
+        #[cfg(unix)]
         file: File,
+        #[cfg(not(unix))]
+        _file: File,
     }
 
     impl FlockGuard {
@@ -496,29 +501,36 @@ pub mod flock_ledger {
                 fs::create_dir_all(parent).map_err(|e| LedgerError::Io(e.to_string()))?;
                 refuse_symlink(parent)?;
             }
-            let file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
+            let mut opts = OpenOptions::new();
+            opts.create(true).read(true).write(true);
+            #[cfg(unix)]
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            let file = opts
                 .open(lock_path)
                 .map_err(|e| LedgerError::Io(e.to_string()))?;
-            let fd = file.as_raw_fd();
-            loop {
-                let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
-                if rc == 0 {
-                    return Ok(Self { file });
+            #[cfg(unix)]
+            {
+                let fd = file.as_raw_fd();
+                loop {
+                    let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
+                    if rc == 0 {
+                        return Ok(Self { file });
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    return Err(LedgerError::Io(format!("flock(LOCK_EX) failed: {err}")));
                 }
-                let err = std::io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                return Err(LedgerError::Io(format!("flock(LOCK_EX) failed: {err}")));
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(Self { _file: file })
             }
         }
     }
 
+    #[cfg(unix)]
     impl Drop for FlockGuard {
         fn drop(&mut self) {
             let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
@@ -607,9 +619,11 @@ pub mod flock_ledger {
             if !self.ledger_path.exists() {
                 return Ok((Vec::new(), Vec::new()));
             }
-            let f = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
+            let mut read_opts = OpenOptions::new();
+            read_opts.read(true);
+            #[cfg(unix)]
+            read_opts.custom_flags(libc::O_NOFOLLOW);
+            let f = read_opts
                 .open(&self.ledger_path)
                 .map_err(|e| LedgerError::Io(e.to_string()))?;
             let bytes = std::io::read_to_string(f)
@@ -722,11 +736,11 @@ pub mod flock_ledger {
             ));
             refuse_symlink(&tmp_path)?;
 
-            let mut tmp = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
+            let mut tmp_opts = OpenOptions::new();
+            tmp_opts.create_new(true).write(true);
+            #[cfg(unix)]
+            tmp_opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            let mut tmp = tmp_opts
                 .open(&tmp_path)
                 .map_err(|e| LedgerError::Io(e.to_string()))?;
             let write_res = (|| -> std::io::Result<()> {
@@ -743,6 +757,7 @@ pub mod flock_ledger {
                 let _ = fs::remove_file(&tmp_path);
                 return Err(LedgerError::Io(e.to_string()));
             }
+            #[cfg(unix)]
             fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
                 .map_err(|e| LedgerError::Io(e.to_string()))?;
             if let Err(e) = fs::rename(&tmp_path, &self.ledger_path) {

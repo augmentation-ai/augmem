@@ -122,7 +122,42 @@ pub fn slugify(raw: &str) -> String {
     }
 }
 
-/// Strict HTTPS-only remote validation: refuses `file://`, `ssh://`, `ext::`, `-` flags, etc.
+fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (64..=127).contains(&o[1])) // RFC 6598 shared address space /10
+                || (o[0] == 192 && o[1] == 0 && (o[2] == 0 || o[2] == 2))
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // Benchmark 198.18.0.0/15
+                || o[0] >= 240
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_non_public_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
+                || (seg[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
+                || (seg[0] & 0xffc0) == 0xfec0 // Deprecated site-local fec0::/10
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8) // Documentation 2001:db8::/32
+        }
+    }
+}
+
+/// Strict HTTPS-only remote validation: refuses `file://`, `ssh://`, `ext::`, `-` flags,
+/// bracketed IPv6 / IPv4-mapped loopback/private ranges, RFC 1918, CGNAT, link-local,
+/// ULA, authority confusion (`?`/`#`), and hostnames resolving to non-public IPs.
 pub fn validate_remote_https_url(url: &str) -> Result<String, String> {
     let u = url.trim();
     if u.is_empty() || u.len() > 512 {
@@ -137,19 +172,86 @@ pub fn validate_remote_https_url(url: &str) -> Result<String, String> {
         return Err("only https:// remote repository URLs are permitted".into());
     }
     let rest = &u["https://".len()..];
-    let host = rest.split('/').next().unwrap_or("");
-    if host.is_empty() || host.contains('@') || host.contains("..") {
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority.contains("..")
+    {
         return Err("remote URL host must not contain credentials or traversal".into());
     }
-    // Block loopback and link-local literals for SSRF defense.
-    let host_no_port = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
-    if matches!(host_no_port.as_str(), "localhost" | "127.0.0.1" | "::1")
-        || host_no_port.starts_with("127.")
-        || host_no_port.starts_with("169.254.")
-        || host_no_port.starts_with("10.")
-        || host_no_port.starts_with("192.168.")
+    let (host_raw, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some(close_idx) = after_open.find(']') else {
+            return Err("remote URL contains malformed bracketed IPv6 host".into());
+        };
+        let ipv6 = &after_open[..close_idx];
+        let tail = &after_open[close_idx + 1..];
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err("remote URL contains malformed IPv6 authority".into());
+        };
+        (ipv6, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err("remote URL IPv6 literal must be bracketed".into());
+        }
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    let port: u16 = match port_opt {
+        None => 443,
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("remote URL port must be numeric".into());
+            }
+            let n = p
+                .parse::<u16>()
+                .map_err(|_| "remote URL port out of range".to_string())?;
+            if n == 0 {
+                return Err("remote URL port must be non-zero".into());
+            }
+            n
+        }
+    };
+    let host_lc = host_raw.trim_end_matches('.').to_ascii_lowercase();
+    if host_lc.is_empty()
+        || host_lc == "localhost"
+        || host_lc.ends_with(".localhost")
+        || host_lc.ends_with(".local")
+        || host_lc.ends_with(".internal")
     {
         return Err("remote URL refuses loopback or private network hosts".into());
+    }
+    if let Ok(ip) = host_lc.parse::<std::net::IpAddr>() {
+        if is_non_public_ip(ip) {
+            return Err("remote URL refuses loopback or private network hosts".into());
+        }
+    } else {
+        // Also reject numeric shorthand IPv4 literals (e.g. `2130706433` or `0x7f000001`).
+        if host_lc.bytes().all(|b| b.is_ascii_digit())
+            || host_lc.starts_with("0x")
+            || host_lc.starts_with("0X")
+        {
+            return Err("remote URL refuses numeric IP shorthand".into());
+        }
+        // Best-effort DNS resolution check: if the hostname resolves in this environment
+        // and ANY returned address is non-public, refuse immediately.
+        use std::net::ToSocketAddrs;
+        if let Ok(addrs) = (host_lc.as_str(), port).to_socket_addrs() {
+            for sa in addrs {
+                if is_non_public_ip(sa.ip()) {
+                    return Err(
+                        "remote URL hostname resolves to a loopback or private network address"
+                            .into(),
+                    );
+                }
+            }
+        }
     }
     Ok(u.to_owned())
 }
@@ -391,9 +493,16 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
             unix_now()
         ));
         let status = Command::new("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
             .args([
                 "-c",
                 "core.symlinks=false",
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.https.allow=always",
+                "-c",
+                "http.followRedirects=false",
                 "clone",
                 "--depth",
                 "1",
@@ -491,8 +600,54 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
     let mut used_ns: BTreeSet<String> = BTreeSet::new();
 
     for (rel, blob) in &entries {
-        let full = repo_dir.join(rel);
-        let Ok(meta) = fs::symlink_metadata(&full) else {
+        // Walk every relative path component from repo_dir and refuse any intermediate
+        // or leaf symlink before reading so a tracked directory swapped to a symlink
+        // can never escape repo_dir.
+        let mut cursor = repo_dir.clone();
+        let mut component_ok = true;
+        for comp in Path::new(rel).components() {
+            match comp {
+                std::path::Component::Normal(part) => {
+                    cursor.push(part);
+                    match fs::symlink_metadata(&cursor) {
+                        Ok(m) if !m.file_type().is_symlink() => {}
+                        _ => {
+                            component_ok = false;
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    component_ok = false;
+                    break;
+                }
+            }
+        }
+        if !component_ok {
+            skipped_non_regular += 1;
+            continue;
+        }
+        let full = cursor;
+        let Ok(canon_full) = full.canonicalize() else {
+            skipped_non_regular += 1;
+            continue;
+        };
+        if !canon_full.starts_with(&repo_dir) {
+            skipped_non_regular += 1;
+            continue;
+        }
+        let mut open_opts = fs::OpenOptions::new();
+        open_opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open_opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let Ok(mut f) = open_opts.open(&full) else {
+            skipped_non_regular += 1;
+            continue;
+        };
+        let Ok(meta) = f.metadata() else {
             skipped_non_regular += 1;
             continue;
         };
@@ -500,10 +655,13 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
             skipped_non_regular += 1;
             continue;
         }
-        let Ok(bytes) = fs::read(&full) else {
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        if std::io::Read::read_to_end(&mut f, &mut bytes).is_err()
+            || bytes.len() as u64 > MAX_FILE_BYTES
+        {
             skipped_non_regular += 1;
             continue;
-        };
+        }
         let Ok(text) = String::from_utf8(bytes) else {
             skipped_non_regular += 1;
             continue;
@@ -858,6 +1016,111 @@ mod tests {
         assert_eq!(beta.commits_saved, 1);
         assert_eq!(beta.skipped_unchanged, 0);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_remote_https_url_blocks_ipv6_private_and_authority_ssrf() {
+        let rfc1918_a = format!("https://{}.{}.{}.{}/org/repo", 172, 16, 0, 1);
+        let rfc1918_b = format!("https://{}.{}.{}.{}/org/repo", 172, 31, 255, 254);
+        let rfc6598 = format!("https://{}.{}.{}.{}/org/repo", 100, 64, 0, 1);
+        for bad in [
+            "https://[::1]/org/repo",
+            "https://[::ffff:127.0.0.1]/org/repo",
+            "https://[fe80::1]/org/repo",
+            "https://[fc00::1]/org/repo",
+            rfc1918_a.as_str(),
+            rfc1918_b.as_str(),
+            "https://0.0.0.0/org/repo",
+            rfc6598.as_str(),
+            "https://localhost./org/repo",
+            "https://sub.localhost/org/repo",
+            "https://localhost?foo/bar",
+            "https://127.0.0.1#frag",
+            "https://2130706433/org/repo",
+            "https://0x7f000001/org/repo",
+            "http://github.com/augmentation-ai/augmem",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_remote_https_url(bad).is_err(),
+                "SSRF url must be refused: {bad}"
+            );
+        }
+        assert!(validate_remote_https_url("https://github.com/augmentation-ai/augmem").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_repo_refuses_intermediate_directory_symlink_escape() {
+        let root = std::env::temp_dir().join(format!(
+            "augmem-wiki-symlink-escape-{}-{}",
+            std::process::id(),
+            unix_now()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        let repo = root.join("repo");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        fs::write(
+            outside.join("guide.md"),
+            "# Secret Outside\nDO_NOT_READ_OUTSIDE_REPO\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("docs/guide.md"),
+            "# Safe Inside\nInside repo content.\n",
+        )
+        .unwrap();
+
+        let git = |args: &[&str]| {
+            let st = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {:?} failed", args);
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "initial"]);
+
+        // Replace tracked docs/ dir in working tree with a symlink to outside/.
+        fs::remove_dir_all(repo.join("docs")).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("docs")).unwrap();
+
+        let mut store = Store::open_native(&root.join("store")).unwrap();
+        let rep = sync_repo(
+            &mut store,
+            &SyncRepoOptions {
+                source: repo.to_string_lossy().into_owned(),
+                name: Some("escape-test".into()),
+                project_id: None,
+                core_only: false,
+                git_log_limit: 0,
+                dry_run: false,
+                allow_remote_https: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.sections_saved, 0);
+        assert_eq!(rep.skipped_non_regular, 1);
+        let mut leaked = false;
+        store
+            .for_each_node_strict(&mut |n| {
+                if n.content.contains("DO_NOT_READ_OUTSIDE_REPO") {
+                    leaked = true;
+                }
+                true
+            })
+            .unwrap();
+        assert!(!leaked, "outside symlinked file must never be stored");
         let _ = fs::remove_dir_all(&root);
     }
 }
