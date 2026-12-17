@@ -1661,13 +1661,13 @@ fn proteus_organ_is_read_class_least_privilege_and_refuses_what_it_should() {
         ),
     ] {
         match organ_call("scripted_tools.run", &args) {
-            Err(JevErr::Refused(m)) => assert!(m.contains(why), "{m} should mention {why}"),
+            Err(OrganErr::Refused(m)) => assert!(m.contains(why), "{m} should mention {why}"),
             other => panic!("{args:?}: {other:?}"),
         }
     }
     assert!(matches!(
         organ_call("scripted_tools.nope", &[]),
-        Err(JevErr::Refused(_))
+        Err(OrganErr::Refused(_))
     ));
 }
 #[test]
@@ -1746,7 +1746,7 @@ fn summary_is_compact_and_matches_the_catalog() {
     assert_eq!(s.as_array().unwrap().len(), names().len());
     assert!(
         s.to_string().len() < 2000 && describe().to_string().len() > 5000,
-        "native_verbs gets the summary, the tool gets the schemas"
+        "scripted_tools_list gets the summary, the schema lookup gets the schemas"
     );
     assert_eq!(
         s[4],

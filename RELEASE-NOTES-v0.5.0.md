@@ -10,6 +10,7 @@
 
 ### 1. Bundled Custom LoRA Adapter & Production Retrieval Profile
 - Ships `adapters/augmem-t11-adapter.safetensors` (`2.3 MiB`, 24 `F32` tensors, zero embedded metadata/text strings, SHA-256 `f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e`) directly in the repository, OCI image, and release bundle. See `MODELS.md` for provenance disclosure (the original training corpus is not published in-repo; disable anytime with `AUGMEM_NO_ADAPTER=1` to evaluate base `nomic-embed-text-v1.5` alone, or override with `AUGMEM_NOMIC_ADAPTER`).
+- **Upgrading from `v0.4.x`:** Existing stores encoded without the adapter either run `augmem encode --store ~/.augmem/memory.store --force` once to upgrade vectors into the `v0.5.0` adapter era, or set `AUGMEM_NO_ADAPTER=1` to keep the `v0.4.x` era. MCP `memory_save` guards against mixed-era writes automatically.
 - Pass `--profile production` (or `AUGMEM_PROFILE=production`) to activate the full production multi-lane retrieval defaults (`BM25 k1=0.8`/`b=0.5`, temporal lanes, S2 guard & pool 200, window filtering, V3 evidence gate & receipts, and KaLM doc windowing) without overriding explicit user env vars.
 
 ### 2. Git & GitHub Wiki-in-Memory (`augmem sync-repo` / MCP `memory_sync_repo`)

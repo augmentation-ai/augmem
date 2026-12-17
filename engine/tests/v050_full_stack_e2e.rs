@@ -37,9 +37,18 @@ struct McpClient {
 
 impl McpClient {
     fn spawn(store_dir: &Path) -> Self {
-        let mut child = Command::new(augmem_bin())
-            .args(["--mcp", "--store"])
-            .arg(store_dir)
+        Self::spawn_with_mcp_root(store_dir, None)
+    }
+
+    fn spawn_with_mcp_root(store_dir: &Path, mcp_root: Option<&Path>) -> Self {
+        let mut cmd = Command::new(augmem_bin());
+        cmd.args(["--mcp", "--store"]).arg(store_dir);
+        if let Some(root) = mcp_root {
+            cmd.arg("--mcp-root").arg(root);
+        } else {
+            cmd.env_remove("AUGMEM_MCP_ROOT");
+        }
+        let mut child = cmd
             .env_remove("AUGVAULT_SOCKET")
             .env_remove("AUGMEM_ACL")
             .stdin(Stdio::piped())
@@ -316,7 +325,47 @@ fn mcp_full_stack_tools_governance_wiki_and_scripted_tools_roundtrip() {
     let repo = dir.join("mcp-repo");
     init_sample_git_repo(&repo);
 
-    let mut mcp = McpClient::spawn(&store);
+    // First verify fail-closed MCP root confinement when --mcp-root / AUGMEM_MCP_ROOT is unset.
+    {
+        let mut unrooted = McpClient::spawn(&store);
+        let denied_sync = unrooted.call(
+            "tools/call",
+            json!({
+                "name": "memory_sync_repo",
+                "arguments": {"path": repo.to_string_lossy(), "name": "mcp-repo"}
+            }),
+        );
+        assert_eq!(
+            denied_sync["error"]["code"], -32602,
+            "memory_sync_repo must refuse without --mcp-root/AUGMEM_MCP_ROOT: {denied_sync}"
+        );
+        let denied_root = unrooted.call(
+            "tools/call",
+            json!({
+                "name": "scripted_tools_run",
+                "arguments": {"op": "stats", "root": "/etc", "args": {}}
+            }),
+        );
+        assert_eq!(
+            denied_root["error"]["code"], -32602,
+            "scripted_tools_run caller root must refuse without --mcp-root/AUGMEM_MCP_ROOT: {denied_root}"
+        );
+    }
+
+    let mut mcp = McpClient::spawn_with_mcp_root(&store, Some(&dir));
+
+    // Caller root outside configured --mcp-root MUST be refused with -32602.
+    let outside_root = mcp.call(
+        "tools/call",
+        json!({
+            "name": "scripted_tools_run",
+            "arguments": {"op": "stats", "root": "/etc", "args": {}}
+        }),
+    );
+    assert_eq!(
+        outside_root["error"]["code"], -32602,
+        "scripted_tools_run root outside --mcp-root must be refused: {outside_root}"
+    );
 
     // 1. memory_pin + memory_decide + conflict guard
     let pin = mcp.call(
@@ -490,11 +539,32 @@ fn mcp_production_profile_releases_flock_between_rpcs_and_cli_rejects_bad_rating
     ]);
     assert!(seeded.status.success());
 
-    // Regression P2: malformed --rating-id MUST exit 2 instead of silently undoing latest.
+    // Regression P2: malformed --rating-id AND trailing --rating-id without value MUST exit 2
+    // without mutating an active rating.
+    let rated = run_cli(&[
+        "rate",
+        "--op",
+        "rate",
+        "--record",
+        "1",
+        "--verdict",
+        "useful",
+        "--project",
+        "alpha",
+        "--store",
+        &store.to_string_lossy(),
+    ]);
+    assert!(
+        rated.status.success(),
+        "initial rate failed: {}",
+        String::from_utf8_lossy(&rated.stderr)
+    );
     let bad_rate = run_cli(&[
         "rate",
         "--op",
         "undo",
+        "--project",
+        "alpha",
         "--rating-id",
         "oops",
         "--store",
@@ -505,6 +575,39 @@ fn mcp_production_profile_releases_flock_between_rpcs_and_cli_rejects_bad_rating
         Some(2),
         "malformed --rating-id must exit 2, stderr={}",
         String::from_utf8_lossy(&bad_rate.stderr)
+    );
+    let trailing_flag = run_cli(&[
+        "rate",
+        "--op",
+        "undo",
+        "--project",
+        "alpha",
+        "--store",
+        &store.to_string_lossy(),
+        "--rating-id",
+    ]);
+    assert_eq!(
+        trailing_flag.status.code(),
+        Some(2),
+        "trailing --rating-id with no value must exit 2, stderr={}",
+        String::from_utf8_lossy(&trailing_flag.stderr)
+    );
+    let inspect_after = run_cli(&[
+        "rate",
+        "--op",
+        "inspect",
+        "--record",
+        "1",
+        "--project",
+        "alpha",
+        "--store",
+        &store.to_string_lossy(),
+    ]);
+    assert!(inspect_after.status.success());
+    let inspect_json: Value = serde_json::from_slice(&inspect_after.stdout).unwrap();
+    assert_eq!(
+        inspect_json["active_ratings"], 1,
+        "trailing --rating-id must NOT have reverted the active rating: {inspect_json}"
     );
 
     // Regression P1-1: spawn `--mcp --profile production` (enabling RECALL_FEEDBACK=1 + FSRS=1)

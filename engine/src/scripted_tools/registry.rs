@@ -1,5 +1,5 @@
 //! One catalog over both registries: the 15 snapshot ops (st_ops, with their permissions and 42 tests) and the scripted-tools tools
-//! (falsify, autopsy, paired_delta, ab_ci, mde, kev_verdict, forge_suggest). This is what v2's `native_jev_run` did (it ran both pure
+//! (falsify, autopsy, paired_delta, ab_ci, mde, kev_verdict, forge_suggest). This backs `scripted_tools_run` across both pure
 //! registries); the two keep their own allowlists, so the v2 tests that pin the 15-op catalog still hold as written.
 use crate::scripted_tools::st_ops::{
     self as ops, canon, sha_hex, Caller, OpErr, OpRun, MAX_ARGS_BYTES, MAX_OUT_BYTES,
@@ -173,7 +173,7 @@ mod tests {
         Caller::lead()
     }
     #[test]
-    fn one_catalog_lists_every_verb_once() {
+    fn one_catalog_lists_every_tool_once() {
         let n = names();
         assert_eq!(n.len(), 22, "{n:?}");
         let set: std::collections::BTreeSet<&String> = n.iter().collect();
@@ -197,7 +197,7 @@ mod tests {
         assert!(names().iter().all(|n| schema(n).is_some()));
     }
     #[test]
-    fn stats_verbs_get_a_receipt_a_finding_and_a_refusal_path_like_the_snapshot_ops() {
+    fn stats_tools_get_a_receipt_a_finding_and_a_refusal_path_like_the_snapshot_ops() {
         let ctx = Ctx::new(&[]);
         let a: String = (0..10)
             .map(|i| format!("s1\t{i}\t{}\tA\n", [1, 0, 3, 0, 9, 0, 2, 0, 0, 5][i]))

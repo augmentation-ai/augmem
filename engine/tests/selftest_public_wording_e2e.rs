@@ -38,6 +38,36 @@ fn selftest_stdout_and_stderr_emit_zero_forbidden_public_terms() {
             "augmem selftest emitted forbidden public term {term:?}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
+
+    // Also verify `augmem tools list` and `augmem tools describe` emit zero internal terms.
+    for sub in ["list", "describe"] {
+        let tout = Command::new(augmem_bin())
+            .args(["tools", sub])
+            .output()
+            .expect("run augmem tools");
+        assert!(tout.status.success(), "augmem tools {sub} failed");
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&tout.stdout),
+            String::from_utf8_lossy(&tout.stderr)
+        );
+        for term in [
+            concat!("sub", "strate"),
+            concat!("ve", "rb"),
+            concat!("ve", "rbs"),
+            concat!("j", "ev"),
+            concat!("zita", "del"),
+        ] {
+            let has_tok = text
+                .to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .any(|tok| tok == term);
+            assert!(
+                !has_tok,
+                "augmem tools {sub} emitted forbidden public token {term:?}"
+            );
+        }
+    }
 }
 
 fn contains_word_ci(haystack: &str, needle: &str) -> bool {

@@ -432,27 +432,16 @@ fn authorize_method(method: &str, p: &Value) -> Result<(), RpcError> {
                     "memory_context"
                         | "memory_query"
                         | "memory_save"
-                        | "memory_bootstrap"
-                        | "memory_decide"
-                        | "memory_pin"
-                        | "memory_board"
-                        | "memory_upkeep"
-                        | "memory_dm"
-                        | "memory_handoff"
-                        | "memory_rate"
-                        | "memory_sync_repo"
                         | "scripted_tools_list"
-                        | "scripted_tools_run"
                         | "prompts/list"
                         | "prompts/get"
-                        | "vault_use"
                 )
             {
                 Ok(())
             } else {
                 Err(rpc_error(
                     -32003,
-                    "operator principal required for this legacy method",
+                    "operator principal required for this method when AUGMEM_ACL=1",
                 ))
             }
         }
@@ -728,8 +717,15 @@ fn tools_call(
         "memory_sync_repo" => {
             authorize_method(name, &args)?;
             let path = str_param(&args, "path")?;
+            let allowed_roots = configured_mcp_roots().ok_or_else(|| {
+                rpc_error(
+                    INVALID_PARAMS,
+                    "memory_sync_repo over MCP requires server-configured --mcp-root or AUGMEM_MCP_ROOT",
+                )
+            })?;
+            let checked = resolve_within_mcp_roots(&path, &allowed_roots, "memory_sync_repo path")?;
             let opts = crate::wiki_sync::SyncRepoOptions {
-                source: path,
+                source: checked.to_string_lossy().into_owned(),
                 name: args.get("name").and_then(Value::as_str).map(str::to_owned),
                 project_id: args
                     .get("project_id")
@@ -775,11 +771,21 @@ fn tools_call(
             authorize_method(name, &args)?;
             let op = str_param(&args, "op")?;
             let tool_args = args.get("args").cloned().unwrap_or_else(|| json!({}));
-            let roots: Vec<std::path::PathBuf> = args
-                .get("root")
-                .and_then(Value::as_str)
-                .map(|r| vec![std::path::PathBuf::from(r)])
-                .unwrap_or_default();
+            let configured = configured_mcp_roots();
+            let roots: Vec<std::path::PathBuf> = match args.get("root").and_then(Value::as_str) {
+                Some(requested) => {
+                    let allowed = configured.ok_or_else(|| {
+                        rpc_error(
+                            INVALID_PARAMS,
+                            "scripted_tools_run file-path root requires server-configured --mcp-root or AUGMEM_MCP_ROOT",
+                        )
+                    })?;
+                    let checked =
+                        resolve_within_mcp_roots(requested, &allowed, "scripted_tools_run root")?;
+                    vec![checked]
+                }
+                None => configured.unwrap_or_default(),
+            };
             let ctx = crate::scripted_tools::tools::Ctx::new(&roots);
             let who = crate::scripted_tools::st_ops::Caller::lead();
             match crate::scripted_tools::registry::run(&op, &tool_args, &who, &ctx) {
@@ -1324,7 +1330,66 @@ fn memory_save(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError> 
 enum SaveEncoding {
     Complete,
     Partial { missing: usize, total: usize },
+    EraMismatch { existing: String, active: String },
     Lexical,
+}
+
+fn configured_mcp_roots() -> Option<Vec<std::path::PathBuf>> {
+    let raw = std::env::var_os("AUGMEM_MCP_ROOT")?;
+    let mut out = Vec::new();
+    for entry in std::env::split_paths(&raw) {
+        if entry.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(canon) = std::fs::canonicalize(&entry) {
+            // Refuse filesystem root itself as a blanket MCP sandbox root.
+            if canon.is_dir() && canon.parent().is_some() {
+                out.push(canon);
+            }
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn resolve_within_mcp_roots(
+    requested: &str,
+    allowed_roots: &[std::path::PathBuf],
+    label: &str,
+) -> Result<std::path::PathBuf, RpcError> {
+    let trimmed = requested.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(rpc_error(
+            INVALID_PARAMS,
+            format!("{label} must be non-empty"),
+        ));
+    }
+    let p = std::path::Path::new(trimmed);
+    let meta = std::fs::symlink_metadata(p).map_err(|_| {
+        rpc_error(
+            INVALID_PARAMS,
+            format!("{label} is not a readable directory"),
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(rpc_error(
+            INVALID_PARAMS,
+            format!("{label} must be a real non-symlink directory"),
+        ));
+    }
+    let canon = std::fs::canonicalize(p)
+        .map_err(|_| rpc_error(INVALID_PARAMS, format!("cannot canonicalize {label}")))?;
+    if allowed_roots.iter().any(|root| canon.starts_with(root)) {
+        Ok(canon)
+    } else {
+        Err(rpc_error(
+            INVALID_PARAMS,
+            format!("{label} is outside server-configured AUGMEM_MCP_ROOT"),
+        ))
+    }
 }
 
 fn save_reply(id: u64, result: Result<SaveEncoding, String>) -> Value {
@@ -1336,6 +1401,14 @@ fn save_reply(id: u64, result: Result<SaveEncoding, String>) -> Value {
         Ok(SaveEncoding::Partial { missing, total }) => json!({
             "id": id, "encoding": "partial", "unencoded_chunks": missing,
             "notice": format!("Saved. {missing} of {total} chunks lack a vector. {retry}")
+        }),
+        Ok(SaveEncoding::EraMismatch { existing, active }) => json!({
+            "id": id,
+            "encoding": "lexical",
+            "era_mismatch": { "existing": existing, "active": active },
+            "notice": format!(
+                "Saved for lexical search without mixing vector eras (store uses era {existing}, active encoder is {active}; e.g. upgrading from v0.4 without the bundled LoRA adapter). Run `augmem encode --store PATH --force` once to upgrade existing vectors, or set AUGMEM_NO_ADAPTER=1 to keep the previous era."
+            )
         }),
         outcome => {
             let mut reply = json!({
@@ -1398,6 +1471,26 @@ fn encode_saved_targets(
         .collect();
     if nodes.is_empty() {
         return Ok(SaveEncoding::Lexical);
+    }
+    let active_era_id = enc.era().id();
+    // Guard against mixed-era store poisoning (e.g. a v0.4 store encoded without the
+    // bundled LoRA adapter opened by v0.5 which auto-discovers the adapter). Keep the
+    // newly saved record lexical-only instead of mixing incompatible vector geometries.
+    let mut existing_other_era: Option<crate::encode::EraId> = None;
+    let _ = st.for_each_node(&mut |node| {
+        if let Some(ref rep) = node.representation {
+            if rep.era() != active_era_id {
+                existing_other_era = Some(rep.era());
+                return false;
+            }
+        }
+        true
+    });
+    if let Some(existing) = existing_other_era {
+        return Ok(SaveEncoding::EraMismatch {
+            existing: existing.to_string(),
+            active: active_era_id.to_string(),
+        });
     }
     let texts: Vec<String> = nodes
         .iter()
@@ -1822,6 +1915,63 @@ mod native_tools_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn save_refuses_mixed_era_poisoning_and_keeps_index_buildable() {
+        let (dir, store) = fixture("era-mismatch-guard");
+        let mut st = lock(&store);
+        let id1 = st.alloc_ids(1);
+        let n1 = Node::new(
+            id1,
+            "v04-doc",
+            "Existing v0.4 memory encoded under prior era.",
+            "test",
+            node::Class::Memory,
+            "test",
+            1,
+        );
+        let r1 = st.put_document(&n1, ChunkGeometry::default(), 1).unwrap();
+        let mut enc_old = crate::encode::HashEncoder::new(8);
+        let rep1 = save_reply(id1, encode_saved_targets(&mut st, &r1, &mut enc_old));
+        assert_eq!(rep1["encoding"], "complete");
+        st.commit().unwrap();
+
+        // Now save a second document using a DIFFERENT encoder era (simulating v0.5 auto-adapter).
+        let id2 = st.alloc_ids(1);
+        let n2 = Node::new(
+            id2,
+            "v05-doc",
+            "New v0.5 memory saved before re-encoding store.",
+            "test",
+            node::Class::Memory,
+            "test",
+            2,
+        );
+        let r2 = st.put_document(&n2, ChunkGeometry::default(), 2).unwrap();
+        let mut enc_new = crate::encode::HashEncoder::new(16);
+        let rep2 = save_reply(id2, encode_saved_targets(&mut st, &r2, &mut enc_new));
+        assert_eq!(rep2["encoding"], "lexical");
+        assert!(
+            rep2.get("era_mismatch").is_some(),
+            "expected era_mismatch: {rep2}"
+        );
+        assert!(
+            rep2["notice"]
+                .as_str()
+                .unwrap()
+                .contains("AUGMEM_NO_ADAPTER=1"),
+            "notice must explain upgrade/opt-out: {rep2}"
+        );
+        st.commit().unwrap();
+
+        // Store must remain 100% buildable (no MIXED-ERA STORE poisoning).
+        let ix =
+            crate::index::Index::build(&st).expect("index build must succeed without MixedEra");
+        assert!(ix.era().is_some());
+        drop(st);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn response(
         st: &Arc<Mutex<Store>>,
         runtime: &crate::wire::RetrievalRuntime,
@@ -2167,6 +2317,39 @@ mod native_tools_tests {
             json!({"jsonrpc":"2.0","id":3,"method":"eureka_pass","params":{}}),
         );
         assert_eq!(denied["error"]["code"], -32003);
+        // Under AUGMEM_ACL=1, non-operator members MUST be blocked (-32003) from
+        // store-wide governance, sync, scripted-tool execution, and vault tools.
+        for (idx, (tool, args)) in [
+            ("memory_bootstrap", json!({})),
+            ("memory_decide", json!({"content": "cross-space write"})),
+            ("memory_pin", json!({"content": "cross-space pin"})),
+            ("memory_board", json!({})),
+            ("memory_upkeep", json!({"dry_run": true})),
+            ("memory_dm", json!({"action": "inbox", "to": "alpha"})),
+            (
+                "memory_handoff",
+                json!({"topic": "x", "from": "alice", "summary": "s", "next_steps": "n"}),
+            ),
+            (
+                "memory_rate",
+                json!({"op": "rate", "record_id": 2, "verdict": "useful"}),
+            ),
+            ("memory_sync_repo", json!({"path": "/tmp"})),
+            ("scripted_tools_run", json!({"op": "stats", "args": {}})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let res = response(
+                &st,
+                &runtime,
+                json!({"jsonrpc":"2.0","id":30 + idx,"method":"tools/call","params":{"name":tool,"arguments":args}}),
+            );
+            assert_eq!(
+                res["error"]["code"], -32003,
+                "non-operator ACL member must be denied {tool}: {res}"
+            );
+        }
         crate::acl::reset();
         let hidden_tools = response(
             &st,

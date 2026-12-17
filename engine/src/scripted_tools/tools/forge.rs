@@ -176,7 +176,7 @@ impl ScriptedTool for ForgeSuggest {
     fn oracle(&self) -> OracleInfo {
         OracleInfo {
             kind: "scripted-tools-source",
-            reference: "scripted-tools forge.rs (VERB1), unit tests ported",
+            reference: "scripted-tools forge.rs (v1), unit tests ported",
         }
     }
     fn compute(&self, args: &Value, _ctx: &Ctx) -> Result<Value, ToolError> {
