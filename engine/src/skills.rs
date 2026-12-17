@@ -517,23 +517,19 @@ fn project_scope_allows(
     project_scope: Option<&str>,
     ns_scope: Option<&str>,
 ) -> bool {
-    let Some(required) = skill_project else {
+    let Some(required) = skill_project.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
     };
+    // When an explicit project scope is provided, compare trimmed ASCII-lowercased
+    // project IDs directly (matching `get_skill_by_prompt`) BEFORE any free-text
+    // normalization so punctuation-distinct valid IDs like `alpha` and `_alpha` never
+    // collide and mentioning a sibling project name in a query never leaks across scopes.
+    if let Some(proj) = project_scope.map(str::trim).filter(|s| !s.is_empty()) {
+        return proj.eq_ignore_ascii_case(required);
+    }
     let req_norm = normalize_tokens(required).join(" ");
     if req_norm.is_empty() {
-        return true;
-    }
-    // When an explicit project scope is provided, require exact normalized project
-    // equality for project-scoped skills (retaining global `skill_project: None`
-    // fallback above). Never fall through to query text or namespace matching on an
-    // explicit project mismatch, or mentioning a sibling project name in a query
-    // leaks that sibling project's skill.
-    if let Some(proj) = project_scope {
-        let proj_norm = normalize_tokens(proj).join(" ");
-        if !proj_norm.is_empty() {
-            return proj_norm == req_norm;
-        }
+        return false;
     }
     if let Some(ns) = ns_scope {
         let ns_padded = format!(" {} ", normalize_tokens(ns).join(" "));
@@ -1173,6 +1169,39 @@ mod tests {
         assert_eq!(hits_b.len(), 1);
         assert_eq!(hits_b[0].id, id_b);
         assert_eq!(hits_b[0].prompt_name, "skill_diagnosing-bugs@beta");
+
+        // Regression: punctuation-distinct valid project IDs `alpha` and `_alpha` MUST NOT collide.
+        let mut n_under = Node::new(
+            st.alloc_ids(1),
+            "Underscore alpha skill",
+            "---\nname: diagnosing-bugs\ndescription: Underscore alpha debug skill\ntriggers:\n  - regression\n---\nUnderscore alpha body",
+            "skills/diagnosing-bugs",
+            Class::Memory,
+            "sync-repo",
+            300,
+        );
+        n_under.organization = Some(crate::organization::Scope::new("local", "_alpha").unwrap());
+        let id_under = n_under.id;
+        st.put_document(&n_under, crate::chunk::ChunkGeometry::default(), 300)
+            .unwrap();
+        st.commit().unwrap();
+
+        let hits_alpha_strict =
+            match_store_skills(&st, "diagnose a regression", Some("alpha"), None).unwrap();
+        assert_eq!(hits_alpha_strict.len(), 1);
+        assert_eq!(hits_alpha_strict[0].id, id_a);
+        assert_eq!(
+            hits_alpha_strict[0].prompt_name,
+            "skill_diagnosing-bugs@alpha"
+        );
+        let hits_under_strict =
+            match_store_skills(&st, "diagnose a regression", Some("_alpha"), None).unwrap();
+        assert_eq!(hits_under_strict.len(), 1);
+        assert_eq!(hits_under_strict[0].id, id_under);
+        assert_eq!(
+            hits_under_strict[0].prompt_name,
+            "skill_diagnosing-bugs@_alpha"
+        );
 
         let (slug_a, proj_a) = parse_prompt_name(&hits_a[0].prompt_name).unwrap();
         let opened_a = get_skill_by_prompt(&st, &slug_a, proj_a.as_deref())

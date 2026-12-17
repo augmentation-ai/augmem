@@ -181,7 +181,7 @@ pub fn validate_remote_https_url(url: &str) -> Result<String, String> {
     {
         return Err("remote URL host must not contain credentials or traversal".into());
     }
-    let (host_raw, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+    let (host_raw, port_opt, is_bracketed) = if let Some(after_open) = authority.strip_prefix('[') {
         let Some(close_idx) = after_open.find(']') else {
             return Err("remote URL contains malformed bracketed IPv6 host".into());
         };
@@ -194,14 +194,14 @@ pub fn validate_remote_https_url(url: &str) -> Result<String, String> {
         } else {
             return Err("remote URL contains malformed IPv6 authority".into());
         };
-        (ipv6, port)
+        (ipv6, port, true)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
         if h.contains(':') {
             return Err("remote URL IPv6 literal must be bracketed".into());
         }
-        (h, Some(p))
+        (h, Some(p), false)
     } else {
-        (authority, None)
+        (authority, None, false)
     };
     let port: u16 = match port_opt {
         None => 443,
@@ -227,7 +227,14 @@ pub fn validate_remote_https_url(url: &str) -> Result<String, String> {
     {
         return Err("remote URL refuses loopback or private network hosts".into());
     }
-    if let Ok(ip) = host_lc.parse::<std::net::IpAddr>() {
+    if is_bracketed {
+        let ip = host_lc
+            .parse::<std::net::Ipv6Addr>()
+            .map_err(|_| "remote URL bracketed host must be a valid IPv6 literal".to_string())?;
+        if is_non_public_ip(std::net::IpAddr::V6(ip)) {
+            return Err("remote URL refuses loopback or private network hosts".into());
+        }
+    } else if let Ok(ip) = host_lc.parse::<std::net::IpAddr>() {
         if is_non_public_ip(ip) {
             return Err("remote URL refuses loopback or private network hosts".into());
         }
@@ -1026,6 +1033,7 @@ mod tests {
         let rfc6598 = format!("https://{}.{}.{}.{}/org/repo", 100, 64, 0, 1);
         for bad in [
             "https://[::1]/org/repo",
+            "https://[::1%25lo]/org/repo",
             "https://[::ffff:127.0.0.1]/org/repo",
             "https://[fe80::1]/org/repo",
             "https://[fc00::1]/org/repo",
