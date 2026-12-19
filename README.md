@@ -1,15 +1,18 @@
 # augmem
 
+[![GitHub stars](https://img.shields.io/github/stars/augmentation-ai/augmem?style=social)](https://github.com/augmentation-ai/augmem/stargazers)
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.0)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.0)
-[![Companion: VPQN v0.1.1](https://img.shields.io/badge/companion-VPQN%20v0.1.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)
+[![Companion: VPQN v0.2.0](https://img.shields.io/badge/companion-VPQN%20v0.2.0-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.2.0)
 [![M8ven score: B](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem)
 
-**A local, self-hosted long-term memory engine and zero-LLM operating layer for AI agents.** Single native Rust binary, bundled rank-16 Nomic LoRA retrieval adapter, Git/GitHub wiki-in-memory sync, native decision/invariant governance, and 22 deterministic zero-token deterministic scripted tools for statistics and debugging — zero LLM calls in memory or retrieval, loopback by default, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
+**A local, self-hosted long-term memory engine and zero-LLM operating layer for AI agents.** Single native Rust binary, bundled rank-16 Nomic LoRA retrieval adapter, Git/GitHub wiki-in-memory sync, native decision/invariant governance, and 22 deterministic zero-token scripted tools for statistics and debugging — zero LLM calls in memory or retrieval, loopback by default, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
+
+> ⭐ **Enjoying `augmem`?** Please [**drop us a star on GitHub**](https://github.com/augmentation-ai/augmem) — it takes one click and helps other builders discover local-first, zero-LLM agent memory.
 
 ## What's new in v0.5.0
 
@@ -47,34 +50,47 @@ augmem tools doctor
 
 **98.0% (490/500) on LongMemEval-S** for the [hosted system](#hosted-longmemeval-s-results) (the retrieval engine and rank-16 LoRA adapter are now bundled directly in `v0.5.0`; the hosted score also used a Claude reader). The local example below tests retrieval locally.
 
-### Option A — Prebuilt release for Linux x86_64
+### Option A — Prebuilt `v0.5.0` release (Linux, macOS, Windows, PyPI, Docker)
 
-Use Bash, curl, GNU coreutils, tar/unzip and Python 3.9+ on a glibc system. Download the latest verified release archive and `SHA256SUMS` from the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases) (or compile `v0.5.0` locally via [Option B](#option-b--build-from-source)).
+Prebuilt `v0.5.0` archives and `SHA256SUMS` are published for Linux (`x86_64`, `aarch64`), macOS (`aarch64` Apple Silicon, `x86_64`), and Windows (`x86_64`) on the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.0), alongside `pip install augmem` ([PyPI](https://pypi.org/project/augmem/)) and `ghcr.io/augmentation-ai/augmem:0.5.0` (or compile locally via [Option B](#option-b--build-from-source)).
 
-For the current `v0.4.0` prebuilt Linux x86_64 archive (until `v0.5.0` release assets are published from the `v0.5.0` tag):
+For Linux `x86_64`:
 
 ```bash
 mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
-curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.4.0/augmem-v0.4.0-linux-x86_64.zip &&
-echo '09ef7599ccc9e582d8de504278193b7de75bc06f2c4708014b1f7cc97e44a219  augmem-v0.4.0-linux-x86_64.zip' | sha256sum -c - &&
-unzip -o augmem-v0.4.0-linux-x86_64.zip
+curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.5.0/augmem-v0.5.0-x86_64-unknown-linux-gnu.tar.gz &&
+echo '6a9a9bd2476fc3209edaca5fe9aa314f0f5763e5805752ac92dda968e62e84d2  augmem-v0.5.0-x86_64-unknown-linux-gnu.tar.gz' | sha256sum -c - &&
+tar -xzf augmem-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-In the same shell, fetch the public embedding weights, then run the example with the bundled Python client.
+Verify the installed binary and initialize your local store in seconds (zero external downloads required for lexical + governance quickstart):
 
 ```bash
-./scripts/fetch-models.sh
-PYTHONPATH=./python/src AUGMEM_BIN="$PWD/augmem" python3 examples/quickstart.py
+./augmem --version
+./augmem seed-rules --store "$HOME/.augmem/memory.store"
+./augmem board --store "$HOME/.augmem/memory.store"
 ```
 
-The example saves three notes in a temporary store. Look for a beagle, Tuesday at 9am and Lisbon.
+All `v0.5.0` prebuilt platforms (`SHA256SUMS` on [v0.5.0 release](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.0)):
+
+| Platform | Archive |
+|---|---|
+| Linux `x86_64` | [`augmem-v0.5.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/augmentation-ai/augmem/releases/download/v0.5.0/augmem-v0.5.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux `aarch64` | [`augmem-v0.5.0-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/augmentation-ai/augmem/releases/download/v0.5.0/augmem-v0.5.0-aarch64-unknown-linux-gnu.tar.gz) |
+| macOS Apple Silicon (`aarch64`) | [`augmem-v0.5.0-aarch64-apple-darwin.tar.gz`](https://github.com/augmentation-ai/augmem/releases/download/v0.5.0/augmem-v0.5.0-aarch64-apple-darwin.tar.gz) |
+| macOS Intel (`x86_64`) | [`augmem-v0.5.0-x86_64-apple-darwin.tar.gz`](https://github.com/augmentation-ai/augmem/releases/download/v0.5.0/augmem-v0.5.0-x86_64-apple-darwin.tar.gz) |
+| Windows `x86_64` | [`augmem-v0.5.0-x86_64-pc-windows-msvc.zip`](https://github.com/augmentation-ai/augmem/releases/download/v0.5.0/augmem-v0.5.0-x86_64-pc-windows-msvc.zip) |
+| Python SDK (`PyPI`) | `pip install augmem` |
+| Docker (`GHCR`) | `docker run -i --rm -v augmem-data:/data ghcr.io/augmentation-ai/augmem:0.5.0 --store /data/memory.store` |
+
+For local embedding weights and the Python quickstart example (`examples/quickstart.py`), clone the `v0.5.0` source repo and run `./scripts/fetch-models.sh` (or `./scripts/fetch-models.ps1` on Windows), then `PYTHONPATH=./python/src AUGMEM_BIN="$HOME/.augmem/augmem" python3 examples/quickstart.py`.
 
 ### Check the evidence
 
-The v0.4.0 source includes the benchmark evidence. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of the release tag and runs the verifier locally.
+The `v0.5.0` source includes the benchmark evidence. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of the release tag and runs the verifier locally.
 
 ```bash
-git clone --depth 1 --branch v0.4.0 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
+git clone --depth 1 --branch v0.5.0 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
 ```
 
 Expect `Overall 490/500 98.00%`. The [proof files](bench/longmemeval-s-20261212/README.md) include [verify.py](bench/longmemeval-s-20261212/verify.py) for offline verification and [regrade.py](bench/longmemeval-s-20261212/regrade.py) for optional paid grading with the official evaluator. The offline check verifies the file hashes and recounts the saved labels.
@@ -323,7 +339,11 @@ scripts/build.sh
 scripts/test.sh
 ```
 
-Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), [v0.3.1](RELEASE-NOTES-v0.3.1.md), [v0.3.2](RELEASE-NOTES-v0.3.2.md), and [CHANGELOG.md](CHANGELOG.md).
+Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), [v0.3.1](RELEASE-NOTES-v0.3.1.md), [v0.3.2](RELEASE-NOTES-v0.3.2.md), [v0.5.0](RELEASE-NOTES-v0.5.0.md), and [CHANGELOG.md](CHANGELOG.md).
+
+## Support the project
+
+If `augmem` helps your agents keep context across sessions, please [**drop us a star on GitHub**](https://github.com/augmentation-ai/augmem) — every star helps other developers find local-first, zero-LLM agent memory.
 
 ## Privacy
 
