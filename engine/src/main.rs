@@ -150,7 +150,23 @@ mod v3;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const DEFAULT_STORE: &str = "/var/lib/augmem/memory.store";
+fn default_store() -> String {
+    let dir = if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|p| p.join("augmem"))
+    } else {
+        None
+    };
+    dir.unwrap_or_else(|| {
+        std::env::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".augmem")
+    })
+    .join("memory.store")
+    .to_string_lossy()
+    .into_owned()
+}
 
 fn usage_text() -> String {
     format!(
@@ -159,28 +175,30 @@ fn usage_text() -> String {
 USAGE:
   augmem start   [--store PATH] [--port N] [--profile production] [--port-file PATH] [--key-file PATH | --passphrase-file PATH]
                                                 start the local HTTP API (loopback only)
-  augmem --mcp   [--store PATH] [--profile production] [--key-file PATH | --passphrase-file PATH]
+  augmem --mcp   [--project ID] [--store PATH] [--profile production] [--key-file PATH | --passphrase-file PATH]
                                                 run the Model Context Protocol server on stdio
-  augmem init    --client claude|cursor|codex|windsurf [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]
+  augmem hook    session-start|prompt|pre-compact|stop --client NAME [--store PATH] [--project ID]
+  augmem init    --client claude|cursor|codex|windsurf|gemini|vscode [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]
                                                 configure MCP and rule files for supported CLI/IDE clients
 
-  v0.5.0 OPERATING LAYER (ZERO-LLM WIKI, GOVERNANCE, SELF-MAINTENANCE & TOOLS):
+  v0.5.1 OPERATING LAYER (ZERO-LLM WIKI, GOVERNANCE, SELF-MAINTENANCE & TOOLS):
   augmem sync-repo <DIR|HTTPS_URL> [--store PATH] [--project ID] [--name SLUG] [--core-only] [--git-log N] [--dry-run]
                                                 index Markdown docs (wiki/*), SKILL.md playbooks (skills/<slug>), and git log (git/*)
+  augmem seed-skills [--store PATH] [--project ID]
   augmem seed-rules [--store PATH] [--project ID]
                                                 idempotently pin the 6 standing Perfect Memory operating rules
   augmem bootstrap  [--store PATH] [--project ID] [--k N] [--json]
                                                 print deterministic session-start packet (pinned, active decisions, wikis, skills)
-  augmem decide     \"Decision...\" [--store PATH] [--project ID] [--supersedes ID,ID] [--force]
+  augmem decide     \"Decision...\" [--store PATH] [--project ID] [--supersedes ID,ID]
                                                 record a binding decision with conflict guard (exit 3 on overlap)
   augmem pin        \"Rule...\" [--store PATH] [--project ID]
                                                 pin a permanent standing rule (idempotent)
   augmem board      [--store PATH] [--project ID] [--out BOARD.md] [--json]
-                                                evaluate the 6-invariant Memory Health Board (exit 1 if violated)
+                                                evaluate the 7-invariant Memory Health Board (exit 1 if violated)
   augmem upkeep     [--store PATH] [--project ID] [--dry-run]
                                                 link Supersedes chains, fold recall feedback, and reversibly demote duplicates
   augmem drill      [--store PATH]              run a blind copy-and-restore parity drill (DRILL_OK + SHA-256 receipt)
-  augmem maintain   [--store PATH] [--project ID] [--repo DIR]... [--now NOW.md] [--board-out BOARD.md] [--skip-drill]
+  augmem maintain   [--store PATH] [--project ID] [--repo DIR]... [--now NOW.md] [--board-out BOARD.md] [--skip-drill] [--reencode-on-era-mismatch]
                                                 one-command self-maintenance (upkeep + repo sync + compact-now + drill + board)
   augmem compact-now --file NOW.md [--archive PATH] [--max-bytes 3800] [--dry-run]
                                                 lossless <4 KB NOW.md compaction with mechanical receipt token conservation
@@ -188,10 +206,10 @@ USAGE:
                                                 caller-attributed async cross-agent DM bus with SHA-256 receipts
   augmem handoff    --topic SLUG --from AGENT --summary \"...\" [--next \"...\"] [--store PATH]
                                                 save a structured cross-session handoff packet
-  augmem rate       --op rate|inspect|undo|reset [--record ID] [--verdict useful|wrong|stale|irrelevant] [--correct-id ID] [--store PATH]
+  augmem rate       --op rate|inspect|undo|reset [--record ID] [--verdict useful|wrong|stale|irrelevant] [--correct-id ID] [--project ID] [--store PATH]
                                                 reversible auto-learning recall ranking loop (logs in feedback/ratings)
   augmem tools      list | describe NAME | schema NAME | doctor | run NAME [ARGS.json|-]
-                                                run the 22 built-in zero-token statistical and debugging scripted tools
+                                                run the 22 built-in deterministic (no model calls) statistical and debugging scripted tools
   augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH)
                                                 migrate unencrypted v1 store to encrypted augmem.dbf v2 (engine stopped)
   augmem rekey   --store PATH (--old-key-file PATH | --old-passphrase-file PATH | --old-keychain | --from-plaintext)
@@ -246,7 +264,7 @@ fn usage() -> ! {
 fn help(args: &[String]) -> ! {
     let cmd = args.first().map(String::as_str).unwrap_or("");
     let text = match cmd {
-        "encode" => "augmem encode [--store PATH] [--batch N] [--only-missing]\n                   [--dump-units PATH] [--fit-mu] [--sample N]\n\nEncode every live scoring unit in the selected native store with the configured encoder.\n--only-missing skips units that already carry this exact representation era.\n--dump-units writes the exact prepared text without invoking the encoder.\n--fit-mu embeds a deterministic sample and writes the configured centering mean.\nThis command does not support filtering by namespace.\n",
+        "encode" => "augmem encode [--store PATH] [--batch N] [--only-missing | --force]\n                   [--dump-units PATH] [--fit-mu] [--sample N]\n\nEncode every live scoring unit in the selected native store with the configured encoder.\n--only-missing skips units that already carry this exact representation era.\n--dump-units writes the exact prepared text without invoking the encoder.\n--fit-mu embeds a deterministic sample and writes the configured centering mean.\nThis command does not support filtering by namespace.\n",
         "ingest" => "augmem ingest --from PATH.jsonl [--store PATH] [--conf PATH] [--batch N]\n\nIngest JSONL documents into a native store, applying configured classification and chunking.\n",
         "query" => "augmem query \"TEXT\" [--store PATH] [--k N] [--backend native]\n\nSearch the selected native store and return ranked evidence rows.\n",
         "encrypt-store" => "augmem encrypt-store --store PATH (--key-file PATH | --passphrase-file PATH | --generate-key PATH | --keychain)\n\nAtomically migrate an existing unencrypted v0/v1 store to encrypted augmem.dbf v2 (XChaCha20-Poly1305 per-page AEAD).\nStop the serving engine first; refuses if a writer lock is held or if the store is already encrypted.\nEnv alternatives: AUGMEM_KEY_FILE, AUGMEM_PASSPHRASE_FILE, AUGMEM_PASSPHRASE, AUGMEM_KEYCHAIN=1.\n",
@@ -452,9 +470,394 @@ fn apply_baked_defaults() {
     }
 }
 
+fn encode_cli(args: &[String], st: &mut store::Store, report: bool) {
+    let choice = encode::EncoderChoice::from_env();
+    let batch: usize = arg_value(args, "--batch")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64);
+
+    // The scoring units, by the SAME rule `Index::build` uses: a chunked
+    // parent is a container, not a candidate. Encoding containers would
+    // spend the time and then never retrieve with it.
+    let mut chunked_parents: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    st.for_each_node(&mut |n: node::Node| {
+        if n.is_live() {
+            if let Some(p) = n.parent {
+                chunked_parents.insert(p);
+            }
+        }
+        true
+    })
+    .unwrap_or_else(|e| {
+        eprintln!("scan: {e}");
+        std::process::exit(1)
+    });
+
+    let mut units: Vec<(u64, String)> = Vec::new();
+    // THE ERA EACH UNIT ALREADY CARRIES, collected in the SAME scan that
+    // builds the unit list so the two can never disagree about which
+    // rows exist. `None` means no representation at all.
+    let mut have_era: std::collections::HashMap<u64, Option<encode::EraId>> =
+        std::collections::HashMap::new();
+    // The recipe this run mints its era with, resolved ONCE: the era
+    // record and the doc bytes both branch on the same string, so a
+    // tags-bearing run (SUBSTRATE_TEXT_RECIPE=tags) mints a new era
+    // and feeds the tags -- the two can never disagree (TFP-01 fix).
+    let recipe = encode::EncoderEra::recipe_from_env();
+    st.for_each_node(&mut |n: node::Node| {
+        if n.is_live() && !chunked_parents.contains(&n.id) {
+            have_era.insert(n.id, n.representation.as_ref().map(|r| r.era()));
+            units.push((n.id, encode::doc_text_for_node(st, &n, recipe)));
+        }
+        true
+    })
+    .unwrap_or_else(|e| {
+        eprintln!("scan: {e}");
+        std::process::exit(1)
+    });
+    eprintln!(
+        "{} scoring units ({} chunked parents excluded)",
+        units.len(),
+        chunked_parents.len()
+    );
+
+    // The GEOMETRY LANE must measure the texts this encoder actually
+    // sees, not a re-derivation of them. Chunks exist only in the
+    // store, so a measurement rebuilt from the source JSONL would be
+    // measuring documents while the index holds chunks -- a different
+    // population wearing the same name.
+    if let Some(p) = arg_value(args, "--dump-units") {
+        use std::io::Write as _;
+        let f = std::fs::File::create(&p).unwrap_or_else(|e| {
+            eprintln!("{p}: {e}");
+            std::process::exit(1)
+        });
+        let mut w = std::io::BufWriter::new(f);
+        for (id, t) in &units {
+            writeln!(w, "{id}\t{}", t.replace('\\', "\\\\").replace('\n', "\\n")).unwrap_or_else(
+                |e| {
+                    eprintln!("write: {e}");
+                    std::process::exit(1)
+                },
+            );
+        }
+        println!("{{\"units\":{},\"path\":\"{p}\"}}", units.len());
+        return;
+    }
+
+    let Some(spec) = choice.spec() else {
+        eprintln!("AUGMEM_ENCODER=none -- nothing to do");
+        std::process::exit(0);
+    };
+
+    if args.iter().any(|a| a == "--fit-mu") {
+        let n: usize = arg_value(args, "--sample")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8000);
+        // Deterministic spread over the corpus rather than the first N,
+        // which on an id-ordered store would be one namespace.
+        let stride = (units.len() / n.max(1)).max(1);
+        let sample: Vec<&str> = units
+            .iter()
+            .step_by(stride)
+            .take(n)
+            .map(|(_, t)| t.as_str())
+            .collect();
+        eprintln!(
+            "fitting mu on {} texts (stride {stride}) with {}",
+            sample.len(),
+            spec.model
+        );
+        let t0 = std::time::Instant::now();
+        let c = encode::fit_centring_from_texts(&spec, &sample, batch).unwrap_or_else(|e| {
+            eprintln!("fit-mu: {e}");
+            std::process::exit(1)
+        });
+        let p = encode::mu_path();
+        c.save(&p).unwrap_or_else(|e| {
+            eprintln!("saving {}: {e}", p.display());
+            std::process::exit(1)
+        });
+        println!(
+            "{{\"mu_id\":\"{}\",\"fit_n\":{},\"dim\":{},\"path\":\"{}\",\"seconds\":{:.1}}}",
+            c.id(),
+            c.fit_n(),
+            c.dim(),
+            p.display(),
+            t0.elapsed().as_secs_f64()
+        );
+        return;
+    }
+
+    let producer = format!("augmem/{} encode", env!("CARGO_PKG_VERSION"));
+    let mut enc = match encode::open_encoder(choice, &producer, &encode::now_utc()) {
+        Ok(Some(e)) => e,
+        Ok(None) => {
+            eprintln!("no encoder configured");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("encoder: {e}");
+            std::process::exit(1)
+        }
+    };
+    let era = enc.era().clone();
+    eprintln!(
+        "era {} model {} cap {} (native ctx {}) norm {:?}",
+        era.id(),
+        era.model,
+        era.input_cap_tokens,
+        era.model_native_ctx,
+        era.normalisation
+    );
+    encode::store_era(st, &era).unwrap_or_else(|e| {
+        eprintln!("era: {e}");
+        std::process::exit(1)
+    });
+
+    // ----------------------------------------------------------------
+    // --only-missing -- ENCODE THE ROWS THAT HAVE NO VECTOR IN THIS ERA,
+    // AND LEAVE EVERY OTHER ROW BYTE-UNTOUCHED.
+    //
+    // WHY IT EXISTS. Adding a partition to a store that is already
+    // encoded left 47,549 of 101,697 scoring units without a vector,
+    // and the only way to fill them was a full re-encode: 2.7 hours, of
+    // which 1.6 hours re-derives vectors that already exist. That is
+    // not merely slow -- it REWRITES the already-encoded partition, so
+    // the incremental run can no longer claim it left the old half
+    // alone, and a later comparison of the two halves is comparing one
+    // half against a rewritten copy of itself.
+    //
+    // THE TEST IS THE ERA, NOT THE PRESENCE OF BYTES. `EraId` is
+    // content-addressed over everything that affects comparability
+    // (model, dim, cap, normalisation), so a vector from a DIFFERENT
+    // era is not a vector this run can leave in place -- it is a stale
+    // one that must be replaced. `Some(other_era)` therefore re-encodes,
+    // exactly as `None` does. Only an exact era match is skipped.
+    //
+    // IT IS OPT-IN, and deliberately. The default remains a full
+    // re-encode: a flag that silently skipped rows would be the quiet
+    // path to a half-encoded store that reports success, which is the
+    // empty-index-rebuilt-successfully failure wearing a new
+    // hat. A run that skips anything says so on stderr and puts the
+    // counts in the receipt.
+    // ----------------------------------------------------------------
+    let only_missing = !has_flag(args, "--force") && args.iter().any(|a| a == "--only-missing");
+    let units_total = units.len();
+    let mut skipped_same_era = 0usize;
+    if only_missing {
+        let want = era.id();
+        units.retain(|(id, _)| {
+            let keep = encode::needs_encoding(have_era.get(id).copied().flatten(), want);
+            if !keep {
+                skipped_same_era += 1;
+            }
+            keep
+        });
+        eprintln!(
+            "--only-missing: {} of {units_total} units already carry era {}; encoding {}",
+            skipped_same_era,
+            want,
+            units.len()
+        );
+        if units.is_empty() {
+            eprintln!("nothing to encode -- every unit already carries this era");
+        }
+    }
+
+    let t0 = std::time::Instant::now();
+    let mut done = 0usize;
+    let mut rep_bytes = 0usize;
+    for group in units.chunks(batch) {
+        let texts: Vec<&str> = group.iter().map(|(_, t)| t.as_str()).collect();
+        let reps = enc.encode(&texts).unwrap_or_else(|e| {
+            eprintln!("\nencode: {e}");
+            std::process::exit(1)
+        });
+        for ((id, _), rep) in group.iter().zip(reps) {
+            let mut n = match st.get_node(*id) {
+                Ok(Some(n)) => n,
+                _ => continue,
+            };
+            rep_bytes += rep.bytes_len();
+            n.representation = Some(rep);
+            st.put_node(&n).unwrap_or_else(|e| {
+                eprintln!("\nput: {e}");
+                std::process::exit(1)
+            });
+        }
+        done += group.len();
+        // COMMIT CADENCE: commit() appends a FULL directory chain (~27B x live records).
+        // Committing every batch made the 655k-node canon encode write ~390GB of dir pages
+        // — O(N^2) in commits. One commit per 4096 units bounds total dir-chain bytes to
+        // ~4GB for the full canon while still acking crash recovery every ~80s at encode
+        // speed.
+        if done % 4096 < group.len() {
+            st.commit().unwrap_or_else(|e| {
+                eprintln!("\ncommit: {e}");
+                std::process::exit(1)
+            });
+        }
+        let el = t0.elapsed().as_secs_f64();
+        eprint!(
+            "\r  {done}/{} units  {:.1}/s  eta {:.0}s        ",
+            units.len(),
+            done as f64 / el.max(1e-9),
+            (units.len() - done) as f64 / (done as f64 / el.max(1e-9)).max(1e-9)
+        );
+    }
+    // FINAL COMMIT: the cadence gate above can leave the last <4096 units staged but
+    // unacked; a kill here would silently drop them. Always ack once at the end.
+    st.commit().unwrap_or_else(|e| {
+        eprintln!("\nfinal commit: {e}");
+        std::process::exit(1)
+    });
+    let secs = t0.elapsed().as_secs_f64();
+    let s = enc.stats();
+    let (rows, enc_secs, tok_max, tok_sum) = (s.rows, s.encode_secs, s.tok_max_seen, s.tok_sum);
+    eprintln!("\r  done{:40}", "");
+    // SERIALISED, NOT HAND-ASSEMBLED. until a later revision this was a
+    // format! string that interpolated the bare token
+    // UNKNOWN-CAP-REACHED into the `truncated_rows` slot, unquoted.
+    // That made `encode.json` INVALID JSON, the watcher that fills
+    // the encode report died on it ("Expecting value: line 1 column
+    // 239"), and the section was left saying the encode never wrote a
+    // receipt — when it had, and the encode had in fact completed
+    // 59,504/59,504. A receipt nobody can parse is worse than no
+    // receipt, because it reads as absence rather than as breakage.
+    //
+    // And the value was never unknown: the sidecar counts n_at_cap on
+    // every batch and always did. It is now read.
+    if !report {
+        return;
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "era": era.id().to_string(),
+            "model": era.model,
+            // `units` is what THIS RUN was asked to encode. Under
+            // --only-missing that is not the corpus, so the corpus figure
+            // and the skip count are both reported rather than left to be
+            // inferred from a difference -- a receipt whose `units` silently
+            // means two different things depending on a flag is how a
+            // partial encode gets read as a complete one.
+            "units": units.len(),
+            "units_in_store": units_total,
+            "only_missing": only_missing,
+            "skipped_same_era": skipped_same_era,
+            "encoded": done,
+            "dim": era.dim,
+            "cap_tokens": era.input_cap_tokens,
+            "native_ctx": era.model_native_ctx,
+            "cap_is_inert": era.cap_is_inert(),
+            "tok_max_seen": tok_max,
+            "tok_mean": if rows > 0 { tok_sum as f64 / rows as f64 } else { 0.0 },
+            "truncated_rows": s.n_at_cap,
+            "wall_seconds": secs,
+            "model_seconds": enc_secs,
+            "units_per_s": done as f64 / secs.max(1e-9),
+            "representation_bytes": rep_bytes,
+            "text_recipe": era.text_recipe,
+        })
+    );
+}
+
+fn hook_response(args: &[String]) -> Option<serde_json::Value> {
+    use client_init::ClientKind;
+    use serde_json::json;
+    use std::io::Read;
+    if acl::enabled() {
+        return None;
+    }
+    let client = ClientKind::parse(&arg_value(args, "--client")?).ok()?;
+    let action = args.get(1)?.as_str();
+    let index = ["session-start", "prompt", "pre-compact", "stop"]
+        .iter()
+        .position(|&a| a == action)?;
+    let event = client_init::events(client)[index];
+    if event.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(
+        arg_value(args, "--store")
+            .or_else(|| env_nonempty("AUGMEM_STORE"))
+            .unwrap_or_else(default_store),
+    );
+    let key = crypto::KeySource::from_cli_or_env(
+        arg_value(args, "--key-file").as_deref(),
+        arg_value(args, "--passphrase-file").as_deref(),
+    )
+    .ok()?;
+    let store = store::Store::open_native_readonly_file_with_key(
+        &store_file_path_for_keychain(&path),
+        key.as_ref(),
+    )
+    .ok()?;
+    let project = arg_value(args, "--project").or_else(|| env_nonempty("AUGMEM_PROJECT"));
+    let pid = project.as_deref();
+    if index >= 2 {
+        let packet = governance::bootstrap(&store, pid, 5).ok()?;
+        let msg = format!(
+            "augmem: {} pinned rules and {} current decisions available via memory_bootstrap.",
+            packet.pinned.len(),
+            packet.active_decisions.len()
+        );
+        return Some(match client {
+            ClientKind::Claude | ClientKind::Gemini => json!({"systemMessage":msg}),
+            ClientKind::Cursor if action == "stop" => json!({}),
+            _ => {
+                eprintln!("{msg}");
+                json!({})
+            }
+        });
+    }
+    let mut context = governance::bootstrap(&store, pid, 8).ok()?.markdown;
+    if action == "prompt" {
+        let input: serde_json::Value =
+            serde_json::from_reader(std::io::stdin().take(262144)).ok()?;
+        let prompt = input["prompt"]
+            .as_str()
+            .or_else(|| input["tool_info"]["user_prompt"].as_str())?;
+        let hits = skills::match_store_skills(&store, prompt, pid, None).ok()?;
+        if let Some(hints) = skills::format_skill_hints(&hits) {
+            context = format!("{hints}\n{context}");
+        }
+    }
+    context.truncate(context.floor_char_boundary(6000));
+    Some(match client {
+        ClientKind::Cursor if index == 0 => json!({"additional_context":context}),
+        ClientKind::Cursor => json!({"continue":true}),
+        ClientKind::Windsurf => json!({}),
+        ClientKind::Vscode => json!({"additionalContext":context}),
+        ClientKind::Gemini => json!({"hookSpecificOutput":{"additionalContext":context}}),
+        _ => json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}}),
+    })
+}
+
 fn main() {
+    // Bridge existing internal readers before defaults or worker threads start.
+    for suffix in include_str!("legacy_env.txt").lines() {
+        if let Some(value) = std::env::var_os(format!("AUGMEM_{suffix}")) {
+            std::env::set_var(format!("SUBSTRATE_{suffix}"), value);
+        }
+    }
     apply_baked_defaults();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "hook") && !has_flag(&args, "--help") {
+        let (send, recv) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = send.send(hook_response(&args));
+        });
+        let response = recv
+            .recv_timeout(std::time::Duration::from_millis(1400))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| serde_json::json!({}));
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "{response}");
+        return;
+    }
     // Help must be handled before option parsing, store-path selection, or any
     // command branch that can open a store or load an encoder. In particular,
     // `augmem encode --help` is a documentation request, never an encode.
@@ -486,56 +889,12 @@ fn main() {
     let store_path = PathBuf::from(
         arg_value(&args, "--store")
             .or_else(|| env_nonempty("AUGMEM_STORE"))
-            .unwrap_or_else(|| DEFAULT_STORE.into()),
+            .unwrap_or_else(default_store),
     );
     let port: u16 = arg_value(&args, "--port")
         .and_then(|p| p.parse().ok())
         .unwrap_or(wire::DEFAULT_PORT);
 
-    // Handle external CLI/IDE bot bootstrap & rule-file sync (`augmem init`, Decision #24640).
-    if cmd == "init" {
-        let Some(raw_client) = arg_value(&args, "--client") else {
-            eprintln!("augmem init: requires --client claude|cursor|codex|windsurf");
-            std::process::exit(2);
-        };
-        let client = match client_init::ClientKind::parse(&raw_client) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("augmem init: {e}");
-                std::process::exit(2);
-            }
-        };
-        let root = match arg_value(&args, "--root") {
-            Some(r) => PathBuf::from(r),
-            None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-        };
-        let bin_path = arg_value(&args, "--bin").unwrap_or_else(|| "augmem".to_string());
-        let store_str = arg_value(&args, "--store")
-            .or_else(|| env_nonempty("AUGMEM_STORE"))
-            .unwrap_or_else(|| DEFAULT_STORE.to_string());
-        let vault_socket = arg_value(&args, "--vault-socket");
-        let dry_run = args.iter().any(|a| a == "--dry-run");
-        let opts = client_init::InitOptions {
-            client,
-            root,
-            bin_path,
-            store_path: store_str,
-            vault_socket,
-            dry_run,
-        };
-        match client_init::run_client_init(&opts) {
-            Ok(report) => {
-                println!("{}", client_init::report_to_json(&report));
-                return;
-            }
-            Err(e) => {
-                eprintln!("augmem init: {e}");
-                std::process::exit(1);
-            }
-        }
-    }
-
-    // Handle offline crypto admin subcommands before loading default process key config.
     if cmd == "keygen" {
         let Some(out) = arg_value(&args, "--out") else {
             eprintln!("augmem keygen: requires --out PATH");
@@ -1109,6 +1468,63 @@ fn main() {
         }
     }
 
+    // Handle external CLI/IDE bot bootstrap & rule-file sync (`augmem init`, Decision #24640).
+    if cmd == "init" {
+        let Some(raw_client) = arg_value(&args, "--client") else {
+            eprintln!("augmem init: requires --client claude|cursor|codex|windsurf|gemini|vscode");
+            std::process::exit(2);
+        };
+        let client = match client_init::ClientKind::parse(&raw_client) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("augmem init: {e}");
+                std::process::exit(2);
+            }
+        };
+        let root = match arg_value(&args, "--root") {
+            Some(r) => PathBuf::from(r),
+            None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        };
+        let bin_path = arg_value(&args, "--bin").unwrap_or_else(|| {
+            std::env::current_exe()
+                .expect("running binary")
+                .display()
+                .to_string()
+        });
+        let store_str = store_path.display().to_string();
+        let vault_socket = arg_value(&args, "--vault-socket");
+        let dry_run = args.iter().any(|a| a == "--dry-run");
+        let opts = client_init::InitOptions {
+            client,
+            root,
+            bin_path,
+            store_path: store_str,
+            project: arg_value(&args, "--project").or_else(|| env_nonempty("AUGMEM_PROJECT")),
+            vault_socket,
+            dry_run,
+        };
+        match client_init::run_client_init(&opts) {
+            Ok(report) => {
+                if !dry_run {
+                    let mut st = open_or_die(&store_path);
+                    if let Err(e) =
+                        governance::seed_operating_rules(&mut st, opts.project.as_deref())
+                    {
+                        eprintln!("augmem init: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                println!("{}", client_init::report_to_json(&report));
+                return;
+            }
+            Err(e) => {
+                eprintln!("augmem init: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // Handle offline crypto admin subcommands before loading default process key config.
     match cmd {
         "version" => {
             // It now reports the CONFIGURED choice, and `encoder_era` reports what the store at
@@ -1554,6 +1970,7 @@ fn main() {
                 store_path.display(),
                 store::FORMAT_VERSION
             );
+            governance::warn_era(&st);
             // relations-populate (slice): deterministic provenance edges into the relations
             // table BEFORE index build; SUBSTRATE_RELATIONS_POPULATE=1 arms it, default off.
             if let Some(rep) = relations_populate::populate_if_armed(&mut st) {
@@ -2929,294 +3346,7 @@ fn main() {
         // "encode anyway, uncentred" flag, because uncentred granite measured
         // 0.893 effective dimension against 15.474 centred and a flag is exactly
         // how that regression would eventually ship.
-        "encode" => {
-            let choice = encode::EncoderChoice::from_env();
-            let batch: usize = arg_value(&args, "--batch")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(64);
-            let mut st = open_or_die(&store_path);
-
-            // The scoring units, by the SAME rule `Index::build` uses: a chunked
-            // parent is a container, not a candidate. Encoding containers would
-            // spend the time and then never retrieve with it.
-            let mut chunked_parents: std::collections::HashSet<u64> =
-                std::collections::HashSet::new();
-            st.for_each_node(&mut |n: node::Node| {
-                if n.is_live() {
-                    if let Some(p) = n.parent {
-                        chunked_parents.insert(p);
-                    }
-                }
-                true
-            })
-            .unwrap_or_else(|e| {
-                eprintln!("scan: {e}");
-                std::process::exit(1)
-            });
-
-            let mut units: Vec<(u64, String)> = Vec::new();
-            // THE ERA EACH UNIT ALREADY CARRIES, collected in the SAME scan that
-            // builds the unit list so the two can never disagree about which
-            // rows exist. `None` means no representation at all.
-            let mut have_era: std::collections::HashMap<u64, Option<encode::EraId>> =
-                std::collections::HashMap::new();
-            // The recipe this run mints its era with, resolved ONCE: the era
-            // record and the doc bytes both branch on the same string, so a
-            // tags-bearing run (SUBSTRATE_TEXT_RECIPE=tags) mints a new era
-            // and feeds the tags -- the two can never disagree (TFP-01 fix).
-            let recipe = encode::EncoderEra::recipe_from_env();
-            st.for_each_node(&mut |n: node::Node| {
-                if n.is_live() && !chunked_parents.contains(&n.id) {
-                    have_era.insert(n.id, n.representation.as_ref().map(|r| r.era()));
-                    units.push((n.id, encode::doc_text_for_node(&st, &n, recipe)));
-                }
-                true
-            })
-            .unwrap_or_else(|e| {
-                eprintln!("scan: {e}");
-                std::process::exit(1)
-            });
-            eprintln!(
-                "{} scoring units ({} chunked parents excluded)",
-                units.len(),
-                chunked_parents.len()
-            );
-
-            // The GEOMETRY LANE must measure the texts this encoder actually
-            // sees, not a re-derivation of them. Chunks exist only in the
-            // store, so a measurement rebuilt from the source JSONL would be
-            // measuring documents while the index holds chunks -- a different
-            // population wearing the same name.
-            if let Some(p) = arg_value(&args, "--dump-units") {
-                use std::io::Write as _;
-                let f = std::fs::File::create(&p).unwrap_or_else(|e| {
-                    eprintln!("{p}: {e}");
-                    std::process::exit(1)
-                });
-                let mut w = std::io::BufWriter::new(f);
-                for (id, t) in &units {
-                    writeln!(w, "{id}\t{}", t.replace('\\', "\\\\").replace('\n', "\\n"))
-                        .unwrap_or_else(|e| {
-                            eprintln!("write: {e}");
-                            std::process::exit(1)
-                        });
-                }
-                println!("{{\"units\":{},\"path\":\"{p}\"}}", units.len());
-                return;
-            }
-
-            let Some(spec) = choice.spec() else {
-                eprintln!("AUGMEM_ENCODER=none -- nothing to do");
-                std::process::exit(0);
-            };
-
-            if args.iter().any(|a| a == "--fit-mu") {
-                let n: usize = arg_value(&args, "--sample")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(8000);
-                // Deterministic spread over the corpus rather than the first N,
-                // which on an id-ordered store would be one namespace.
-                let stride = (units.len() / n.max(1)).max(1);
-                let sample: Vec<&str> = units
-                    .iter()
-                    .step_by(stride)
-                    .take(n)
-                    .map(|(_, t)| t.as_str())
-                    .collect();
-                eprintln!(
-                    "fitting mu on {} texts (stride {stride}) with {}",
-                    sample.len(),
-                    spec.model
-                );
-                let t0 = std::time::Instant::now();
-                let c =
-                    encode::fit_centring_from_texts(&spec, &sample, batch).unwrap_or_else(|e| {
-                        eprintln!("fit-mu: {e}");
-                        std::process::exit(1)
-                    });
-                let p = encode::mu_path();
-                c.save(&p).unwrap_or_else(|e| {
-                    eprintln!("saving {}: {e}", p.display());
-                    std::process::exit(1)
-                });
-                println!(
-                    "{{\"mu_id\":\"{}\",\"fit_n\":{},\"dim\":{},\"path\":\"{}\",\"seconds\":{:.1}}}",
-                    c.id(), c.fit_n(), c.dim(), p.display(), t0.elapsed().as_secs_f64()
-                );
-                return;
-            }
-
-            let producer = format!("augmem/{} encode", env!("CARGO_PKG_VERSION"));
-            let mut enc = match encode::open_encoder(choice, &producer, &encode::now_utc()) {
-                Ok(Some(e)) => e,
-                Ok(None) => {
-                    eprintln!("no encoder configured");
-                    std::process::exit(0)
-                }
-                Err(e) => {
-                    eprintln!("encoder: {e}");
-                    std::process::exit(1)
-                }
-            };
-            let era = enc.era().clone();
-            eprintln!(
-                "era {} model {} cap {} (native ctx {}) norm {:?}",
-                era.id(),
-                era.model,
-                era.input_cap_tokens,
-                era.model_native_ctx,
-                era.normalisation
-            );
-            encode::store_era(&mut st, &era).unwrap_or_else(|e| {
-                eprintln!("era: {e}");
-                std::process::exit(1)
-            });
-
-            // ----------------------------------------------------------------
-            // --only-missing -- ENCODE THE ROWS THAT HAVE NO VECTOR IN THIS ERA,
-            // AND LEAVE EVERY OTHER ROW BYTE-UNTOUCHED.
-            //
-            // WHY IT EXISTS. Adding a partition to a store that is already
-            // encoded left 47,549 of 101,697 scoring units without a vector,
-            // and the only way to fill them was a full re-encode: 2.7 hours, of
-            // which 1.6 hours re-derives vectors that already exist. That is
-            // not merely slow -- it REWRITES the already-encoded partition, so
-            // the incremental run can no longer claim it left the old half
-            // alone, and a later comparison of the two halves is comparing one
-            // half against a rewritten copy of itself.
-            //
-            // THE TEST IS THE ERA, NOT THE PRESENCE OF BYTES. `EraId` is
-            // content-addressed over everything that affects comparability
-            // (model, dim, cap, normalisation), so a vector from a DIFFERENT
-            // era is not a vector this run can leave in place -- it is a stale
-            // one that must be replaced. `Some(other_era)` therefore re-encodes,
-            // exactly as `None` does. Only an exact era match is skipped.
-            //
-            // IT IS OPT-IN, and deliberately. The default remains a full
-            // re-encode: a flag that silently skipped rows would be the quiet
-            // path to a half-encoded store that reports success, which is the
-            // empty-index-rebuilt-successfully failure wearing a new
-            // hat. A run that skips anything says so on stderr and puts the
-            // counts in the receipt.
-            // ----------------------------------------------------------------
-            let only_missing = args.iter().any(|a| a == "--only-missing");
-            let units_total = units.len();
-            let mut skipped_same_era = 0usize;
-            if only_missing {
-                let want = era.id();
-                units.retain(|(id, _)| {
-                    let keep = encode::needs_encoding(have_era.get(id).copied().flatten(), want);
-                    if !keep {
-                        skipped_same_era += 1;
-                    }
-                    keep
-                });
-                eprintln!(
-                    "--only-missing: {} of {units_total} units already carry era {}; encoding {}",
-                    skipped_same_era,
-                    want,
-                    units.len()
-                );
-                if units.is_empty() {
-                    eprintln!("nothing to encode -- every unit already carries this era");
-                }
-            }
-
-            let t0 = std::time::Instant::now();
-            let mut done = 0usize;
-            let mut rep_bytes = 0usize;
-            for group in units.chunks(batch) {
-                let texts: Vec<&str> = group.iter().map(|(_, t)| t.as_str()).collect();
-                let reps = enc.encode(&texts).unwrap_or_else(|e| {
-                    eprintln!("\nencode: {e}");
-                    std::process::exit(1)
-                });
-                for ((id, _), rep) in group.iter().zip(reps) {
-                    let mut n = match st.get_node(*id) {
-                        Ok(Some(n)) => n,
-                        _ => continue,
-                    };
-                    rep_bytes += rep.bytes_len();
-                    n.representation = Some(rep);
-                    st.put_node(&n).unwrap_or_else(|e| {
-                        eprintln!("\nput: {e}");
-                        std::process::exit(1)
-                    });
-                }
-                done += group.len();
-                // COMMIT CADENCE: commit() appends a FULL directory chain (~27B x live records).
-                // Committing every batch made the 655k-node canon encode write ~390GB of dir pages
-                // — O(N^2) in commits. One commit per 4096 units bounds total dir-chain bytes to
-                // ~4GB for the full canon while still acking crash recovery every ~80s at encode
-                // speed.
-                if done % 4096 < group.len() {
-                    st.commit().unwrap_or_else(|e| {
-                        eprintln!("\ncommit: {e}");
-                        std::process::exit(1)
-                    });
-                }
-                let el = t0.elapsed().as_secs_f64();
-                eprint!(
-                    "\r  {done}/{} units  {:.1}/s  eta {:.0}s        ",
-                    units.len(),
-                    done as f64 / el.max(1e-9),
-                    (units.len() - done) as f64 / (done as f64 / el.max(1e-9)).max(1e-9)
-                );
-            }
-            // FINAL COMMIT: the cadence gate above can leave the last <4096 units staged but
-            // unacked; a kill here would silently drop them. Always ack once at the end.
-            st.commit().unwrap_or_else(|e| {
-                eprintln!("\nfinal commit: {e}");
-                std::process::exit(1)
-            });
-            let secs = t0.elapsed().as_secs_f64();
-            let s = enc.stats();
-            let (rows, enc_secs, tok_max, tok_sum) =
-                (s.rows, s.encode_secs, s.tok_max_seen, s.tok_sum);
-            eprintln!("\r  done{:40}", "");
-            // SERIALISED, NOT HAND-ASSEMBLED. until a later revision this was a
-            // format! string that interpolated the bare token
-            // UNKNOWN-CAP-REACHED into the `truncated_rows` slot, unquoted.
-            // That made `encode.json` INVALID JSON, the watcher that fills
-            // the encode report died on it ("Expecting value: line 1 column
-            // 239"), and the section was left saying the encode never wrote a
-            // receipt — when it had, and the encode had in fact completed
-            // 59,504/59,504. A receipt nobody can parse is worse than no
-            // receipt, because it reads as absence rather than as breakage.
-            //
-            // And the value was never unknown: the sidecar counts n_at_cap on
-            // every batch and always did. It is now read.
-            println!(
-                "{}",
-                serde_json::json!({
-                    "era": era.id().to_string(),
-                    "model": era.model,
-                    // `units` is what THIS RUN was asked to encode. Under
-                    // --only-missing that is not the corpus, so the corpus figure
-                    // and the skip count are both reported rather than left to be
-                    // inferred from a difference -- a receipt whose `units` silently
-                    // means two different things depending on a flag is how a
-                    // partial encode gets read as a complete one.
-                    "units": units.len(),
-                    "units_in_store": units_total,
-                    "only_missing": only_missing,
-                    "skipped_same_era": skipped_same_era,
-                    "encoded": done,
-                    "dim": era.dim,
-                    "cap_tokens": era.input_cap_tokens,
-                    "native_ctx": era.model_native_ctx,
-                    "cap_is_inert": era.cap_is_inert(),
-                    "tok_max_seen": tok_max,
-                    "tok_mean": if rows > 0 { tok_sum as f64 / rows as f64 } else { 0.0 },
-                    "truncated_rows": s.n_at_cap,
-                    "wall_seconds": secs,
-                    "model_seconds": enc_secs,
-                    "units_per_s": done as f64 / secs.max(1e-9),
-                    "representation_bytes": rep_bytes,
-                    "text_recipe": era.text_recipe,
-                })
-            );
-        }
+        "encode" => encode_cli(&args, &mut open_or_die(&store_path), true),
 
         // THE EMIT-SLOT COMPETITION NUMBER, and it is a COMPOSITION CENSUS, not
         // a score. Nothing here is graded, no gold is consulted and no question
@@ -5248,6 +5378,9 @@ fn main() {
         // v0.2.0: per-RPC short-lived store flock so multiple local MCP clients
         // (e.g. Claude Code + Cursor + Codex) can stay connected simultaneously.
         "--mcp" => {
+            if let Some(project) = arg_value(&args, "--project") {
+                std::env::set_var("AUGMEM_PROJECT", project);
+            }
             match arg_value_strict(&args, "--mcp-root") {
                 Ok(Some(root)) => std::env::set_var("AUGMEM_MCP_ROOT", root),
                 Ok(None) => {}
@@ -5267,11 +5400,11 @@ fn main() {
 
         // : native µs calibrated verdict from the sealed A4 fusion + iso17 map. Storeless — pure
         // function, no open needed.
-        "kev-verdict" => {
-            std::process::exit(kev::kev_verdict_cli(&args));
+        "calibrated-verdict" | "kev-verdict" => {
+            std::process::exit(kev::calibrated_verdict_cli(&args));
         }
 
-        // v0.5.0: pure deterministic zero-token scripted tools (`augmem tools ...`).
+        // v0.5.0: pure deterministic (no model calls) scripted tools (`augmem tools ...`).
         "tools" => {
             std::process::exit(scripted_tools::cli::main_with(&args));
         }
@@ -5316,7 +5449,7 @@ fn main() {
                 .unwrap_or_default();
             if content.trim().is_empty() {
                 eprintln!(
-                    "usage: augmem decide \"Decision text...\" [--store PATH] [--project ID] [--supersedes ID,ID] [--force]"
+                    "usage: augmem decide \"Decision text...\" [--store PATH] [--project ID] [--supersedes ID,ID]"
                 );
                 std::process::exit(2);
             }
@@ -5477,7 +5610,7 @@ fn main() {
         // v0.5.0: blind backup-and-restore parity drill (`DRILL_OK` + SHA-256 receipt).
         "drill" => {
             let st = open_or_die(&store_path);
-            match governance::backup_restore_drill(&st, &store_path) {
+            match governance::backup_restore_drill(&st, &store_path, process_key()) {
                 Ok(rep) => println!("{}", serde_json::to_string_pretty(&rep).unwrap()),
                 Err(e) => {
                     eprintln!("augmem drill: {e}");
@@ -5510,7 +5643,17 @@ fn main() {
                 dry_run: has_flag(&args, "--dry-run"),
             };
             let mut st = open_or_die(&store_path);
-            match governance::maintain(&mut st, &opts) {
+            if !opts.dry_run
+                && has_flag(&args, "--reencode-on-era-mismatch")
+                && governance::warn_era(&st)
+            {
+                if encode::EncoderChoice::from_env() == encode::EncoderChoice::None {
+                    eprintln!("augmem: configure an encoder before re-encoding");
+                    std::process::exit(1);
+                }
+                encode_cli(&["encode".into(), "--force".into()], &mut st, false);
+            }
+            match governance::maintain_with_key(&mut st, &opts, process_key()) {
                 Ok(rep) => {
                     if has_flag(&args, "--json") {
                         println!("{}", serde_json::to_string_pretty(&rep).unwrap());
@@ -5547,6 +5690,16 @@ fn main() {
         }
 
         // v0.5.0: idempotently seed the 6 standing Perfect Memory operating rules into `pinned`.
+        "seed-skills" => {
+            let mut st = open_or_die(&store_path);
+            match governance::seed_skills(&mut st, arg_value(&args, "--project").as_deref()) {
+                Ok(saved) => println!("{}", serde_json::json!({"saved":saved})),
+                Err(e) => {
+                    eprintln!("augmem seed-skills: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "seed-rules" => {
             let project_id =
                 arg_value(&args, "--project").or_else(|| arg_value(&args, "--project-id"));

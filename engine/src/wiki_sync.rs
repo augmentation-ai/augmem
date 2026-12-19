@@ -396,8 +396,36 @@ pub fn split_markdown_sections(markdown: &str) -> Vec<(String, String)> {
     bounded
 }
 
+fn isolated_git() -> Command {
+    let mut git = Command::new("git");
+    git.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.untrackedCache=false",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "protocol.allow=never",
+        ]);
+    git
+}
+
 fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = isolated_git()
         .arg("-C")
         .arg(repo_dir)
         .args(args)
@@ -499,13 +527,10 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
             std::process::id(),
             unix_now()
         ));
-        let status = Command::new("git")
-            .env("GIT_TERMINAL_PROMPT", "0")
+        let status = isolated_git()
             .args([
                 "-c",
                 "core.symlinks=false",
-                "-c",
-                "protocol.allow=never",
                 "-c",
                 "protocol.https.allow=always",
                 "-c",
@@ -570,6 +595,7 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
     let mut existing =
         collect_existing_hashes(store, &tracked_namespaces, opts.project_id.as_deref())?;
 
+    let mut skipped_non_regular = 0usize;
     let ls_out = run_git(&repo_dir, &["ls-files", "-s", "--", "*.md", "*.MD"])?;
     let mut entries: Vec<(String, String)> = Vec::new();
     for line in ls_out.lines() {
@@ -582,7 +608,8 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
         }
         let mode = parts[0];
         let blob = parts[1];
-        if mode == "120000" {
+        if !matches!(mode, "100644" | "100755") {
+            skipped_non_regular += 1;
             continue; // Refuse git symlinks
         }
         if rel.contains("..") || rel.starts_with('/') {
@@ -602,7 +629,6 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
     let mut commits_saved = 0usize;
     let mut skipped_unchanged = 0usize;
     let mut skipped_secret_guard = 0usize;
-    let mut skipped_non_regular = 0usize;
     let mut saved_ids: Vec<u64> = Vec::new();
     let mut used_ns: BTreeSet<String> = BTreeSet::new();
 
@@ -914,6 +940,34 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn local_and_clone_git_have_isolated_defaults() {
+        let git = isolated_git();
+        let vars: std::collections::BTreeMap<_, _> = git
+            .get_envs()
+            .map(|(k, v)| (k.to_str().unwrap(), v.map(|value| value.to_str().unwrap())))
+            .collect();
+        assert_eq!(vars["GIT_CONFIG_NOSYSTEM"], Some("1"));
+        assert_eq!(vars["GIT_CONFIG_GLOBAL"], Some("/dev/null"));
+        assert_eq!(vars["GIT_TERMINAL_PROMPT"], Some("0"));
+        for k in [
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+        ] {
+            assert_eq!(vars[k], None);
+        }
+        let args: Vec<_> = git.get_args().map(|s| s.to_str().unwrap()).collect();
+        for v in [
+            "core.fsmonitor=",
+            "core.hooksPath=/dev/null",
+            "protocol.allow=never",
+        ] {
+            assert!(args.windows(2).any(|p| p == ["-c", v]));
+        }
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(

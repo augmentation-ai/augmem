@@ -187,6 +187,8 @@ class FirstSetupRecovery(unittest.TestCase):
             expected_pin = "a" * 64
 
             def fake_run(binary, args, env, **kwargs):
+                if args == ["--version"]:
+                    return "augmem 0.5.1"
                 out_path = Path(args[args.index("--out") + 1])
                 out_path.write_text('{"model":"nomic","dim":768}\n')
                 return expected_pin + "\n"
@@ -503,7 +505,7 @@ class TypedRecordsSdkUnit(unittest.TestCase):
         import augmem
         from augmem import EngineError
 
-        self.assertEqual(augmem.__version__, "0.5.0")
+        self.assertEqual(augmem.__version__, "0.5.1")
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

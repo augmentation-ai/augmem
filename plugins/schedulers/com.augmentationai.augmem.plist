@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.augmentationai.augmem</string>
+  <key>StartInterval</key><integer>3600</integer>
+  <key>ProgramArguments</key>
+  <array>
+    <string>USER_HOME/.augmem/augmem</string><string>maintain</string>
+    <string>--store</string><string>USER_HOME/.augmem/memory.store</string>
+    <string>--key-file</string><string>USER_HOME/.augmem/store.key</string>
+  </array>
+</dict></plist>

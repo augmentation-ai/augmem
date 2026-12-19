@@ -7,8 +7,8 @@
 //! - `BiometricEveryTime`: requires a fresh biometric verification on EVERY `vault_use` call.
 //!
 //! Platform adapters:
-//! - `AndroidS25PhoneLinkAdapter`: verifies signed push-challenge callbacks from Augmentation AI
-//!   Phone Link on the owner's S25 (BLAKE3 keyed MAC + challenge/nonce/expiry check).
+//! - `PhoneLinkAdapter`: verifies signed push-challenge callbacks from Augmentation AI
+//!   Phone Link on the paired device (BLAKE3 keyed MAC + challenge/nonce/expiry check).
 //! - `MacOsTouchIdAdapter`: LocalAuthentication / `security` helper hook (fails closed when
 //!   unavailable).
 //! - `WindowsHelloAdapter`: Windows Hello verifier hook (fails closed when unavailable).
@@ -120,7 +120,7 @@ pub trait BiometricVerifier: Send + Sync {
     fn verify(&self, challenge: &BiometricChallenge) -> Result<BiometricDecision, VaultError>;
 }
 
-/// Signed response payload returned by Android S25 Phone Link push challenge.
+/// Signed response payload returned by phone link push challenge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneLinkPushResponse {
     pub challenge_id: String,
@@ -130,19 +130,19 @@ pub struct PhoneLinkPushResponse {
     pub mac_hex: String,
 }
 
-/// Callback function signature for delivering an S25 Phone Link push challenge.
+/// Callback function signature for delivering a phone link push challenge.
 pub type PhoneLinkCallback = Box<
     dyn Fn(&BiometricChallenge) -> Result<Option<PhoneLinkPushResponse>, VaultError> + Send + Sync,
 >;
 
-/// Android S25 Phone Link biometric push-challenge verifier adapter.
-pub struct AndroidS25PhoneLinkAdapter {
+/// phone link biometric push-challenge verifier adapter.
+pub struct PhoneLinkAdapter {
     device_id: String,
     shared_mac_key: [u8; 32],
     callback: PhoneLinkCallback,
 }
 
-impl AndroidS25PhoneLinkAdapter {
+impl PhoneLinkAdapter {
     pub fn new(
         device_id: impl Into<String>,
         shared_mac_key: [u8; 32],
@@ -164,6 +164,7 @@ impl AndroidS25PhoneLinkAdapter {
         verified_at_unix_ms: u64,
     ) -> String {
         let mut h = blake3::Hasher::new_keyed(shared_mac_key);
+        // Preserve the v1 MAC domain for paired devices.
         h.update(b"augvault:s25-phonelink:v1:");
         h.update(&challenge.canonical_digest());
         h.update(device_id.as_bytes());
@@ -173,9 +174,9 @@ impl AndroidS25PhoneLinkAdapter {
     }
 }
 
-impl BiometricVerifier for AndroidS25PhoneLinkAdapter {
+impl BiometricVerifier for PhoneLinkAdapter {
     fn adapter_name(&self) -> &'static str {
-        "android_s25_phone_link"
+        "phone_link"
     }
 
     fn verify(&self, challenge: &BiometricChallenge) -> Result<BiometricDecision, VaultError> {
@@ -204,12 +205,12 @@ impl BiometricVerifier for AndroidS25PhoneLinkAdapter {
         }
         if resp.approved {
             Ok(BiometricDecision::Approved {
-                verifier: format!("android_s25_phone_link:{}", self.device_id),
+                verifier: format!("phone_link:{}", self.device_id),
                 verified_at_unix_ms: resp.verified_at_unix_ms,
             })
         } else {
             Ok(BiometricDecision::Denied {
-                reason: "owner denied on S25 Phone Link".to_string(),
+                reason: "owner denied on phone link".to_string(),
             })
         }
     }

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "augmem": {
+      "command": "augmem",
+      "args": [
+        "--mcp"
+      ]
+    }
+  }
+}

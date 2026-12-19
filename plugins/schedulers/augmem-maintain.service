@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify encrypted augmem store and run maintenance
+ConditionPathExists=%h/.augmem/memory.store/store.mdbx
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=%h/.augmem/augmem maintain --store %h/.augmem/memory.store --key-file %h/.augmem/store.key
+NoNewPrivileges=yes
+PrivateTmp=yes

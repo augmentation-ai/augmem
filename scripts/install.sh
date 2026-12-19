@@ -3,8 +3,7 @@
 # Pure POSIX /bin/sh (runs cleanly under dash, ash, macOS /bin/sh, and bash).
 # (#25066 Sec 4: top-of-file AUG_READONLY_GATE, ancestor-walking symlink refusal,
 #  and tar -tvzf member-type guard rejecting symlinks, hardlinks, devices, and FIFOs.)
-# Supports: augmem (AGPL-3.0-or-later), vpqn (AGPL-3.0-or-later),
-#           augnet (Apache-2.0), opencancer (MIT), augshell (AGPL-3.0-or-later).
+# Supports augmem and vpqn (AGPL-3.0-or-later).
 # Platforms: Linux (x86_64, aarch64), WSL, macOS (x86_64, arm64).
 # Security: HTTPS-only, SHA256SUMS-first resolution, strict SHA-256 verification,
 #           tar path-traversal + member-type guard, ancestor-walking symlink refusal,
@@ -47,11 +46,11 @@ Augmentation AI Sovereign Installer (https://augmentationai.com/download/)
 
 Usage: install.sh [PRODUCT] [OPTIONS]
   PRODUCT           Optional positional product name (same as --product NAME)
-  --product NAME    Product to install: augmem | vpqn | augnet | opencancer | augshell
+  --product NAME    Product to install: augmem | vpqn
                     (default: augmem)
   --version VER     Version tag (default: pinned version for product)
   --prefix DIR      Install prefix (default: $HOME/.local; non-root safe)
-  --base-url URL    HTTPS download base URL (default: https://augmentationai.com/download)
+  --base-url URL    Override download base (augmem defaults to GitHub Releases)
   --local-dir DIR   Air-gapped local directory containing artifacts + SHA256SUMS
   --aar             For --product vpqn: explicitly select Android .aar library (overrides desktop tarball if both present)
   --dry-run         Fetch/read SHA256SUMS and resolve real artifact URL without writing --prefix
@@ -97,20 +96,15 @@ check_no_symlink_chain() {
 
 default_version_for() {
   case "$1" in
-    augmem)     printf 'v0.3.1\n' ;;
-    vpqn)       printf 'v0.1.1\n' ;;
-    augnet)     printf 'v0.1.0-alpha\n' ;;
-    opencancer) printf 'v0.1.0\n' ;;
-    augshell)   printf 'v0.4.0-alpha\n' ;;
+    augmem)     printf 'v0.5.1\n' ;;
+    vpqn)       printf 'v0.2.0\n' ;;
     *)          return 1 ;;
   esac
 }
 
 default_license_for() {
   case "$1" in
-    augmem|vpqn|augshell)        printf 'AGPL-3.0-or-later\n' ;;
-    augnet)                      printf 'Apache-2.0\n' ;;
-    opencancer)                  printf 'MIT\n' ;;
+    augmem|vpqn)        printf 'AGPL-3.0-or-later\n' ;;
     *)                           return 1 ;;
   esac
 }
@@ -287,7 +281,7 @@ obtain_artifact() {
     [ -f "${LOCAL_DIR}/${fname}" ] || die "missing local artifact: ${LOCAL_DIR}/${fname}" 2
     cp -- "${LOCAL_DIR}/${fname}" "$dest"
   else
-    fetch_https "${BASE_URL}/${PRODUCT}/${VERSION}/${fname}" "$dest"
+    fetch_https "${RELEASE_URL}/${fname}" "$dest"
   fi
 }
 
@@ -323,7 +317,7 @@ resolve_primary_artifact() {
       # From v0.3.1 every release ships the native engine per platform; the Python source archive has no engine,
       # so falling back to it would print INSTALL_OK for an install that cannot run. Refuse instead.
       if augmem_contract_version "$VERSION"; then
-        die "no native ${TARGET_TRIPLE} engine for augmem ${VERSION} in ${BASE_URL}/augmem/${VERSION}/SHA256SUMS: this release does not publish one for your platform, so nothing was installed (see https://github.com/augmentation-ai/augmem/releases/tag/${VERSION})" 2
+        die "no native ${TARGET_TRIPLE} engine for augmem ${VERSION} in ${RELEASE_URL}/SHA256SUMS: this release does not publish one for your platform, so nothing was installed (see https://github.com/augmentation-ai/augmem/releases/tag/${VERSION})" 2
       fi
       for cand in "augmem-${ver_plain}.tar.gz" "augmem-${VERSION}.tar.gz"; do
         if sums_has_file "$sums_file" "$cand"; then
@@ -337,33 +331,6 @@ resolve_primary_artifact() {
       for cand in "vpqn-${VERSION}.aar" "vpqn-${ver_plain}.aar"; do
         if sums_has_file "$sums_file" "$cand"; then
           die "no native ${TARGET_TRIPLE} tarball for vpqn ${VERSION} in ${BASE_URL}/vpqn/${VERSION}/SHA256SUMS (only Android ${cand} is hosted there); download Linux/macOS/Windows binaries from https://github.com/augmentation-ai/VPQN/releases/tag/${VERSION} or pass --aar for Android" 2
-        fi
-      done
-      ;;
-    augnet)
-      for cand in "augnet-cleanroom-${VERSION}-apache-2.0.tar.gz" "augnet-cleanroom-${VERSION}-mit.tar.gz" "augnet-${VERSION}.tar.gz"; do
-        if sums_has_file "$sums_file" "$cand"; then
-          ARTIFACT_NAME="$cand"
-          ARTIFACT_KIND="tarball"
-          return 0
-        fi
-      done
-      ;;
-    opencancer)
-      for cand in "opencancer-mit-${VERSION}.tar.gz" "opencancer-${VERSION}.tar.gz"; do
-        if sums_has_file "$sums_file" "$cand"; then
-          ARTIFACT_NAME="$cand"
-          ARTIFACT_KIND="tarball"
-          return 0
-        fi
-      done
-      ;;
-    augshell)
-      for cand in "augshell-${VERSION}.tar.gz" "augshell-${ver_plain}.tar.gz"; do
-        if sums_has_file "$sums_file" "$cand"; then
-          ARTIFACT_NAME="$cand"
-          ARTIFACT_KIND="tarball"
-          return 0
         fi
       done
       ;;
@@ -455,22 +422,6 @@ EOF
   INSTALLED_BINS=$((INSTALLED_BINS + 1))
 }
 
-install_opencancer_daemon_launcher() {
-  launcher="${BIN_DIR}/opencancer-daemon"
-  check_no_symlink_chain "$launcher"
-  cat <<'EOF' > "${TMP_WORK}/opencancer-daemon"
-#!/bin/sh
-set -eu
-BIN_SELF="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
-SHARE_DIR="$(dirname -- "$BIN_SELF")/share/opencancer"
-PYTHONPATH="${SHARE_DIR}${PYTHONPATH:+:$PYTHONPATH}"
-export PYTHONPATH
-exec python3 "${SHARE_DIR}/scripts/opencancer_daemon.py" "$@"
-EOF
-  install -m 0755 -- "${TMP_WORK}/opencancer-daemon" "$launcher"
-  INSTALLED_BINS=$((INSTALLED_BINS + 1))
-}
-
 # True for augmem versions >= 0.3.1 (the releases that ship the native engine + scripts/ contract). Older releases,
 # e.g. v0.3.0, keep the original install path. Numeric compare only; a -rc suffix is ignored.
 augmem_contract_version() {
@@ -516,6 +467,12 @@ require_file() {
       install -m 0755 -- "$SRC_ROOT/augmem" "$SHARE_DIR/bin/augmem"
       reported=$("$SHARE_DIR/bin/augmem" --version) || die "augmem --version failed on $TARGET_TRIPLE" 2
       [ "$reported" = "augmem ${VERSION#v}" ] || die "wrong native version: $reported" 2
+      for doc in NOTICE THIRD_PARTY_NOTICES.md LICENSING.md PRIVACY.md; do
+        if [ -f "$SRC_ROOT/$doc" ]; then install -m 0644 -- "$SRC_ROOT/$doc" "$SHARE_DIR/$doc"; fi
+      done
+      if [ -d "$SRC_ROOT/adapters" ]; then copy_tree_safe "$SRC_ROOT/adapters" "$SHARE_DIR/bin/adapters"; fi
+      if [ -d "$SRC_ROOT/plugins" ]; then copy_tree_safe "$SRC_ROOT/plugins" "$SHARE_DIR/plugins"; fi
+      if [ -d "$SRC_ROOT/templates" ]; then copy_tree_safe "$SRC_ROOT/templates" "$SHARE_DIR/templates"; fi
       copy_tree_safe "$SRC_ROOT/scripts" "$SHARE_DIR/scripts"
       copy_tree_safe "$SRC_ROOT/examples" "$SHARE_DIR/examples"
       chmod 0755 -- "$SHARE_DIR/scripts/fetch-models.sh"
@@ -826,7 +783,7 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
-    augmem|vpqn|augnet|opencancer|augshell)
+    augmem|vpqn)
       [ "$PRODUCT_SET" -eq 0 ] || die "product specified more than once: $1" 2
       PRODUCT="$1"
       PRODUCT_SET=1
@@ -839,7 +796,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$ALLOW_AAR" -eq 0 ] || [ "$PRODUCT" = "vpqn" ] || die "--aar is only valid with --product vpqn" 2
-LICENSE_SPDX="$(default_license_for "$PRODUCT")" || die "unknown product: $PRODUCT (expected augmem|vpqn|augnet|opencancer|augshell)" 2
+LICENSE_SPDX="$(default_license_for "$PRODUCT")" || die "unknown product: $PRODUCT (expected augmem|vpqn)" 2
 if [ -z "$VERSION" ]; then
   VERSION="$(default_version_for "$PRODUCT")"
 fi
@@ -877,7 +834,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-SUMS_URL="${BASE_URL}/${PRODUCT}/${VERSION}/SHA256SUMS"
+RELEASE_URL="${BASE_URL}/${PRODUCT}/${VERSION}"
+if [ "$PRODUCT" = augmem ] && [ "$BASE_URL" = "$DEFAULT_BASE_URL" ]; then
+  RELEASE_URL="https://github.com/augmentation-ai/augmem/releases/download/${VERSION}"
+fi
+SUMS_URL="${RELEASE_URL}/SHA256SUMS"
 SUMS_LOCAL="${TMP_WORK}/SHA256SUMS"
 
 # Always fetch/read SHA256SUMS FIRST (even in --dry-run) so artifact resolution is live-verified.
@@ -892,7 +853,7 @@ fi
 [ -s "$SUMS_LOCAL" ] || die "empty SHA256SUMS file" 2
 
 resolve_primary_artifact "$SUMS_LOCAL"
-ARCHIVE_URL="${BASE_URL}/${PRODUCT}/${VERSION}/${ARTIFACT_NAME}"
+ARCHIVE_URL="${RELEASE_URL}/${ARTIFACT_NAME}"
 
 if [ "$DRY_RUN" -eq 1 ] && [ -z "$LOCAL_DIR" ]; then
   printf 'DRY_RUN_OK product=%s version=%s license=%s platform=%s prefix=%s archive_url=%s sums_url=%s kind=%s\n' \
@@ -985,26 +946,6 @@ else
       if [ "$INSTALLED_BINS" -eq 0 ] && [ -d "${SHARE_DIR}/src/augmem" ]; then
         install_augmem_sdk_launcher
       fi
-      ;;
-    opencancer)
-      for doc_name in LICENSE README.md pyproject.toml; do
-        if [ -f "${SRC_ROOT}/${doc_name}" ] && [ ! -L "${SRC_ROOT}/${doc_name}" ]; then
-          check_no_symlink_chain "${SHARE_DIR}/${doc_name}"
-          install -m 0644 -- "${SRC_ROOT}/${doc_name}" "${SHARE_DIR}/${doc_name}"
-        fi
-      done
-      if [ -d "${SRC_ROOT}/cancer_engine" ] && [ ! -L "${SRC_ROOT}/cancer_engine" ]; then
-        copy_tree_safe "${SRC_ROOT}/cancer_engine" "${SHARE_DIR}/cancer_engine"
-      fi
-      if [ -d "${SRC_ROOT}/scripts" ] && [ ! -L "${SRC_ROOT}/scripts" ]; then
-        copy_tree_safe "${SRC_ROOT}/scripts" "${SHARE_DIR}/scripts"
-      fi
-      if [ -f "${SHARE_DIR}/scripts/opencancer_daemon.py" ]; then
-        install_opencancer_daemon_launcher
-      fi
-      ;;
-    augnet|augshell)
-      copy_tree_safe "$SRC_ROOT" "$SHARE_DIR"
       ;;
   esac
 

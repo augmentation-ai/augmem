@@ -78,7 +78,7 @@ class CleanroomFirstRunUxTests(unittest.TestCase):
             meta.mkdir(parents=True)
             env = client.default_engine_env(str(root / "no-models-here"))
 
-            with mock.patch.object(client, "_run", side_effect=client.EngineError("nomic-profile failed: os error 2")):
+            with mock.patch.object(client, "_run", side_effect=["augmem 0.5.1", client.EngineError("nomic-profile failed: os error 2")]):
                 with self.assertRaises(client.EngineError) as ctx:
                     client._ensure_profile("augmem", env, meta)
 

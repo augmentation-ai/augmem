@@ -1,4 +1,4 @@
-//! VB2 / monster S24: "one tool -> structured FINDING node in the store -> room-visible". Pure: the store and the room are
+//! Snapshot diagnostics: "one tool -> structured FINDING node in the store -> room-visible". Pure: the store and the room are
 //! reached through the `Sink` / `RoomOut` traits, so this module is testable without a service. A finding is TRUSTED only when
 //! `persist` read the node back by id and matched namespace and content sha256 (`state == "verified"`); everything else is
 //! shown as unverified, spooled or refused and the room text says so. Provenance is bounded: ids, hashes, sizes, <=8 short refs.
@@ -79,13 +79,13 @@ pub fn headline(op: &str, r: &Value) -> (&'static str, String, Vec<String>) {
         "debug.diff_era" => (if r["identical"] == json!(true) { "info" } else { "notice" }, format!("diff_era {} -> {}: store {} knobs {} code {} difference(s)", r["era_a"].as_str().unwrap_or("?"), r["era_b"].as_str().unwrap_or("?"), r["differences"]["store"], r["differences"]["knobs"], r["differences"]["code"]), vec![]),
         "debug.replay" => (if r["verdict"] == "stuck_signature" { "warning" } else { "info" }, format!("replay {}: {} ({} events, {} failures, {} signal(s), executed 0)", r["task_id"].as_str().unwrap_or("?"), r["verdict"].as_str().unwrap_or("?"), r["events"], r["failures"], r["signals_total"]), r["signals"].as_array().into_iter().flatten().map(|s| format!("signal:{}@seq{}", s["kind"].as_str().unwrap_or("?"), s["seq"])).take(MAX_REFS).collect()),
         "debug.diagnose" => ("warning", format!("diagnose ({}): top cause {} after {} round(s), {}", r["armed_by"].as_str().unwrap_or("manual"), r["top_cause"].as_str().unwrap_or("none"), r["rounds"].as_array().map_or(0, Vec::len), r["stopped"].as_str().unwrap_or("?")), refs(&r["hypotheses"])),
-        // scripted_tools-rs additions: the five scripted-tools statistics tools, kev_verdict and forge_suggest (the v2 registry had no headline for them)
+        // scripted_tools-rs additions: the five scripted-tools statistics tools, calibrated_verdict and forge_suggest (the v2 registry had no headline for them)
         "falsify" => (if r["verdict"] == "KEEP" { "info" } else { "notice" }, format!("falsify: {} delta {} pp, 95% CI [{}, {}] pp, n={}", r["verdict"].as_str().unwrap_or("?"), num(&r["delta_pp"]), num(&r["ci_lo_pp"]), num(&r["ci_hi_pp"]), r["n"]), vec![]),
         "autopsy" => ("info", format!("autopsy (grade reports): mean answer-bearing delta {} pp over {} set(s)", num(&r["mean"]["delta_pp"]), r["rows"].as_array().map_or(0, Vec::len)), vec![]),
         "paired_delta" => (if r["significant_0_05"] == json!(true) { "notice" } else { "info" }, format!("paired_delta: +{}/-{} flips, delta {} pp, McNemar p={}, n={}", r["gained"], r["lost"], num(&r["delta_pp"]), num(&r["mcnemar_exact_p"]), r["n"]), vec![]),
         "ab_ci" => ("info", format!("ab_ci: delta {} CI [{}, {}] ({}), n={}/{}", num(&r["delta"]), num(&r["ci_lo"]), num(&r["ci_hi"]), if r["excludes_zero"] == json!(true) { "excludes zero" } else { "spans zero" }, r["n_a"], r["n_b"]), vec![]),
         "mde" => ("info", format!("mde: {} at n={} sd={} (alpha {}, power {})", num(&r["mde"]), r["n"], num(&r["sd"]), num(&r["alpha"]), num(&r["power"])), vec![]),
-        "kev_verdict" => ("info", format!("kev_verdict: {} (p={})", r["verdict"].as_str().unwrap_or("?"), if r["p"].is_null() { "null".to_string() } else { num(&r["p"]) }), vec![]),
+        "calibrated_verdict" => ("info", format!("calibrated_verdict: {} (p={})", r["verdict"].as_str().unwrap_or("?"), if r["p"].is_null() { "null".to_string() } else { num(&r["p"]) }), vec![]),
         "forge_suggest" => (if r["candidates"].as_array().map_or(false, |a| !a.is_empty()) { "notice" } else { "info" }, format!("forge_suggest: {} command shape(s) repeated {}+ times among {} lines (suggestions only)", r["candidates"].as_array().map_or(0, Vec::len), r["min_repeats"], r["lines_considered"]), vec![]),
         _ => ("info", format!("{op}: done"), vec![]),
     }

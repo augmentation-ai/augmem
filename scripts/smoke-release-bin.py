@@ -123,6 +123,11 @@ def check_layout(unpacked_dir: Path, bin_name: str) -> Path:
         raise AssertionError(f"packaged binary missing: {bin_path}")
     required_files = [
         "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md",
+        "LICENSING.md",
+        "PRIVACY.md",
+        "plugins/README.md",
         "README.md",
         "CHANGELOG.md",
         "MODELS.md",

@@ -1,6 +1,6 @@
-//! kev.rs — native Kev verdict (Angur / Bot 1, 2026-10-03, PREREG-KEV-VERDICT)
+//! Calibrated probability and verdict.
 //!
-//! Sealed A4 fusion (KEV-HD3, node 3664404) + LEARN2B isotonic map, exposed as
+//! Logistic scoring and isotonic calibration, exposed as
 //! a µs engine tool. Inputs are exactly the two features A4 was trained on:
 //! logit_diff (KaLM logit difference) and hd_qdist (SimHash512 Hamming distance
 //! query→doc). Everything else abstains. Fail-open: any parse/NaN error returns
@@ -8,16 +8,16 @@
 
 use serde_json::json;
 
-/// A4 fused weights (banked KEV-HD3 2026-10-02; LOCO 8-fold OOF +4.2pt yield).
+/// Logistic model weights.
 pub const KEV_A4_W0: f32 = 0.852; // weight on logit_diff
 pub const KEV_A4_W1: f32 = 0.254_085_57; // weight on standardized hd_qdist
 pub const KEV_A4_B: f32 = -2.434; // intercept
 pub const KEV_HD_MU: f32 = 227.135_94; // train-set mean of hd_qdist
 pub const KEV_HD_SD: f32 = 19.123_17; // train-set std of hd_qdist
-/// Abstain band: Kev votes only where |p - 0.5| >= this (frozen config).
+/// Abstain band: The classifier votes only where |p - 0.5| >= this (frozen config).
 pub const KEV_ABSTAIN: f32 = 0.10;
 
-/// LEARN2B's 17-knot isotonic map (learn2/runs/KEV-final.txt, arm B).
+/// Isotonic calibration knots.
 /// ECE 0.443 -> 0.065. Piecewise-linear, clamped at the ends (numpy.interp).
 pub const KEV_ISO_XS: [f32; 17] = [
     -1.638_427_8,
@@ -102,9 +102,9 @@ pub fn verdict(logit_diff: f32, hd_qdist: f32) -> (f32, &'static str) {
     (p, v)
 }
 
-/// CLI arm for `augmem kev-verdict --features '<json>'`.
+/// CLI arm for `augmem calibrated-verdict --features '<json>'`.
 /// Fail-open: any error -> p null, verdict abstain, exit 0.
-pub fn kev_verdict_cli(args: &[String]) -> i32 {
+pub fn calibrated_verdict_cli(args: &[String]) -> i32 {
     let fj = match arg_value(args, "--features") {
         Some(s) => s,
         None => {
@@ -219,15 +219,15 @@ mod tests {
 use crate::scripted_tools::tools::tool::{Ctx, OracleInfo, ScriptedTool, ToolError};
 use serde_json::Value;
 
-/// `kev_verdict`: the engine's `kev-verdict --features` arm as a tool. Same fail-open rule as the CLI: a non-finite feature or a
+/// `calibrated_verdict`: the engine's `calibrated-verdict --features` arm as a tool. Same fail-open rule as the CLI: a non-finite feature or a
 /// non-finite output is `p: null, verdict: "abstain"` with an `err`, never a panic and never an invented number.
-pub struct KevVerdict;
-impl ScriptedTool for KevVerdict {
+pub struct CalibratedVerdict;
+impl ScriptedTool for CalibratedVerdict {
     fn name(&self) -> &'static str {
-        "kev_verdict"
+        "calibrated_verdict"
     }
     fn about(&self) -> &'static str {
-        "Kev calibrated verdict (sealed A4 fusion + 17-knot isotonic map, ECE 0.443 -> 0.065) from logit_diff and hd_qdist: p, yes/no/abstain."
+        "Calibrated verdict from logit_diff and hd_qdist: p, yes/no/abstain."
     }
     fn schema(&self) -> Value {
         json!({"type": "object", "required": ["logit_diff", "hd_qdist"], "additionalProperties": false, "properties": {
@@ -236,14 +236,14 @@ impl ScriptedTool for KevVerdict {
     fn oracle(&self) -> OracleInfo {
         OracleInfo {
             kind: "engine-source",
-            reference: "engine kev.rs (PREREG-KEV-VERDICT 2026-10-03), unit tests ported",
+            reference: "Calibration tests",
         }
     }
     fn compute(&self, args: &Value, _ctx: &Ctx) -> Result<Value, ToolError> {
         let (l, q) = (v_f32(args, "logit_diff"), v_f32(args, "hd_qdist"));
         let abstain = |why: &str| {
             Ok(
-                json!({"ok": true, "tool": "kev_verdict", "p": null, "verdict": "abstain", "err": why}),
+                json!({"ok": true, "tool": "calibrated_verdict", "p": null, "verdict": "abstain", "err": why}),
             )
         };
         match (l, q) {
@@ -257,7 +257,7 @@ impl ScriptedTool for KevVerdict {
                     return abstain("p non-finite");
                 }
                 Ok(
-                    json!({"ok": true, "tool": "kev_verdict", "p": round6(p), "verdict": v, "raw": round6(raw), "abstain_band": round6(KEV_ABSTAIN)}),
+                    json!({"ok": true, "tool": "calibrated_verdict", "p": round6(p), "verdict": v, "raw": round6(raw), "abstain_band": round6(KEV_ABSTAIN)}),
                 )
             }
             _ => abstain("non-finite or missing features"),
@@ -275,7 +275,7 @@ mod tool_tests {
         let ctx = Ctx::new(&[]);
         let r = reg
             .run(
-                "kev_verdict",
+                "calibrated_verdict",
                 &json!({"logit_diff": 10.0, "hd_qdist": 227.0}),
                 &ctx,
             )
@@ -284,7 +284,7 @@ mod tool_tests {
         assert!(r["p"].as_f64().unwrap() > 0.9);
         let n = reg
             .run(
-                "kev_verdict",
+                "calibrated_verdict",
                 &json!({"logit_diff": -10.0, "hd_qdist": 227.0}),
                 &ctx,
             )
@@ -293,7 +293,7 @@ mod tool_tests {
         // near p=0.5 the verdict abstains (|p-0.5| < 0.10)
         let mid = reg
             .run(
-                "kev_verdict",
+                "calibrated_verdict",
                 &json!({"logit_diff": 6.3, "hd_qdist": 227.0}),
                 &ctx,
             )
@@ -302,7 +302,7 @@ mod tool_tests {
         // subnormal/huge f32 input overflows a4_raw: abstain with p null (PREREG falsifier fix), not a number
         let huge = reg
             .run(
-                "kev_verdict",
+                "calibrated_verdict",
                 &json!({"logit_diff": 1e39, "hd_qdist": 227.0}),
                 &ctx,
             )
@@ -313,7 +313,7 @@ mod tool_tests {
             "{huge}"
         );
         assert_eq!(
-            reg.run("kev_verdict", &json!({"logit_diff": 1.0}), &ctx)
+            reg.run("calibrated_verdict", &json!({"logit_diff": 1.0}), &ctx)
                 .unwrap_err()
                 .code(),
             "schema"

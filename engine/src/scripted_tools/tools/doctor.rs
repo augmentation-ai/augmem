@@ -136,7 +136,7 @@ fn doctor_with(vectors_of: &dyn Fn(&str) -> String) -> Value {
                 }
             }
         }
-        // kev_verdict and forge_suggest have no oracle binary and no saved vectors: their source unit tests are ported instead.
+        // calibrated_verdict and forge_suggest have no oracle binary and no saved vectors: their source unit tests are ported instead.
         let unit_only = matches!(o.kind, "engine-source" | "scripted-tools-source");
         let status = if unit_only && n == 0 {
             "UNIT-TESTED"

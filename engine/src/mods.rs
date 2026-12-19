@@ -792,7 +792,7 @@ mod tests {
 // Read-only against the store. Zero-arg subcommands are storeless.
 // ---------------------------------------------------------------------------
 pub fn mods_cli(args: &[String]) -> i32 {
-    // args here is the FULL argv (same convention as kev_verdict_cli):
+    // args here is the FULL argv (same convention as calibrated_verdict_cli):
     // [bin, subcmd, sub, ...]; find the subcommand after "mods".
     let sub = args
         .iter()

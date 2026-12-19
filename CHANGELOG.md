@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 - 2026-12-17
+
+- Repository sync isolates Git configuration for CLI, maintenance and MCP reads. Upgrade before indexing external repositories.
+- The board checks vector compatibility. Back up the store, stop clients and run `augmem encode --force --store PATH` using the intended model when warned. Maintenance can opt in with `--reencode-on-era-mismatch`. The Python SDK refreshes the profile after engine upgrades.
+- Encrypted stores support `drill --key-file PATH` and `maintain --key-file PATH`. Both verify the restored copy read-only.
+- Existing stores stay in place. Set `AUGMEM_STORE` or `--store` to reuse them. New defaults are `~/.augmem/memory.store` or `%APPDATA%\augmem\memory.store` on Windows.
+- Client initialization installs bounded hooks, rules and skills. MCP adds project defaults, paged `memory_open`, filtered tool listings and configurable sender identity.
+- Decisions must explicitly supersede every conflicting record. The guard checks Unicode text and common subject phrases.
+- Binary packages include license and privacy documents. Container builds target Linux amd64 and arm64.
+
 ## 0.5.0 - 2026-12-16
 
 ### Full Sovereign Memory & Operating Layer Release (Bundled Adapter + Repo Wiki-in-Memory + Governance + Deterministic Scripted Tools)
@@ -12,7 +22,7 @@
   - `augmem bootstrap` / `memory_bootstrap`: One-shot deterministic session-start priming packet (pinned rules, active non-superseded decisions, synced repo wiki/skills/git inventory, recent lessons).
   - `augmem board` / `memory_board`: 6-invariant zero-LLM Memory Board (`INV-STORE-INTEGRITY`, `INV-SECRET-HYGIENE` without ever printing secret values, `INV-DECISIONS-HYGIENE`, `INV-DUPLICATE-HEALTH`, `INV-WIKI-COVERAGE`, `INV-ENCRYPTION-POSTURE`) outputting Markdown + SHA-256 receipt.
   - `augmem compact-now`: Lossless `<4 KB` rolling `NOW.md` compactor with append-safe archive deduplication and mechanical receipt token conservation.
-- **Zero-Token Deterministic Scripted Tools Engine (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Embeds all 22 pure deterministic zero-token scripted tools directly into `augmem` with SHA-256 input/output receipts — `ab_ci`, `armplan`, `autopsy`, `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch`, `delta`, `falsify`, `forge_suggest`, `judgecal`, `kev_verdict`, `knobs`, `mde`, `mirror`, `paired_delta`, `reach`, `slatecensus`, `srs_due`, `srsknobs`, and `stats` (plus CLI-only `augmem tools doctor`).
+- **deterministic (no model calls) Scripted Tools Engine (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Embeds all 22 pure deterministic (no model calls) scripted tools directly into `augmem` with SHA-256 input/output receipts — `ab_ci`, `armplan`, `autopsy`, `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch`, `delta`, `falsify`, `forge_suggest`, `judgecal`, `calibrated_verdict`, `knobs`, `mde`, `mirror`, `paired_delta`, `reach`, `slatecensus`, `srs_due`, `srsknobs`, and `stats` (plus CLI-only `augmem tools doctor`).
 - **Self-Maintenance, Cross-Agent Messaging & 12 Clean-Room Playbooks:** Adds `augmem seed-rules`, `augmem upkeep` / `memory_upkeep` (project-scoped `Supersedes` linking + reversible duplicate demotion), `augmem drill` (blind backup-and-restore parity proof), `augmem maintain` (one-command full maintenance pass + `systemd` user timer templates), `augmem dm` / `memory_dm` (caller-attributed async cross-agent DMs with SHA-256 receipts), `augmem handoff` / `memory_handoff`, `templates/AGENTS.md`, and 12 clean-room `skills/*/SKILL.md` playbooks.
 
 ## 0.4.0 - 2026-12-14

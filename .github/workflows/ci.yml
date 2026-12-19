@@ -105,3 +105,4 @@ jobs:
           done < <(env | cut -d= -f1 | grep -E '^(NOMIC|KALM|AUGMEM|AUGVAULT)_[A-Z0-9_]*$' || true)
           (cd augvault && cargo test --locked --release -- --test-threads=1)
           (cd engine && cargo test --locked --release --features v3-monolith --test '*' -- --test-threads=1)
+          PYTHONPATH=python/src AUGMEM_BIN="$CARGO_TARGET_DIR/release/augmem" python3 checks/audit_v051.py -v

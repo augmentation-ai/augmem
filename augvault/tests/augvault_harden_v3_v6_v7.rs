@@ -189,7 +189,7 @@ fn v3_scrubs_hex_and_json_unicode_escapes_and_caps_default_preview_at_512() {
 
 #[test]
 fn v6_owner_remote_seal_uses_salted_argon2id_and_rejects_raw_blake3_or_wrong_token() {
-    let owner_token = "owner-s25-argon2-emergency-token";
+    let owner_token = "mobile-approver-argon2-emergency-token";
     let cfg = DeadManConfig::default()
         .with_remote_seal_token(owner_token, Argon2Cost::fast_for_tests())
         .expect("argon2 owner token");
@@ -206,7 +206,9 @@ fn v6_owner_remote_seal_uses_salted_argon2id_and_rejects_raw_blake3_or_wrong_tok
     lock.unlock([0x77u8; 32], 1_000);
     assert!(lock.remote_seal("wrong-token", "attacker", 1_500).is_err());
     assert!(lock.is_unlocked());
-    assert!(lock.remote_seal(owner_token, "owner_s25", 1_600).is_ok());
+    assert!(lock
+        .remote_seal(owner_token, "mobile-approver", 1_600)
+        .is_ok());
     assert!(matches!(lock.state(), LockState::Sealed { .. }));
 }
 

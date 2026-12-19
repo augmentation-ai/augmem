@@ -10,7 +10,7 @@
 //!     * Peer UID mismatch
 //!     * Domain-pin violation burst
 //!     * Anomaly threshold exceeded
-//!     * Authenticated owner S25 `remote_seal` or `shred_device_key`
+//!     * Authenticated owner mobile `remote_seal` or `shred_device_key`
 //! - NEVER deletes, truncates, or corrupts `augvault.dbf` on disk! After owner re-unlock,
 //!   `augvault.dbf` re-opens cleanly with zero data loss.
 
@@ -83,7 +83,7 @@ pub struct DeadManConfig {
     pub domain_violation_burst_limit: u32,
     /// Anomaly threshold before automatic seal.
     pub anomaly_limit: u32,
-    /// Optional Argon2id verifier hash of the owner S25 emergency token (V6).
+    /// Optional Argon2id verifier hash of the owner mobile emergency token (V6).
     pub remote_seal_token_hash: Option<[u8; 32]>,
     /// 16-byte CSPRNG salt paired with `remote_seal_token_hash` (V6).
     #[serde(default)]
@@ -481,7 +481,7 @@ impl DeadManLock {
         Ok(())
     }
 
-    /// Authenticated owner S25 emergency lock: immediately wipes `K_vault` from RAM and seals.
+    /// Authenticated owner mobile emergency lock: immediately wipes `K_vault` from RAM and seals.
     /// Leaves `augvault.dbf` 100% intact on disk.
     pub fn remote_seal(
         &mut self,
@@ -499,7 +499,7 @@ impl DeadManLock {
         Ok(())
     }
 
-    /// Authenticated owner S25 emergency device-key shred: overwrites and removes ONLY the
+    /// Authenticated owner mobile emergency device-key shred: overwrites and removes ONLY the
     /// optional local device wrap key file (`O_NOFOLLOW`, refusing symlinks), wipes `K_vault`
     /// from RAM, and transitions to `Sealed`. NEVER deletes or modifies `augvault.dbf`!
     pub fn shred_device_key(

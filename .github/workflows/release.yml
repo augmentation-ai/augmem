@@ -31,7 +31,7 @@ jobs:
       - name: Build and verify the release pair before any artifact upload
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.5.0 ]]
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.5.1 ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           python3 -m venv "$RUNNER_TEMP/build"
           py="$RUNNER_TEMP/build/bin/python"
@@ -117,12 +117,13 @@ jobs:
           trap 'rm -rf "$STAGE"' EXIT
           cp "target/${TARGET}/release/${BIN_NAME}" "${STAGE}/${BIN_NAME}"
           chmod 0755 "${STAGE}/${BIN_NAME}"
-          cp LICENSE README.md CHANGELOG.md MODELS.md SECURITY.md INTEGRATIONS.md "${STAGE}/"
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSING.md PRIVACY.md README.md CHANGELOG.md MODELS.md SECURITY.md INTEGRATIONS.md "${STAGE}/"
           if [ -f "RELEASE-NOTES-${TAG}.md" ]; then cp "RELEASE-NOTES-${TAG}.md" "${STAGE}/"; fi
           mkdir -p "${STAGE}/scripts" "${STAGE}/examples" "${STAGE}/bench"
           cp scripts/fetch-models.sh "${STAGE}/scripts/fetch-models.sh"
           chmod 0755 "${STAGE}/scripts/fetch-models.sh"
           cp -R python "${STAGE}/python"
+          cp -R plugins "${STAGE}/plugins"
           cp -R templates "${STAGE}/templates"
           if [ -d adapters ]; then cp -R adapters "${STAGE}/adapters"; fi
           if [ -d skills ]; then cp -R skills "${STAGE}/skills"; fi
@@ -151,13 +152,14 @@ jobs:
           if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
           New-Item -ItemType Directory -Path $Stage | Out-Null
           Copy-Item "target/$Target/release/$BinName" (Join-Path $Stage $BinName)
-          foreach ($f in @("LICENSE", "README.md", "CHANGELOG.md", "MODELS.md", "SECURITY.md", "INTEGRATIONS.md", "RELEASE-NOTES-$Tag.md")) {
+          foreach ($f in @("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSING.md", "PRIVACY.md", "README.md", "CHANGELOG.md", "MODELS.md", "SECURITY.md", "INTEGRATIONS.md", "RELEASE-NOTES-$Tag.md")) {
             if (Test-Path $f) { Copy-Item $f $Stage }
           }
           New-Item -ItemType Directory -Path (Join-Path $Stage "scripts"), (Join-Path $Stage "examples"), (Join-Path $Stage "bench") | Out-Null
           Copy-Item "scripts/fetch-models.sh" (Join-Path $Stage "scripts/fetch-models.sh")
           if (Test-Path "scripts/fetch-models.ps1") { Copy-Item "scripts/fetch-models.ps1" (Join-Path $Stage "scripts/fetch-models.ps1") }
           Copy-Item -Recurse "python" (Join-Path $Stage "python")
+          Copy-Item -Recurse "plugins" (Join-Path $Stage "plugins")
           Copy-Item -Recurse "templates" (Join-Path $Stage "templates")
           if (Test-Path "adapters") { Copy-Item -Recurse "adapters" (Join-Path $Stage "adapters") }
           if (Test-Path "skills") { Copy-Item -Recurse "skills" (Join-Path $Stage "skills") }
@@ -269,13 +271,23 @@ jobs:
             if [ -n "$err" ]; then echo "stderr on Debian 12 for augmem $flag: $err" >&2; exit 1; fi
           done
           [ "$(docker run --rm -v "$RUNNER_TEMP/engine:/e:ro" "$debian12" /e/augmem --version 2>/dev/null)" = "augmem ${TAG#v}" ]
+          (cd dist && bash ../scripts/verify-python-release.sh)
+          mkdir -p "$RUNNER_TEMP/installer"
+          cp native/*.tar.gz dist/*.whl "$RUNNER_TEMP/installer/"
+          cat native/*.sha256 dist/*.whl.sha256 > "$RUNNER_TEMP/installer/SHA256SUMS"
+          prefix="$RUNNER_TEMP/installed"
+          sh scripts/install.sh --local-dir "$RUNNER_TEMP/installer" --prefix "$prefix"
+          test "$("$prefix/bin/augmem" --version)" = "augmem ${TAG#v}"
+          "$prefix/bin/augmem-python" -c 'import augmem, sys; assert augmem.__version__ == sys.argv[1]' "${TAG#v}"
+          test -s "$prefix/share/augmem/templates/augmem-maintain.timer"
+          test -s "$prefix/share/augmem/plugins/claude/.claude/settings.json"
           cd dist
-          bash ../scripts/verify-python-release.sh
           wheel="augmem-${TAG#v}-py3-none-any.whl"
           sdist="augmem-${TAG#v}.tar.gz"
           export AUGMEM_BIN="$RUNNER_TEMP/engine/augmem"
           export AUGMEM_MODELS="$RUNNER_TEMP/models"
           bash "$RUNNER_TEMP/engine/scripts/fetch-models.sh"
+          (cd .. && PYTHONPATH=python/src python3 checks/audit_v051.py -v)
           for file in "$wheel" "$sdist"; do
             venv="$RUNNER_TEMP/test-$file"
             python3 -m venv "$venv"

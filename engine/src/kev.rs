@@ -1,6 +1,6 @@
 //! tiebreak verdict module — native tie-break verdict
 //!
-//! Sealed A4 fusion + isotonic calibration map, exposed as
+//! Logistic scoring and isotonic calibration, exposed as
 //! a µs engine evaluator. Inputs are exactly the two features A4 was trained on:
 //! logit_diff (KaLM logit difference) and hd_qdist (SimHash512 Hamming distance
 //! query→doc). Everything else abstains. Fail-open: any parse/NaN error returns
@@ -102,9 +102,9 @@ pub fn verdict(logit_diff: f32, hd_qdist: f32) -> (f32, &'static str) {
     (p, v)
 }
 
-/// CLI arm for `augmem kev-verdict --features '<json>'`.
+/// CLI arm for `augmem calibrated-verdict --features '<json>'`.
 /// Fail-open: any error -> p null, verdict abstain, exit 0.
-pub fn kev_verdict_cli(args: &[String]) -> i32 {
+pub fn calibrated_verdict_cli(args: &[String]) -> i32 {
     let fj = match arg_value(args, "--features") {
         Some(s) => s,
         None => {

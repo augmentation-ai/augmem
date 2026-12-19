@@ -1,7 +1,7 @@
 //! External CLI/IDE bot bootstrap and delimited rule-file sync (`augmem init`).
 //!
 //! Implements Binding Owner Decision #24640:
-//! `augmem init --client claude|cursor|codex|windsurf [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]`
+//! `augmem init --client claude|cursor|codex|windsurf|gemini|vscode [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]`
 //!
 //! Guarantees:
 //! - Pure deterministic Rust (zero LLM calls, zero network calls).
@@ -25,6 +25,8 @@ pub enum ClientKind {
     Cursor,
     Codex,
     Windsurf,
+    Gemini,
+    Vscode,
 }
 
 impl ClientKind {
@@ -34,8 +36,10 @@ impl ClientKind {
             "cursor" => Ok(Self::Cursor),
             "codex" => Ok(Self::Codex),
             "windsurf" => Ok(Self::Windsurf),
+            "vscode"=>Ok(Self::Vscode),
+            "gemini"=>Ok(Self::Gemini),
             other => Err(format!(
-                "unsupported --client {other:?}; expected claude, cursor, codex, or windsurf"
+                "unsupported --client {other:?}; expected claude, cursor, codex, windsurf, gemini, or vscode"
             )),
         }
     }
@@ -46,6 +50,8 @@ impl ClientKind {
             Self::Cursor => "cursor",
             Self::Codex => "codex",
             Self::Windsurf => "windsurf",
+            Self::Vscode => "vscode",
+            Self::Gemini => "gemini",
         }
     }
 }
@@ -56,6 +62,7 @@ pub struct InitOptions {
     pub root: PathBuf,
     pub bin_path: String,
     pub store_path: String,
+    pub project: Option<String>,
     pub vault_socket: Option<String>,
     pub dry_run: bool,
 }
@@ -214,6 +221,9 @@ pub fn sync_delimited_block(existing: Option<&str>, begin: &str, end: &str, bloc
 
 fn mcp_server_entry(opts: &InitOptions) -> Value {
     let mut env_map = Map::new();
+    if let Some(p) = &opts.project {
+        env_map.insert("AUGMEM_PROJECT".into(), json!(p));
+    }
     env_map.insert("AUGMEM_STORE".to_string(), json!(opts.store_path));
     if let Some(sock) = &opts.vault_socket {
         if !sock.trim().is_empty() {
@@ -237,7 +247,11 @@ fn merge_json_mcp_config(existing: Option<&str>, opts: &InitOptions) -> Result<S
         .as_object_mut()
         .ok_or_else(|| "existing MCP JSON root must be an object".to_string())?;
     let servers = obj
-        .entry("mcpServers".to_string())
+        .entry(if opts.client == ClientKind::Vscode {
+            "servers".into()
+        } else {
+            "mcpServers".to_string()
+        })
         .or_insert_with(|| Value::Object(Map::new()));
     let srv_map = servers
         .as_object_mut()
@@ -289,23 +303,65 @@ fn sh_quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
-/// The three hook commands `augmem init` writes (prompt, pre-tool, post-compact). 0.3.1 wrote
-/// `query --compact-hook`, `stats --quiet` and `query --post-compact`: none of those exists in the
-/// CLI, they exited 2, and Claude Code treats a hook exit of 2 as a blocking error. Until a real
-/// recall hook ships, each hook runs a command that exists (`--version`: no store access), prints
-/// nothing, and always exits 0, so a hook can never block a prompt or a tool call. Every word is
-/// shell-quoted (the 0.3.1 hooks put the store path in unquoted).
-fn hook_commands(opts: &InitOptions) -> (String, String, String) {
-    let cmd = format!(
-        "{} --version >/dev/null 2>&1 || true",
-        sh_quote(&opts.bin_path)
-    );
-    (cmd.clone(), cmd.clone(), cmd)
+pub fn events(client: ClientKind) -> [&'static str; 4] {
+    match client {
+        ClientKind::Claude | ClientKind::Codex => {
+            ["SessionStart", "UserPromptSubmit", "PreCompact", "Stop"]
+        }
+        ClientKind::Gemini => ["SessionStart", "BeforeAgent", "PreCompress", "AfterAgent"],
+        ClientKind::Vscode => [
+            "sessionStart",
+            "userPromptSubmitted",
+            "preCompact",
+            "agentStop",
+        ],
+        ClientKind::Cursor => ["sessionStart", "beforeSubmitPrompt", "preCompact", "stop"],
+        ClientKind::Windsurf => ["", "pre_user_prompt", "", "post_cascade_response"],
+    }
 }
 
-/// True for a hook command line that 0.3.1 generated and that cannot work (see [`hook_commands`]).
+fn hook_command(opts: &InitOptions, action: &str) -> Result<String, String> {
+    let mut args = vec![
+        opts.bin_path.as_str(),
+        "hook",
+        action,
+        "--client",
+        opts.client.as_str(),
+        "--store",
+        &opts.store_path,
+    ];
+    if let Some(p) = &opts.project {
+        args.extend(["--project", p.as_str()]);
+    }
+    if cfg!(windows) {
+        if args.iter().any(|a| a.contains(['"', '%', '!', '\r', '\n'])) {
+            return Err("unsupported characters in Windows hook argument".into());
+        }
+        let quoted = args
+            .iter()
+            .map(|s| format!("'{}'", s.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Ok(format!(
+            "powershell.exe -NoProfile -NonInteractive -Command \"& {quoted}\""
+        ));
+    }
+    Ok(format!(
+        "{} hook {action} --client {} --store {}{} 2>/dev/null || true",
+        sh_quote(&opts.bin_path),
+        opts.client.as_str(),
+        sh_quote(&opts.store_path),
+        opts.project
+            .as_ref()
+            .map(|p| format!(" --project {}", sh_quote(p)))
+            .unwrap_or_default()
+    ))
+}
+
+/// Recognize the obsolete hook commands installed by earlier releases.
 fn is_legacy_broken_hook(command: &str) -> bool {
-    command.ends_with(" --compact-hook")
+    (command.contains("augmem") && command.ends_with(" --version >/dev/null 2>&1 || true"))
+        || command.ends_with(" --compact-hook")
         || command.ends_with(" --post-compact")
         || (command.contains(" stats --store ") && command.ends_with(" --quiet"))
 }
@@ -336,7 +392,7 @@ fn drop_legacy_hooks(hooks_map: &mut Map<String, Value>) {
     }
 }
 
-fn merge_claude_hooks(existing: Option<&str>, opts: &InitOptions) -> Result<String, String> {
+fn merge_hooks(existing: Option<&str>, opts: &InitOptions) -> Result<String, String> {
     let mut root = match existing {
         Some(raw) if !raw.trim().is_empty() => serde_json::from_str::<Value>(raw)
             .map_err(|e| format!("invalid existing settings.json: {e}"))?,
@@ -352,50 +408,41 @@ fn merge_claude_hooks(existing: Option<&str>, opts: &InitOptions) -> Result<Stri
         .as_object_mut()
         .ok_or_else(|| "settings.json hooks field must be an object".to_string())?;
 
-    let (prompt_cmd, pretool_cmd, compact_cmd) = hook_commands(opts);
     drop_legacy_hooks(hooks_map);
-
-    upsert_hook_event(hooks_map, "UserPromptSubmit", &prompt_cmd);
-    upsert_hook_event(hooks_map, "PreToolUse", &pretool_cmd);
-    upsert_hook_event(hooks_map, "PostCompact", &compact_cmd);
-
-    let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("serialize settings.json failed: {e}"))?;
-    out.push('\n');
-    Ok(out)
-}
-
-fn merge_generic_hooks_json(
-    existing: Option<&str>,
-    opts: &InitOptions,
-    prompt_event: &str,
-    pretool_event: &str,
-    compact_event: &str,
-) -> Result<String, String> {
-    let mut root = match existing {
-        Some(raw) if !raw.trim().is_empty() => serde_json::from_str::<Value>(raw)
-            .map_err(|e| format!("invalid existing hooks.json: {e}"))?,
-        _ => json!({ "version": 1 }),
-    };
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| "hooks.json root must be an object".to_string())?;
-    let hooks = obj
-        .entry("hooks".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let hooks_map = hooks
-        .as_object_mut()
-        .ok_or_else(|| "hooks.json hooks field must be an object".to_string())?;
-
-    let (prompt_cmd, pretool_cmd, compact_cmd) = hook_commands(opts);
-    drop_legacy_hooks(hooks_map);
-
-    upsert_hook_event(hooks_map, prompt_event, &prompt_cmd);
-    upsert_hook_event(hooks_map, pretool_event, &pretool_cmd);
-    upsert_hook_event(hooks_map, compact_event, &compact_cmd);
-
-    let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("serialize hooks.json failed: {e}"))?;
+    hooks_map.retain(|_, v| !v.as_array().is_some_and(Vec::is_empty));
+    for (event, action) in
+        events(opts.client)
+            .into_iter()
+            .zip(["session-start", "prompt", "pre-compact", "stop"])
+    {
+        if event.is_empty() {
+            continue;
+        }
+        let cmd = hook_command(opts, action)?;
+        if matches!(
+            opts.client,
+            ClientKind::Cursor | ClientKind::Windsurf | ClientKind::Vscode
+        ) {
+            let arr = hooks_map
+                .entry(event)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("hook event must be an array")?;
+            if !arr.iter().any(|item| item["command"] == cmd) {
+                arr.push(if opts.client == ClientKind::Vscode {
+                    json!({"type":"command","command":cmd,"timeoutSec":2})
+                } else {
+                    json!({"command":cmd})
+                });
+            }
+        } else {
+            upsert_hook_event(hooks_map, event, &cmd);
+        }
+    }
+    if opts.client == ClientKind::Cursor {
+        obj.insert("version".into(), json!(1));
+    }
+    let mut out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     out.push('\n');
     Ok(out)
 }
@@ -404,6 +451,9 @@ fn render_codex_toml_block(opts: &InitOptions) -> String {
     let escaped_bin = opts.bin_path.replace('\\', "\\\\").replace('"', "\\\"");
     let escaped_store = opts.store_path.replace('\\', "\\\\").replace('"', "\\\"");
     let mut env_lines = format!("AUGMEM_STORE = \"{escaped_store}\"\n");
+    if let Some(p) = &opts.project {
+        env_lines.push_str(&format!("AUGMEM_PROJECT = {}\n", json!(p)));
+    }
     if let Some(sock) = &opts.vault_socket {
         if !sock.trim().is_empty() {
             let escaped_sock = sock.trim().replace('\\', "\\\\").replace('"', "\\\"");
@@ -447,6 +497,51 @@ pub fn plan_client_init(opts: &InitOptions) -> Result<Vec<PlannedFile>, String> 
     let mut planned = Vec::new();
 
     match opts.client {
+        ClientKind::Gemini | ClientKind::Vscode => {
+            let vscode = opts.client == ClientKind::Vscode;
+            let config = if vscode {
+                ".vscode/mcp.json"
+            } else {
+                ".gemini/settings.json"
+            };
+            let existing = read_existing_utf8(&ensure_no_symlink_components(
+                &opts.root,
+                Path::new(config),
+            )?)?;
+            let mut content = merge_json_mcp_config(existing.as_deref(), opts)?;
+            if vscode {
+                let hooks = ".github/hooks/augmem.json";
+                let raw = read_existing_utf8(&ensure_no_symlink_components(
+                    &opts.root,
+                    Path::new(hooks),
+                )?)?;
+                planned.push(PlannedFile {
+                    rel_path: hooks.into(),
+                    content: merge_hooks(raw.as_deref(), opts)?,
+                    mode: 0o600,
+                });
+            } else {
+                content = merge_hooks(Some(&content), opts)?;
+            }
+            planned.push(PlannedFile {
+                rel_path: config.into(),
+                content,
+                mode: 0o600,
+            });
+            let rule = if vscode { "AGENTS.md" } else { "GEMINI.md" };
+            let raw =
+                read_existing_utf8(&ensure_no_symlink_components(&opts.root, Path::new(rule))?)?;
+            planned.push(PlannedFile {
+                rel_path: rule.into(),
+                content: sync_delimited_block(
+                    raw.as_deref(),
+                    BEGIN_RULE_MARKER,
+                    END_RULE_MARKER,
+                    &rule_block,
+                ),
+                mode: 0o644,
+            });
+        }
         ClientKind::Claude => {
             let mcp_rel = Path::new(".mcp.json");
             let mcp_abs = ensure_no_symlink_components(&opts.root, mcp_rel)?;
@@ -462,7 +557,7 @@ pub fn plan_client_init(opts: &InitOptions) -> Result<Vec<PlannedFile>, String> 
             let hooks_existing = read_existing_utf8(&hooks_abs)?;
             planned.push(PlannedFile {
                 rel_path: ".claude/settings.json".to_string(),
-                content: merge_claude_hooks(hooks_existing.as_deref(), opts)?,
+                content: merge_hooks(hooks_existing.as_deref(), opts)?,
                 mode: 0o600,
             });
 
@@ -495,13 +590,7 @@ pub fn plan_client_init(opts: &InitOptions) -> Result<Vec<PlannedFile>, String> 
             let hooks_existing = read_existing_utf8(&hooks_abs)?;
             planned.push(PlannedFile {
                 rel_path: ".cursor/hooks.json".to_string(),
-                content: merge_generic_hooks_json(
-                    hooks_existing.as_deref(),
-                    opts,
-                    "beforeSubmitPrompt",
-                    "preToolUse",
-                    "postCompact",
-                )?,
+                content: merge_hooks(hooks_existing.as_deref(), opts)?,
                 mode: 0o600,
             });
 
@@ -535,13 +624,7 @@ pub fn plan_client_init(opts: &InitOptions) -> Result<Vec<PlannedFile>, String> 
             let hooks_existing = read_existing_utf8(&hooks_abs)?;
             planned.push(PlannedFile {
                 rel_path: ".codex/hooks.json".to_string(),
-                content: merge_generic_hooks_json(
-                    hooks_existing.as_deref(),
-                    opts,
-                    "UserPromptSubmit",
-                    "PreToolUse",
-                    "PostCompact",
-                )?,
+                content: merge_hooks(hooks_existing.as_deref(), opts)?,
                 mode: 0o600,
             });
 
@@ -574,13 +657,7 @@ pub fn plan_client_init(opts: &InitOptions) -> Result<Vec<PlannedFile>, String> 
             let hooks_existing = read_existing_utf8(&hooks_abs)?;
             planned.push(PlannedFile {
                 rel_path: ".windsurf/hooks.json".to_string(),
-                content: merge_generic_hooks_json(
-                    hooks_existing.as_deref(),
-                    opts,
-                    "UserPromptSubmit",
-                    "PreToolUse",
-                    "PostCompact",
-                )?,
+                content: merge_hooks(hooks_existing.as_deref(), opts)?,
                 mode: 0o600,
             });
 
@@ -678,6 +755,7 @@ mod tests {
             root: PathBuf::from("/nonexistent-root"),
             bin_path: bin.to_string(),
             store_path: store.to_string(),
+            project: None,
             vault_socket: None,
             dry_run: true,
         }
@@ -733,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_hooks_exit_zero_print_nothing_and_never_run_the_paths() {
+    fn generated_hooks_preserve_stdout_and_never_execute_arguments() {
         let cwd = std::env::temp_dir().join(format!("augmem-hooks-{}", std::process::id()));
         let _ = fs::remove_dir_all(&cwd);
         fs::create_dir_all(&cwd).unwrap();
@@ -746,12 +824,17 @@ mod tests {
             ("/nonexistent/a b/augmem'; touch PWNED3; '", "/s"),
             ("/bin/echo", "/s"), // a binary that exists and prints: the hook must still print nothing
         ] {
-            let settings = merge_claude_hooks(None, &opts(bin, store)).unwrap();
+            let settings = merge_hooks(None, &opts(bin, store)).unwrap();
             let cmds = all_hook_commands(&settings);
-            assert_eq!(cmds.len(), 3);
+            assert_eq!(cmds.len(), 4);
             for c in cmds {
                 let (rc, out) = sh(&c, &cwd);
-                assert_eq!((rc, out.as_str()), (0, ""), "{c}");
+                assert_eq!(rc, 0, "{c}");
+                if bin == "/bin/echo" {
+                    assert!(out.starts_with("hook "));
+                } else {
+                    assert!(out.is_empty());
+                }
                 assert!(
                     !c.contains("--compact-hook")
                         && !c.contains("--post-compact")
@@ -777,7 +860,7 @@ mod tests {
           "Stop":[{"command":"/b/augmem query --store /s --post-compact"}]
         },"theme":"dark"}"#;
         let o = opts("/b/augmem", "/s");
-        let once = merge_claude_hooks(Some(old), &o).unwrap();
+        let once = merge_hooks(Some(old), &o).unwrap();
         for gone in [
             "--compact-hook",
             "--post-compact",
@@ -791,15 +874,15 @@ mod tests {
         }
         let cmds = all_hook_commands(&once);
         assert_eq!(
-            cmds.iter().filter(|c| c.contains("--version")).count(),
-            3,
+            cmds.iter().filter(|c| c.contains(" hook ")).count(),
+            4,
             "one safe hook per event: {cmds:?}"
         );
-        let twice = merge_claude_hooks(Some(&once), &o).unwrap();
+        let twice = merge_hooks(Some(&once), &o).unwrap();
         assert_eq!(once, twice, "second run must be byte-identical");
         // a group that held only the broken hook is gone, not left empty
         let v: Value = serde_json::from_str(&once).unwrap();
-        assert!(v["hooks"]["Stop"].as_array().unwrap().is_empty());
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
         // and no nested group is left with an empty hooks list (Claude Code would read that as a broken group)
         for arr in v["hooks"].as_object().unwrap().values() {
             for item in arr.as_array().unwrap() {
@@ -809,14 +892,9 @@ mod tests {
             }
         }
         // the generic (cursor/windsurf) writer migrates the same way
-        let g = merge_generic_hooks_json(
-            Some(old),
-            &o,
-            "beforeSubmitPrompt",
-            "preToolUse",
-            "preCompact",
-        )
-        .unwrap();
+        let mut cursor = o.clone();
+        cursor.client = ClientKind::Cursor;
+        let g = merge_hooks(Some(old), &cursor).unwrap();
         assert!(!g.contains("--compact-hook") && g.contains("echo mine"));
     }
 }
