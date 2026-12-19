@@ -1,0 +1,3 @@
+[mcp_servers.augmem]
+command = "augmem"
+args = ["--mcp"]

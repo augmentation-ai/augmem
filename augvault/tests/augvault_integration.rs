@@ -8,9 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use augvault::biometric::{
-    AndroidS25PhoneLinkAdapter, BiometricChallenge, BiometricDecision, BiometricGate,
-    BiometricVerifier, CredentialPolicy, MockBiometricMode, PhoneLinkPushResponse,
-    SignedMockBiometricVerifier,
+    BiometricChallenge, BiometricDecision, BiometricGate, BiometricVerifier, CredentialPolicy,
+    MockBiometricMode, PhoneLinkAdapter, PhoneLinkPushResponse, SignedMockBiometricVerifier,
 };
 use augvault::broker::{
     scrub_secrets, BrokerResponse, EphemeralDropRequest, HttpBrokerRequest, HttpTransport,
@@ -200,7 +199,7 @@ fn deadman_lock_zeroizes_ram_and_preserves_augvault_dbf_on_disk() {
     .expect("put cred");
     let disk_hash_before = *blake3::hash(&fs::read(&db_path).expect("read db")).as_bytes();
 
-    let owner_token = "s25-owner-emergency-token-xyz";
+    let owner_token = "mobile-owner-emergency-token-xyz";
     let cfg = DeadManConfig {
         heartbeat_timeout_ms: 5_000,
         domain_violation_burst_limit: 2,
@@ -234,7 +233,7 @@ fn deadman_lock_zeroizes_ram_and_preserves_augvault_dbf_on_disk() {
         .expect("decrypt intact secret");
     assert_eq!(dec.expose(), "vault-fixture-beta-7766");
 
-    // 2. Owner S25 remote_seal & shred_device_key: wrong token refused, right token shreds ONLY
+    // 2. Owner mobile remote_seal & shred_device_key: wrong token refused, right token shreds ONLY
     // device wrap key while augvault.dbf remains byte-identical on disk!
     lock.unlock(*key2, 20_000);
     assert!(matches!(
@@ -243,7 +242,7 @@ fn deadman_lock_zeroizes_ram_and_preserves_augvault_dbf_on_disk() {
     ));
     assert!(lock.is_unlocked(), "bad token must not alter lock state");
 
-    lock.shred_device_key(owner_token, &device_key_path, "adam-s25", 20_200)
+    lock.shred_device_key(owner_token, &device_key_path, "mobile-approver", 20_200)
         .expect("shred device key");
     assert!(!lock.is_unlocked());
     assert!(matches!(
@@ -446,7 +445,7 @@ fn broker_enforces_domain_pin_https_no_proxy_no_cross_origin_redirect_and_scrubs
 }
 
 #[test]
-fn biometric_policies_and_s25_phone_link_adapter_work_deterministically() {
+fn biometric_policies_and_mobile_phone_link_adapter_work_deterministically() {
     // 1. SessionUnlock TTL caching + invalidation on seal, BiometricEveryTime, Deny, Timeout.
     let shared_mock = Arc::new(SignedMockBiometricVerifier::new(
         [0x42u8; 32],
@@ -554,31 +553,26 @@ fn biometric_policies_and_s25_phone_link_adapter_work_deterministically() {
         Err(VaultError::BiometricDenied(_))
     ));
 
-    // 2. Android S25 Phone Link signed push-challenge callback adapter.
+    // 2. phone link signed push-challenge callback adapter.
     let mac_key = [0x99u8; 32];
-    let adapter = AndroidS25PhoneLinkAdapter::new(
-        "galaxy-s25-owner",
+    let adapter = PhoneLinkAdapter::new(
+        "mobile-approver",
         mac_key,
         Box::new(move |challenge: &BiometricChallenge| {
             let ts = challenge.issued_at_unix_ms + 250;
-            let mac = AndroidS25PhoneLinkAdapter::sign_response(
-                &mac_key,
-                challenge,
-                "galaxy-s25-owner",
-                true,
-                ts,
-            );
+            let mac =
+                PhoneLinkAdapter::sign_response(&mac_key, challenge, "mobile-approver", true, ts);
             Ok(Some(PhoneLinkPushResponse {
                 challenge_id: challenge.challenge_id.clone(),
-                device_id: "galaxy-s25-owner".to_string(),
+                device_id: "mobile-approver".to_string(),
                 approved: true,
                 verified_at_unix_ms: ts,
                 mac_hex: mac,
             }))
         }),
     );
-    let mut s25_gate = BiometricGate::new(Box::new(adapter), 30_000);
-    let verifier = s25_gate
+    let mut mobile_gate = BiometricGate::new(Box::new(adapter), 30_000);
+    let verifier = mobile_gate
         .authorize(
             &every,
             "bank_cred",
@@ -588,8 +582,8 @@ fn biometric_policies_and_s25_phone_link_adapter_work_deterministically() {
             1000,
             100_000,
         )
-        .expect("s25 signed push approve");
-    assert_eq!(verifier, "android_s25_phone_link:galaxy-s25-owner");
+        .expect("mobile signed push approve");
+    assert_eq!(verifier, "phone_link:mobile-approver");
 }
 
 #[test]
@@ -617,7 +611,7 @@ fn live_unix_socket_ipc_ephemeral_drop_uid_mismatch_and_mcp_jsonrpc_bridge() {
     )
     .expect("put cred");
 
-    let owner_token = "owner-s25-lock-token-001";
+    let owner_token = "mobile-approver-lock-token-001";
     let deadman = DeadManLock::new(
         DeadManConfig {
             heartbeat_timeout_ms: 30_000,
@@ -718,11 +712,11 @@ fn live_unix_socket_ipc_ephemeral_drop_uid_mismatch_and_mcp_jsonrpc_bridge() {
     // 4. Remote owner seal shreds ephemeral drop & seals RAM key, keeping augvault.dbf intact!
     // Also verify shred_device_key refuses to target augvault.dbf itself!
     assert!(matches!(
-        client.shred_device_key(owner_token, &db_path, "owner-s25"),
+        client.shred_device_key(owner_token, &db_path, "mobile-approver"),
         Err(VaultError::PermissionDenied(_))
     ));
     client
-        .remote_seal(owner_token, "owner-s25")
+        .remote_seal(owner_token, "mobile-approver")
         .expect("remote seal");
     assert!(
         !drop_path.exists(),

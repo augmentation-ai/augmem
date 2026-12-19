@@ -1,0 +1,32 @@
+{
+  "hooks": {
+    "agentStop": [
+      {
+        "command": "augmem hook stop --client vscode",
+        "timeoutSec": 2,
+        "type": "command"
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "augmem hook pre-compact --client vscode",
+        "timeoutSec": 2,
+        "type": "command"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "augmem hook session-start --client vscode",
+        "timeoutSec": 2,
+        "type": "command"
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "command": "augmem hook prompt --client vscode",
+        "timeoutSec": 2,
+        "type": "command"
+      }
+    ]
+  }
+}

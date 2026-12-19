@@ -396,7 +396,15 @@ def _ensure_profile(binary: str, env: Dict[str, str], meta: Path, deadline: Opti
     """Write (once, atomically) the Nomic compatibility profile for the local weights."""
     profile = meta / "nomic-profile.json"
     pin_file = meta / "nomic-profile.blake3"
-    if not _valid_profile(profile, pin_file):
+    version_file = meta / "nomic-profile.version"
+    version = _call_run(binary, ["--version"], env, deadline=deadline).strip()
+    if not version:
+        raise EngineError("cannot determine engine version for Nomic profile")
+    try:
+        cached = version_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        cached = None
+    if version != cached or not _valid_profile(profile, pin_file):
         with tempfile.TemporaryDirectory(prefix=".profile-", dir=meta) as stage:
             tmp_profile = Path(stage) / "profile.json"
             tmp_pin = Path(stage) / "profile.blake3"
@@ -421,9 +429,13 @@ def _ensure_profile(binary: str, env: Dict[str, str], meta: Path, deadline: Opti
             if len(pin) != 64 or any(c not in "0123456789abcdefABCDEF" for c in pin):
                 raise EngineError("nomic-profile produced an invalid BLAKE3 pin")
             tmp_pin.write_text(pin + "\n", encoding="utf-8")
+            tmp_version = Path(stage) / "version"
+            tmp_version.write_text(version + "\n", encoding="utf-8")
+            version_file.unlink(missing_ok=True)
             pin_file.unlink(missing_ok=True)
             os.replace(tmp_profile, profile)
             os.replace(tmp_pin, pin_file)
+            os.replace(tmp_version, version_file)
     return {
         "AUGMEM_NOMIC_COMPATIBILITY": str(profile),
         "AUGMEM_NOMIC_COMPATIBILITY_BLAKE3": pin_file.read_text(encoding="utf-8").strip(),

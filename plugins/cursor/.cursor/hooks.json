@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "augmem hook prompt --client cursor"
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "augmem hook pre-compact --client cursor"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "augmem hook session-start --client cursor"
+      }
+    ],
+    "stop": [
+      {
+        "command": "augmem hook stop --client cursor"
+      }
+    ]
+  },
+  "version": 1
+}

@@ -248,7 +248,7 @@ impl CompatibilityProfile {
             || !matches!(spec.pooling, Pooling::Mean)
         {
             return Err(bad(
-                "Nomic compatibility profile mismatch; refusing existing-era reuse",
+                "Nomic compatibility profile mismatch (different engine build or model assets). Regenerate the profile and pin with augmem nomic-profile",
             ));
         }
         Ok(())

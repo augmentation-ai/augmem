@@ -625,6 +625,9 @@ fn first_era_for_new_store(
                     };
                     // the first line only: the reason, not the encoder's full help text
                     let why: String = why.lines().next().unwrap_or("").chars().take(160).collect();
+                    if why.contains("compatibility profile") {
+                        return Err(save_fail(503, "profile_mismatch", why, None));
+                    }
                     let (code, mut b) = save_fail(
                         503,
                         "no_encoder",
@@ -8563,9 +8566,8 @@ static SELECT_POLICY: OnceLock<Result<crate::ingest::SelectPolicy, String>> = On
 /// never "admit everything". SUBSTRATE_INGEST_SELECT overrides the path;
 /// the literal value `off` disables filtering (lab only).
 fn select_policy() -> Result<Option<&'static crate::ingest::SelectPolicy>, String> {
-    let path = std::env::var("SUBSTRATE_INGEST_SELECT").unwrap_or_else(|_| {
-        "/var/lib/augmem/lab/projects/augmem-harness/v2write1/conf/select.conf".into()
-    });
+    let path = std::env::var("SUBSTRATE_INGEST_SELECT")
+        .unwrap_or_else(|_| "/etc/augmem/select.conf".into());
     if path == "off" {
         return Ok(None);
     }

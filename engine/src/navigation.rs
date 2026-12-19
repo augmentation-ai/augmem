@@ -104,7 +104,7 @@ impl ProjectNavigation {
     }
     fn header_with(&self, provenance: &str) -> String {
         let v = &self.0;
-        format!("  project: {}; {provenance}\n  wiki: {}; git: {}; northstar: {}; roadmap: {}; code_state: {}; bot_ledger: {}\n",v.project,v.wiki.as_deref().unwrap_or("unlinked"),v.git.as_deref().unwrap_or("unlinked"),v.northstar.as_deref().unwrap_or("unlinked"),v.roadmap.as_deref().unwrap_or("unlinked"),v.code_state.as_deref().unwrap_or("unlinked"),v.bot_ledger.as_deref().unwrap_or("unlinked"))
+        format!("  project: {}; {provenance}\n  wiki: {}; git: {}; northstar: {}; roadmap: {}; code_state: {}; task_history: {}\n",v.project,v.wiki.as_deref().unwrap_or("unlinked"),v.git.as_deref().unwrap_or("unlinked"),v.northstar.as_deref().unwrap_or("unlinked"),v.roadmap.as_deref().unwrap_or("unlinked"),v.code_state.as_deref().unwrap_or("unlinked"),v.bot_ledger.as_deref().unwrap_or("unlinked"))
     }
 }
 

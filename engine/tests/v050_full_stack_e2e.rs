@@ -4,7 +4,7 @@
 //! - Pinned rules + deterministic session bootstrap (`pin`, `bootstrap` / `memory_pin`, `memory_bootstrap`)
 //! - Zero-LLM Memory Invariants Board (`board` / `memory_board`, including secret-hygiene redaction)
 //! - Lossless `<4 KB` `NOW.md` rolling compaction (`compact-now`)
-//! - Zero-token deterministic scripted tools (`tools` / `scripted_tools_list`, `scripted_tools_run`)
+//! - deterministic (no model calls) scripted tools (`tools` / `scripted_tools_list`, `scripted_tools_run`)
 //! - Bundled Nomic LoRA adapter auto-discovery & opt-out (`AUGMEM_NO_ADAPTER=1`)
 
 use serde_json::{json, Value};
@@ -236,7 +236,7 @@ fn cli_full_stack_sync_repo_governance_board_compact_and_scripted_tools() {
     assert!(board.status.success());
     let board_json: Value = serde_json::from_slice(&board.stdout).unwrap();
     assert_eq!(board_json["violated"], 0);
-    assert_eq!(board_json["total"], 6);
+    assert_eq!(board_json["total"], 7);
 
     // 4. compact-now enforces <4 KB cap losslessly
     let now_file = dir.join("NOW.md");

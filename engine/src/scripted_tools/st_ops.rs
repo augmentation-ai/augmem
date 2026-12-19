@@ -298,21 +298,21 @@ fn sp(
 pub fn catalog() -> Vec<OpSpec> {
     use Perm::{LeadOnly as L, Open as O};
     vec![
-        sp("stats", "Rank histogram, hit@k and MRR per arm and set from outcome TSV rows (set,item,rank,arm).", O, "stats", "roadmap 'rank histograms' (scripted_tools-tool-building); falsify TSV schema; RECONSTRUCTED (no engine arm in 79d)", calc::sch_stats),
-        sp("delta", "Item-level rank movement between two arms: improved/worsened/same, hit@k flips, top movers.", O, "stats", "monster S24 'delta'; RECONSTRUCTED (no engine arm in 79d); complements scripted-tools paired_delta", calc::sch_delta),
-        sp("judgecal", "Judge calibration from (probability, label) pairs: Brier, log-loss, AUC, ECE/MCE and reliability bins.", O, "engine", "judge.rs 'composes with reliability calibration'; labcal.rs; RECONSTRUCTED (no engine arm in 79d)", calc::sch_judgecal),
-        sp("armplan", "Paired-design arm plan: MDE at n or n for an effect, with Bonferroni vs one control (normal approx. of McNemar).", O, "engine", "labcal.rs 'MDE' + McNemar header; RECONSTRUCTED (no engine arm in 79d)", calc::sch_armplan),
-        sp("reach", "Token reachability census of supplied documents under a truncation (I4 re-measured); a census, never a retrieval score.", L, "engine", "engine reach.rs measure() (algorithm port)", calc::sch_reach),
-        sp("knobs", "Audit a tunables table (name, value, [min..max], provenance): guessed share, out-of-range, drift vs a baseline.", O, "engine", "engine main.rs:808 knobs + tune.rs Provenance", calc::sch_knobs),
-        sp("srsknobs", "Audit the SRS parameter table (name, value, provenance, note) and compare with a baseline.", O, "engine", "engine main.rs:1184 srsknobs + srs.rs Params::enumerate", calc::sch_srsknobs),
-        sp("slatecensus", "Composition census of what memory type fills each emit slot (fast vs slow store); never a recall score.", L, "engine", "engine main.rs:2010 slatecensus + node.rs MemType (algorithm port)", calc::sch_slatecensus),
-        sp("srs_due", "Which nodes are due for refresh now (FSRS retrievability <= target), from supplied stability and last-review times.", O, "curation", "roadmap 'srs-due'; srs.rs retrievability()/interval_days()", calc::sch_srs_due),
-        sp("mirror", "Exact and near-duplicate (mirror) groups among supplied texts; candidates only, never invalidates anything.", L, "curation", "roadmap 'dedupe/mirror-detect'; dbg.rs Jaccard twins", calc::sch_mirror),
-        sp("debug.autopsy", "Autopsy ARTIFACT: bounded state dump + last-N deltas + a rule-based why (not the grade-report autopsy).", L, "debug", "monster S24 autopsy <artifact>", dbg::sch_autopsy),
-        sp("debug.watch", "Evaluate a watch (event match) over a snapshot event feed and return the wake payload (delta only).", L, "debug", "monster S24 watch <event> with wake", dbg::sch_watch),
-        sp("debug.diff_era", "Compare two era snapshots (store census, knobs, code file hashes) and list what changed.", L, "debug", "monster S24 diff-era <a> <b>", dbg::sch_diff_era),
-        sp("debug.replay", "Instrumented replay of a recorded task from a snapshot fixture (never live, never executes tools).", L, "debug", "monster S24 replay <task-id>", dbg::sch_replay),
-        sp("debug.diagnose", "Bounded diagnose loop over autopsy + stuck signals + era diff; armed by the stuck detector.", L, "debug", "monster S24 diagnose-loop / S23 stuck detection", dbg::sch_diagnose),
+        sp("stats", "Rank histogram, hit@k and MRR per arm and set from outcome TSV rows (set,item,rank,arm).", O, "stats", "Augmentation AI", calc::sch_stats),
+        sp("delta", "Item-level rank movement between two arms: improved/worsened/same, hit@k flips, top movers.", O, "stats", "Augmentation AI", calc::sch_delta),
+        sp("judgecal", "Judge calibration from (probability, label) pairs: Brier, log-loss, AUC, ECE/MCE and reliability bins.", O, "engine", "Augmentation AI", calc::sch_judgecal),
+        sp("armplan", "Paired-design arm plan: MDE at n or n for an effect, with Bonferroni vs one control (normal approx. of McNemar).", O, "engine", "Augmentation AI", calc::sch_armplan),
+        sp("reach", "Token reachability census of supplied documents under a truncation (I4 re-measured); a census, never a retrieval score.", L, "engine", "Augmentation AI", calc::sch_reach),
+        sp("knobs", "Audit a tunables table (name, value, [min..max], provenance): guessed share, out-of-range, drift vs a baseline.", O, "engine", "Augmentation AI", calc::sch_knobs),
+        sp("srsknobs", "Audit the SRS parameter table (name, value, provenance, note) and compare with a baseline.", O, "engine", "Augmentation AI", calc::sch_srsknobs),
+        sp("slatecensus", "Composition census of what memory type fills each emit slot (fast vs slow store); never a recall score.", L, "engine", "Augmentation AI", calc::sch_slatecensus),
+        sp("srs_due", "Which nodes are due for refresh now (FSRS retrievability <= target), from supplied stability and last-review times.", O, "curation", "Augmentation AI", calc::sch_srs_due),
+        sp("mirror", "Exact and near-duplicate (mirror) groups among supplied texts; candidates only, never invalidates anything.", L, "curation", "Augmentation AI", calc::sch_mirror),
+        sp("debug.autopsy", "Autopsy ARTIFACT: bounded state dump + last-N deltas + a rule-based why (not the grade-report autopsy).", L, "debug", "Augmentation AI", dbg::sch_autopsy),
+        sp("debug.watch", "Evaluate a watch (event match) over a snapshot event feed and return the wake payload (delta only).", L, "debug", "Augmentation AI", dbg::sch_watch),
+        sp("debug.diff_era", "Compare two era snapshots (store census, knobs, code file hashes) and list what changed.", L, "debug", "Augmentation AI", dbg::sch_diff_era),
+        sp("debug.replay", "Instrumented replay of a recorded task from a snapshot fixture (never live, never executes tools).", L, "debug", "Augmentation AI", dbg::sch_replay),
+        sp("debug.diagnose", "Bounded diagnose loop over autopsy + stuck signals + era diff; armed by the stuck detector.", L, "debug", "Augmentation AI", dbg::sch_diagnose),
     ]
 }
 pub fn spec(name: &str) -> Option<OpSpec> {

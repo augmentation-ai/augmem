@@ -1,4 +1,4 @@
-//! VB2 / monster S24: the native DEBUG suite as pure ops over snapshot fixtures (no live reads, no tool execution):
+//! Snapshot diagnostics: the native DEBUG suite as pure ops over snapshot fixtures (no live reads, no tool execution):
 //! `debug.autopsy` (artifact: state dump + last-N deltas + why; NOT the grade-report autopsy), `debug.watch` (event match + wake
 //! payload), `debug.diff_era` (store/knob/code snapshot compare), `debug.replay` (instrumented, fixture only), `debug.diagnose`
 //! (bounded loop armed by the S23 stuck detector). Every output is bounded: sizes, hashes, short previews, never content dumps.

@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "post_cascade_response": [
+      {
+        "command": "augmem hook stop --client windsurf"
+      }
+    ],
+    "pre_user_prompt": [
+      {
+        "command": "augmem hook prompt --client windsurf"
+      }
+    ]
+  }
+}

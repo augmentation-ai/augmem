@@ -1,5 +1,5 @@
 //! One catalog over both registries: the 15 snapshot ops (st_ops, with their permissions and 42 tests) and the scripted-tools tools
-//! (falsify, autopsy, paired_delta, ab_ci, mde, kev_verdict, forge_suggest). This backs `scripted_tools_run` across both pure
+//! (falsify, autopsy, paired_delta, ab_ci, mde, calibrated_verdict, forge_suggest). This backs `scripted_tools_run` across both pure
 //! registries); the two keep their own allowlists, so the v2 tests that pin the 15-op catalog still hold as written.
 use crate::scripted_tools::st_ops::{
     self as ops, canon, sha_hex, Caller, OpErr, OpRun, MAX_ARGS_BYTES, MAX_OUT_BYTES,
@@ -13,7 +13,7 @@ pub const STATS_VERSION: &str = "scripted-tools/1";
 fn stats_family(name: &str) -> &'static str {
     match name {
         "falsify" | "autopsy" | "paired_delta" | "ab_ci" | "mde" => "stats",
-        "kev_verdict" => "judge",
+        "calibrated_verdict" => "judge",
         _ => "curation",
     }
 }
@@ -66,8 +66,7 @@ pub fn describe() -> Value {
     let reg = Registry::standard();
     for n in reg.names() {
         let v = reg.get(n).unwrap();
-        let o = v.oracle();
-        rows.push(json!({"name": n, "about": v.about(), "permission": "open", "family": stats_family(n), "origin": format!("{}: {}", o.kind, o.reference), "pure": true, "schema": v.schema()}));
+        rows.push(json!({"name": n, "about": v.about(), "permission": "open", "family": stats_family(n), "origin": "Augmentation AI", "pure": true, "schema": v.schema()}));
     }
     Value::Array(rows)
 }
@@ -141,7 +140,7 @@ pub fn run(name: &str, args: &Value, who: &Caller, ctx: &Ctx) -> Result<OpRun, O
 pub fn verdict_of(op: &str, r: &Value) -> Option<String> {
     let s = |v: &Value| v.as_str().map(String::from);
     match op {
-        "falsify" | "judgecal" | "kev_verdict" | "debug.replay" => s(&r["verdict"]),
+        "falsify" | "judgecal" | "calibrated_verdict" | "debug.replay" => s(&r["verdict"]),
         "debug.autopsy" => s(&r["primary_cause"]),
         "debug.diagnose" => s(&r["top_cause"]),
         "paired_delta" => Some(
@@ -186,7 +185,7 @@ mod tests {
             "paired_delta",
             "ab_ci",
             "mde",
-            "kev_verdict",
+            "calibrated_verdict",
             "forge_suggest",
             "judgecal",
         ] {

@@ -32,6 +32,17 @@ impl Drop for TempDir {
 
 const FORBIDDEN_SUBSTRINGS: &[&str] = &[
     concat!("sub", "strate"),
+    "owner locks",
+    "bot_ledger",
+    "v2 excerpts",
+    concat!("zero", "-token"),
+    "monster s24",
+    "reconstructed 79d",
+    "kev-hd3",
+    "learn2b",
+    "kev_verdict",
+    "prereg-kev-verdict",
+    "node 3664404",
     concat!("memory_", "script"),
     concat!("zita", "del"),
 ];
@@ -162,6 +173,12 @@ fn public_cli_and_mcp_stdio_emit_zero_forbidden_terms_and_use_augmem_recall_tag(
         assert_no_forbidden_public_terms(&format!("cli {flag} stderr"), &stderr);
     }
 
+    let output = Command::new(env!("CARGO_BIN_EXE_augmem"))
+        .args(["tools", "describe"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_no_forbidden_public_terms("tools describe", &String::from_utf8_lossy(&output.stdout));
     let tmp = TempDir::new("mcp-stdio");
     let store = tmp.path().join("public-wording.store");
     let mut proc = McpStdio::spawn(&store);
@@ -285,6 +302,12 @@ fn public_cli_and_mcp_stdio_emit_zero_forbidden_terms_and_use_augmem_recall_tag(
 
 #[test]
 fn mcp_context_neutralizes_forged_augmem_and_legacy_recall_tags() {
+    let output = Command::new(env!("CARGO_BIN_EXE_augmem"))
+        .args(["tools", "describe"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_no_forbidden_public_terms("tools describe", &String::from_utf8_lossy(&output.stdout));
     let tmp = TempDir::new("mcp-stdio");
     let store = tmp.path().join("tag-sanitize.store");
     let mut proc = McpStdio::spawn(&store);

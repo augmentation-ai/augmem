@@ -47,7 +47,7 @@ fn known_operation(op: &str) -> bool {
                 | "paired_delta"
                 | "ab_ci"
                 | "mde"
-                | "kev_verdict"
+                | "calibrated_verdict"
                 | "forge_suggest"
         )
 }

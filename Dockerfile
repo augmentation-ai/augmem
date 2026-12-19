@@ -3,6 +3,8 @@
 # Loopback/stdio-only, non-root runtime, zero telemetry, zero bundled model weights.
 
 FROM rust:bookworm AS builder
+ARG TARGETARCH
+RUN case "$TARGETARCH" in amd64|arm64) ;; *) exit 1 ;; esac
 WORKDIR /src
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -14,13 +16,14 @@ RUN rustup toolchain install 1.100.1 --profile minimal --no-self-update \
     && rustup default 1.100.1
 
 COPY augvault ./augvault
+COPY skills ./skills
 COPY engine ./engine
 COPY encoder ./encoder
 COPY models-rs-kalm-ssd ./models-rs-kalm-ssd
 COPY v3 ./v3
 COPY vendor ./vendor
 COPY config ./config
-COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSING.md PRIVACY.md ./
 
 WORKDIR /src/engine
 ENV CARGO_TARGET_DIR=/src/target
@@ -41,7 +44,7 @@ COPY --chmod=0644 adapters/augmem-t11-adapter.safetensors /usr/local/bin/adapter
 COPY skills /usr/share/augmem/skills
 COPY templates/AGENTS.md /usr/share/augmem/AGENTS.md
 COPY --from=builder /src/LICENSE /usr/share/doc/augmem/LICENSE
-COPY --from=builder /src/NOTICE /usr/share/doc/augmem/NOTICE
+COPY --from=builder /src/NOTICE /src/THIRD_PARTY_NOTICES.md /src/LICENSING.md /src/PRIVACY.md /usr/share/doc/augmem/
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 USER 10001:10001
@@ -55,6 +58,6 @@ LABEL org.opencontainers.image.title="augmem" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       io.modelcontextprotocol.server.name="io.github.augmentation-ai/augmem"
 
-ENV AUGMEM_STORE=/data/memory.store
+ENV AUGMEM_STORE=/data/memory.store AUGMEM_MODELS=/data/models
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

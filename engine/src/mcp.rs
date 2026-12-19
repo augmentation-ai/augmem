@@ -171,7 +171,7 @@ fn try_handle_lock_free(line: &str) -> LockFreeOutcome {
                     "prompts": { "listChanged": false }
                 },
                 "serverInfo": { "name": "augmem", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Recall relevant project memory before saving. Follow the tool schema; cite authoritative sources, preserve history and owner locks, and never save credentials or unsupported claims. The server assigns registered agent and record IDs and timestamps. Confidence is null when unknown. Require a positive native save receipt."
+                "instructions": "Recall relevant project memory before saving. Follow the tool schema; cite authoritative sources, preserve history and access restrictions, and never save credentials or unsupported claims. The server assigns registered agent and record IDs and timestamps. Confidence is null when unknown. Require a positive native save receipt."
             })),
         )),
         "ping" => LockFreeOutcome::Done(finish(id, Ok(json!({})))),
@@ -220,6 +220,7 @@ pub fn serve_stdio_path(store_path: &Path, key: Option<&KeySource>) -> Result<()
     // then immediately release flock so sibling MCP sessions never block on open.
     {
         let (startup_store, _, _) = open_mcp_store_with_retry(store_path, key, wait)?;
+        crate::governance::warn_era(&startup_store);
         drop(startup_store);
     }
 
@@ -354,7 +355,7 @@ fn handle_line_inner(
                 "prompts": { "listChanged": false }
             },
             "serverInfo": { "name": "augmem", "version": env!("CARGO_PKG_VERSION") }
-            ,"instructions": "Recall relevant project memory before saving. Follow the tool schema; cite authoritative sources, preserve history and owner locks, and never save credentials or unsupported claims. The server assigns registered agent and record IDs and timestamps. Confidence is null when unknown. Require a positive native save receipt."
+            ,"instructions": "Recall relevant project memory before saving. Follow the tool schema; cite authoritative sources, preserve history and access restrictions, and never save credentials or unsupported claims. The server assigns registered agent and record IDs and timestamps. Confidence is null when unknown. Require a positive native save receipt."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => tools_list(),
@@ -430,6 +431,7 @@ fn authorize_method(method: &str, p: &Value) -> Result<(), RpcError> {
                 || matches!(
                     method,
                     "memory_context"
+                        | "memory_open"
                         | "memory_query"
                         | "memory_save"
                         | "scripted_tools_list"
@@ -499,11 +501,12 @@ fn tools_list() -> Result<Value, RpcError> {
         return Ok(json!({"tools":[]}));
     }
     let mut tools = vec![
+        json!({"name":"memory_open","description":"Read one accessible record in UTF-8 pages. Pass next_cursor to continue.","inputSchema":{"type":"object","properties":{"id":{"type":["integer","string"]},"cursor":{"type":"string"}},"required":["id"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"memory_context","description":"Native context retrieval using the same scoped V2/V3 context pipeline as HTTP /context.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"k":{"type":"integer","minimum":1,"maximum":32},"ns":{"type":"string"},"project_id":{"type":"string"},"exclude_ns":{"type":"string"},"render":{"type":"string","enum":["v2","v3"]},"budget_bytes":{"type":"integer","minimum":512,"maximum":32768},"session_id":{"type":"string"},"brief_id":{"type":"string"},"must_recall":{"type":"string"},"shown":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_query","description":"Legacy lexical BM25 query with judged results. This is not equivalent to memory_context or the V3 context pipeline.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":16384},"limit":{"type":"integer","minimum":1,"maximum":100},"p_floor":{"type":"number","minimum":0.0,"maximum":1.0},"ns":{"type":"string"},"project_id":{"type":"string"}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"memory_save","description":"Save one memory node in the caller's configured ACL space; writes are stamped from trusted transport principal configuration.","inputSchema":{"type":"object","properties":{"namespace":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"mem_type":{"type":"string","description":"Writer classification: episodic, semantic, decision, rule, trait, observation, event, system_status or unknown; unrecognized labels remain unknown."},"type":{"type":"string","description":"Ingest-compatible alias for mem_type; conflicting values are rejected."},"importance":{"type":"number","minimum":0.0,"maximum":1.0},"memory_record":crate::memory_record::input_schema()},"required":["namespace","content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_bootstrap","description":"Return a deterministic zero-LLM session-start priming packet: pinned rules, active non-superseded decisions, synced repository wikis/skills/git digests, and recent lessons.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"},"k":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
-        json!({"name":"memory_decide","description":"Save a binding decision in the `decisions` namespace after running a deterministic conflict guard against active decisions. Refuses overlapping decisions unless `supersedes` IDs or `force: true` are passed.","inputSchema":{"type":"object","properties":{"content":{"type":"string","minLength":1},"project_id":{"type":"string"},"supersedes":{"type":"array","items":{"type":"integer","minimum":1}},"force":{"type":"boolean"}},"required":["content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
+        json!({"name":"memory_decide","description":"Save a binding decision in the `decisions` namespace after running a deterministic conflict guard against active decisions. List every conflicting decision ID in `supersedes`. The legacy force flag cannot bypass this check.","inputSchema":{"type":"object","properties":{"content":{"type":"string","minLength":1},"project_id":{"type":"string"},"supersedes":{"type":"array","items":{"type":"integer","minimum":1}},"force":{"type":"boolean"}},"required":["content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_pin","description":"Save a permanent standing rule in the `pinned` namespace (idempotent on exact content match).","inputSchema":{"type":"object","properties":{"content":{"type":"string","minLength":1},"project_id":{"type":"string"}},"required":["content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"memory_board","description":"Run the deterministic zero-LLM Memory Invariants Board (store integrity, secret hygiene without exposing values, decision conflict audit, duplicate health, wiki coverage, encryption posture).","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
         json!({"name":"memory_upkeep","description":"Run deterministic zero-LLM memory upkeep: links Supersedes decision chains and reversibly demotes exact duplicate records to on-demand reach without deleting history or touching pinned/skills.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string"},"dry_run":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
@@ -511,12 +514,13 @@ fn tools_list() -> Result<Value, RpcError> {
         json!({"name":"memory_handoff","description":"Save a structured cross-session handoff packet into handoffs/<topic> with summary and next steps.","inputSchema":{"type":"object","properties":{"topic":{"type":"string","minLength":1},"from":{"type":"string","minLength":1},"summary":{"type":"string","minLength":1},"next_steps":{"type":"string"},"project_id":{"type":"string"}},"required":["topic","from","summary"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_rate","description":"Reversible auto-learning recall rating loop (op: rate | inspect | undo | reset). Logs verdict (useful | wrong | stale | irrelevant) plus optional correct_id in feedback/ratings and gently nudges ranking importance without editing record text.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["rate","inspect","undo","reset"]},"record_id":{"type":"integer","minimum":1},"verdict":{"type":"string","enum":["useful","wrong","stale","irrelevant"]},"correct_id":{"type":"integer","minimum":1},"rating_id":{"type":"integer","minimum":1},"note":{"type":"string"},"project_id":{"type":"string"}},"required":["op"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}),
         json!({"name":"memory_sync_repo","description":"Index a local Git repository's Markdown docs, SKILL.md playbooks, and recent git commit digests into wiki/<slug>, skills/<slug>, and git/<slug> with heading breadcrumbs, content-hash deduplication, and inline secret guards (zero LLM calls).","inputSchema":{"type":"object","properties":{"path":{"type":"string","minLength":1},"name":{"type":"string"},"project_id":{"type":"string"},"core_only":{"type":"boolean"},"git_log_limit":{"type":"integer","minimum":0,"maximum":200},"dry_run":{"type":"boolean"}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
-        json!({"name":"scripted_tools_list","description":"List all 22 deterministic zero-token scripted tools for statistics, evaluation, and debugging (or return the full input schema for one named tool).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
-        json!({"name":"scripted_tools_run","description":"Execute one deterministic zero-token scripted tool (e.g. falsify, paired_delta, ab_ci, mde, stats, mirror, debug.replay, debug.diagnose, debug.autopsy) returning exact results and SHA-256 receipts.","inputSchema":{"type":"object","properties":{"op":{"type":"string","minLength":1},"args":{"type":"object"},"root":{"type":"string"}},"required":["op"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
+        json!({"name":"scripted_tools_list","description":"List all 22 deterministic (no model calls) scripted tools for statistics, evaluation, and debugging (or return the full input schema for one named tool).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
+        json!({"name":"scripted_tools_run","description":"Execute one deterministic (no model calls) scripted tool (e.g. falsify, paired_delta, ab_ci, mde, stats, mirror, debug.replay, debug.diagnose, debug.autopsy) returning exact results and SHA-256 receipts.","inputSchema":{"type":"object","properties":{"op":{"type":"string","minLength":1},"args":{"type":"object"},"root":{"type":"string"}},"required":["op"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}),
     ];
     if configured_augvault_socket().is_some() {
         tools.push(augvault::vault_use_schema());
     }
+    tools.retain(|t| authorize_method(t["name"].as_str().unwrap_or(""), &json!({})).is_ok());
     Ok(json!({"tools":tools}))
 }
 
@@ -536,7 +540,7 @@ fn tools_call(
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| rpc_error(INVALID_PARAMS, "tools/call requires a tool name"))?;
-    let args = p.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let mut args = p.get("arguments").cloned().unwrap_or_else(|| json!({}));
     if !args.is_object() {
         return Err(rpc_error(
             INVALID_PARAMS,
@@ -544,8 +548,60 @@ fn tools_call(
         ));
     }
     validate_tool_arguments(name, &args)?;
+    if matches!(
+        name,
+        "memory_context"
+            | "memory_query"
+            | "memory_decide"
+            | "memory_bootstrap"
+            | "memory_board"
+            | "memory_upkeep"
+            | "memory_pin"
+            | "memory_sync_repo"
+            | "memory_rate"
+            | "memory_dm"
+            | "memory_handoff"
+    ) && args.get("project_id").is_none()
+    {
+        if let Ok(p) = std::env::var("AUGMEM_PROJECT") {
+            if !p.trim().is_empty() {
+                args["project_id"] = json!(p);
+            }
+        }
+    }
     let mut skill_notice: Option<String> = None;
     let result = match name {
+        "memory_open" => {
+            authorize_method(name, &args)?;
+            let id = args["id"]
+                .as_u64()
+                .or_else(|| args["id"].as_str()?.parse().ok())
+                .ok_or_else(|| rpc_error(INVALID_PARAMS, "invalid record id"))?;
+            let st = lock(store);
+            let n = st
+                .get_node(id)
+                .map_err(|_| rpc_error(INTERNAL_ERROR, "record read failed"))?
+                .filter(|n| {
+                    n.is_live()
+                        && (!crate::acl::enabled()
+                            || crate::acl::active()
+                                .is_some_and(|r| crate::acl::can_read_in(&st, &r, n)))
+                })
+                .ok_or_else(|| rpc_error(INVALID_PARAMS, "record unavailable"))?;
+            let content = &n.content;
+            let start = match args.get("cursor") {
+                None => 0,
+                Some(c) => c
+                    .as_str()
+                    .and_then(|v| v.strip_prefix(&format!("{id}:")))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|&i| content.is_char_boundary(i))
+                    .ok_or_else(|| rpc_error(INVALID_PARAMS, "invalid page cursor"))?,
+            };
+            let end = content.floor_char_boundary((start + 4096).min(content.len()));
+            let next = (end < content.len()).then(|| format!("{id}:{end}"));
+            json!({"id":id,"namespace":n.namespace,"content":&content[start..end],"offset_bytes":start,"total_bytes":content.len(),"next_cursor":next,"complete":next.is_none()})
+        }
         "memory_context" => {
             authorize_method(name, &args)?;
             let runtime = runtime
@@ -558,14 +614,11 @@ fn tools_call(
             body
         }
         "memory_query" => {
-            let mut body = dispatch_legacy(store, name, &args)?;
+            let body = dispatch_legacy(store, name, &args)?;
             skill_notice = body
                 .get("skill_notice")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            if skill_notice.is_none() {
-                skill_notice = attach_skill_hints(store, &args, &mut body)?;
-            }
             body
         }
         "memory_save" => dispatch_legacy(store, name, &args)?,
@@ -651,10 +704,18 @@ fn tools_call(
             let pid = args.get("project_id").and_then(Value::as_str);
             match action.as_str() {
                 "send" => {
-                    let from = args
-                        .get("from")
-                        .and_then(Value::as_str)
-                        .unwrap_or("mcp-agent");
+                    let configured = std::env::var("AUGMEM_MCP_AGENT_ID").ok();
+                    let supplied = args.get("from").and_then(Value::as_str);
+                    if configured.is_some()
+                        && supplied.is_some()
+                        && configured.as_deref() != supplied
+                    {
+                        return Err(rpc_error(
+                            INVALID_PARAMS,
+                            "sender differs from configured agent",
+                        ));
+                    }
+                    let from = configured.as_deref().or(supplied).unwrap_or("mcp-agent");
                     let message = str_param(&args, "message")?;
                     let mut st = lock(store);
                     let out = crate::governance::dm_send(&mut st, &to, from, &message, pid)
@@ -842,6 +903,7 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), RpcError> {
         .as_object()
         .ok_or_else(|| rpc_error(INVALID_PARAMS, "tool arguments must be an object"))?;
     let (allowed, required): (&[&str], &[&str]) = match name {
+        "memory_open" => (&["id", "cursor"], &["id"]),
         "memory_context" => (
             &[
                 "query",
@@ -1135,6 +1197,9 @@ fn attach_skill_hints(
     let project_scope = args.get("project_id").and_then(Value::as_str);
     let ns_scope = args.get("ns").and_then(Value::as_str);
     let st = lock(store);
+    if crate::governance::vector_status(&st).is_ok_and(|v| v.status == "VIOLATED") {
+        body["notice"] = json!(crate::governance::ERA_NOTICE);
+    }
     let hits = crate::skills::match_store_skills(&st, query, project_scope, ns_scope)
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill match failed: {e}")))?;
     let Some(notice) = crate::skills::format_skill_hints(&hits) else {
@@ -1635,6 +1700,9 @@ fn memory_query(store: &Arc<Mutex<Store>>, p: &Value) -> Result<Value, RpcError>
     let skill_hits = crate::skills::match_store_skills(&st, &query, project_scope, ns_scope)
         .map_err(|e| rpc_error(INTERNAL_ERROR, format!("skill match failed: {e}")))?;
     let mut payload = json!({ "lane": "lexical-bm25", "judged": true, "results": results });
+    if crate::governance::vector_status(&st).is_ok_and(|v| v.status == "VIOLATED") {
+        payload["notice"] = json!(crate::governance::ERA_NOTICE);
+    }
     if let Some(notice) = crate::skills::format_skill_hints(&skill_hits) {
         let hint_lines: Vec<String> = skill_hits
             .iter()
@@ -1948,6 +2016,11 @@ mod native_tools_tests {
         );
         let r2 = st.put_document(&n2, ChunkGeometry::default(), 2).unwrap();
         let mut enc_new = crate::encode::HashEncoder::new(16);
+        let check =
+            crate::governance::check_eras(&st, || Some(crate::encode::Encoder::era_id(&enc_new)))
+                .unwrap();
+        assert_eq!(check.status, "VIOLATED");
+        assert!(check.summary.contains("augmem encode --force"));
         let rep2 = save_reply(id2, encode_saved_targets(&mut st, &r2, &mut enc_new));
         assert_eq!(rep2["encoding"], "lexical");
         assert!(
@@ -2027,7 +2100,7 @@ mod native_tools_tests {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         );
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 15);
         let legacy = tools.iter().find(|t| t["name"] == "memory_query").unwrap();
         assert!(legacy["description"]
             .as_str()
@@ -2071,6 +2144,7 @@ mod native_tools_tests {
         let tools = listed["result"]["tools"].as_array().unwrap();
         let expect = [
             ("memory_context", false, false, false, false),
+            ("memory_open", true, false, true, false),
             ("memory_query", true, false, true, false),
             ("memory_save", false, false, false, false),
             ("memory_bootstrap", true, false, true, false),
@@ -2259,6 +2333,22 @@ mod native_tools_tests {
                 .unwrap(),
         ));
         let runtime = crate::wire::RetrievalRuntime::new(Arc::clone(&st));
+        let visible = tools_list().unwrap_or_else(|_| panic!("member tool list"));
+        let tools = visible["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "memory_open"));
+        assert!(!tools.iter().any(|t| t["name"] == "memory_sync_repo"));
+        for id in [1, 2] {
+            let page = response(
+                &st,
+                &runtime,
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_open","arguments":{"id":id}}}),
+            );
+            assert_eq!(
+                page["result"]["structuredContent"]["id"].as_u64(),
+                (id == 1).then_some(1),
+                "{page}"
+            );
+        }
         let mut query = json!({"jsonrpc":"2.0","id":1,"method":"memory_query","params":{"query":"shared mcp scoped violet","limit":6}});
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let result = loop {

@@ -153,7 +153,7 @@ fn mcp_vault_use_hidden_when_unset_and_bridges_live_augvaultd_when_configured() 
     fs::set_permissions(&vault_dir, fs::Permissions::from_mode(0o700)).expect("chmod vault");
     fs::set_permissions(&drop_dir, fs::Permissions::from_mode(0o700)).expect("chmod drops");
 
-    // 1. AUGVAULT_SOCKET unset -> tools/list exposes ONLY the exact 3 memory tools, vault_use refused.
+    // 1. AUGVAULT_SOCKET unset -> tools/list exposes only the standard memory tools, vault_use refused.
     {
         let mut mcp_off = McpProc::spawn(&store_dir, None);
         let list = mcp_off.call("tools/list", json!({}));
@@ -166,6 +166,7 @@ fn mcp_vault_use_hidden_when_unset_and_bridges_live_augvaultd_when_configured() 
         assert_eq!(
             names,
             vec![
+                "memory_open",
                 "memory_context",
                 "memory_query",
                 "memory_save",
@@ -262,6 +263,7 @@ fn mcp_vault_use_hidden_when_unset_and_bridges_live_augvaultd_when_configured() 
     assert_eq!(
         names,
         vec![
+            "memory_open",
             "memory_context",
             "memory_query",
             "memory_save",

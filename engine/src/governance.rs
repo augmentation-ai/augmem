@@ -78,10 +78,47 @@ fn tokenize_keywords(text: &str) -> BTreeSet<String> {
         "should", "never", "always", "decision", "decided", "project", "why", "use", "using",
         "are", "was", "were", "have", "has", "not", "all", "any", "only", "but", "about", "our",
     ];
-    text.split(|c: char| !c.is_ascii_alphanumeric())
-        .map(|t| t.to_ascii_lowercase())
-        .filter(|t| t.len() >= 4 && !STOP.contains(&t.as_str()))
-        .collect()
+    let mut tokens = BTreeSet::new();
+    let mut previous = None;
+    for c in text.chars() {
+        if matches!(c, '\u{3400}'..='\u{9fff}' | '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7af}')
+        {
+            if let Some(p) = previous {
+                tokens.insert(format!("{p}{c}"));
+            }
+            previous = Some(c);
+        } else {
+            previous = None;
+        }
+    }
+    tokens.extend(
+        text.split(|c: char| !c.is_alphanumeric())
+            .map(str::to_lowercase)
+            .filter(|t| t.chars().count() >= 4 && !STOP.contains(&t.as_str())),
+    );
+    tokens
+}
+
+fn same_subject(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
+    let common = |word: &str| a.contains(word) && b.contains(word);
+    (["main", "primary", "default", "production"]
+        .iter()
+        .any(|w| common(w))
+        && [
+            "database",
+            "language",
+            "framework",
+            "provider",
+            "region",
+            "backend",
+            "storage",
+        ]
+        .iter()
+        .any(|w| common(w)))
+        || a.intersection(b)
+            .filter(|word| !word.is_ascii() && word.chars().count() == 2)
+            .count()
+            >= 2
 }
 
 fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
@@ -104,13 +141,15 @@ pub fn parse_superseded_ids(content: &str) -> Vec<u64> {
     let Some(rest_idx) = lower.strip_prefix("supersedes ") else {
         return Vec::new();
     };
-    let head = rest_idx
-        .split(':')
-        .next()
-        .unwrap_or(rest_idx)
+    let Some((head, _)) = rest_idx.split_once(':') else {
+        return Vec::new();
+    };
+    if !head
         .chars()
-        .take(120)
-        .collect::<String>();
+        .all(|c| c.is_ascii_digit() || matches!(c, ' ' | ',' | '#'))
+    {
+        return Vec::new();
+    }
     head.split(|c: char| !c.is_ascii_digit())
         .filter(|s| !s.is_empty())
         .filter_map(|s| s.parse::<u64>().ok())
@@ -203,7 +242,7 @@ pub fn decide(store: &mut Store, req: &DecideRequest) -> Result<DecideOutcome, S
         let ex_tokens = tokenize_keywords(&existing.content);
         let overlap = jaccard(&new_tokens, &ex_tokens);
         let shared = new_tokens.intersection(&ex_tokens).count();
-        if overlap >= 0.28 && shared >= 3 {
+        if (overlap >= 0.28 && shared >= 3) || same_subject(&new_tokens, &ex_tokens) {
             let preview: String = existing.content.chars().take(180).collect();
             conflicts.push(DecisionConflict {
                 id: existing.id,
@@ -219,21 +258,24 @@ pub fn decide(store: &mut Store, req: &DecideRequest) -> Result<DecideOutcome, S
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    if !conflicts.is_empty() && explicit_supersedes.is_empty() && !req.force {
+    if !conflicts.is_empty() {
         let receipt = sha256_hex(format!("conflict|{}|{}", trimmed, conflicts.len()).as_bytes());
         return Ok(DecideOutcome {
             schema: "augmem.decide/1".into(),
             status: "conflict_detected".into(),
             saved_id: None,
-            supersedes: Vec::new(),
+            supersedes: explicit_supersedes,
             conflicts,
             receipt_sha256: receipt,
         });
     }
 
-    let final_content = if !explicit_supersedes.is_empty()
-        && !trimmed.to_ascii_lowercase().starts_with("supersedes ")
-    {
+    let final_content = if !explicit_supersedes.is_empty() {
+        let trimmed = if parse_superseded_ids(trimmed).is_empty() {
+            trimmed
+        } else {
+            trimmed.split_once(':').unwrap().1.trim_start()
+        };
         let ids_str = explicit_supersedes
             .iter()
             .map(u64::to_string)
@@ -553,6 +595,60 @@ pub struct BoardReport {
     pub receipt_sha256: String,
 }
 
+pub const ERA_NOTICE:&str = "Stored vectors use an incompatible encoder. Run augmem encode --force with the configured model and store, then restart the server.";
+
+pub(crate) fn check_eras(
+    store: &Store,
+    active: impl FnOnce() -> Option<crate::encode::EraId>,
+) -> Result<InvariantResult, String> {
+    let mut first = None;
+    let mut mixed = false;
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.is_live() {
+                if let Some(rep) = n.representation {
+                    mixed = *first.get_or_insert(rep.era()) != rep.era();
+                }
+            }
+            !mixed
+        })
+        .map_err(|e| e.to_string())?;
+    let (status, summary) = match first {
+        None => ("HOLDS", "No stored vectors"),
+        Some(_) if mixed => ("VIOLATED", ERA_NOTICE),
+        Some(id) => match active() {
+            None => ("WARN", "No available encoder to verify stored vectors"),
+            Some(current) if id != current => ("VIOLATED", ERA_NOTICE),
+            _ => ("HOLDS", "Stored vectors match the configured encoder"),
+        },
+    };
+    Ok(InvariantResult {
+        id: "INV-VECTOR-ERA".into(),
+        status: status.into(),
+        summary: summary.into(),
+    })
+}
+
+pub fn vector_status(store: &Store) -> Result<InvariantResult, String> {
+    // A server's encoder configuration stays fixed until restart.
+    static ACTIVE: std::sync::OnceLock<Option<crate::encode::EraId>> = std::sync::OnceLock::new();
+    check_eras(store, || *ACTIVE.get_or_init(crate::encode::configured_era))
+}
+
+pub fn warn_era(store: &Store) -> bool {
+    match vector_status(store) {
+        Ok(check) if check.status == "VIOLATED" => {
+            eprintln!("augmem: {}", check.summary);
+            true
+        }
+        Err(err) => {
+            eprintln!("augmem: cannot verify vector era: {err}");
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Deterministic zero-LLM Memory Invariants Board (`augmem board` / MCP `memory_board`).
 pub fn run_board(
     store: &Store,
@@ -681,7 +777,9 @@ pub fn run_board(
                 continue;
             }
             let tj = tokenize_keywords(&active_decisions[j].content);
-            if jaccard(&ti, &tj) >= 0.45 && ti.intersection(&tj).count() >= 4 {
+            if (jaccard(&ti, &tj) >= 0.28 && ti.intersection(&tj).count() >= 3)
+                || same_subject(&ti, &tj)
+            {
                 conflict_pairs += 1;
             }
         }
@@ -741,6 +839,7 @@ pub fn run_board(
         summary: format!("{enc_label} ({perm_note})"),
     });
 
+    invariants.push(vector_status(store)?);
     let holding = invariants.iter().filter(|i| i.status == "HOLDS").count();
     let warnings = invariants.iter().filter(|i| i.status == "WARN").count();
     let violated = invariants.iter().filter(|i| i.status == "VIOLATED").count();
@@ -788,6 +887,7 @@ pub struct CompactNowReport {
     pub schema: String,
     pub input_bytes: usize,
     pub output_bytes: usize,
+    pub archive: PathBuf,
     pub archived_sections: usize,
     pub tokens_conserved: usize,
     pub dry_run: bool,
@@ -907,6 +1007,7 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
             schema: "augmem.compact-now/1".into(),
             input_bytes,
             output_bytes: input_bytes,
+            archive: arch_norm,
             archived_sections: 0,
             tokens_conserved: input_tokens.len(),
             dry_run: opts.dry_run,
@@ -943,11 +1044,7 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         sections.push((h, cur_body.trim_end().to_owned()));
     }
 
-    let archive_name = opts
-        .archive
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("NOW-archive.md");
+    let archive_name = arch_norm.display();
     let footer_sample = format!(
         "## Archive Receipt\n- Displaced 9999 section(s) -> `{archive_name}` (sha256 `0000000000000000`)\n"
     );
@@ -1234,6 +1331,7 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         schema: "augmem.compact-now/1".into(),
         input_bytes,
         output_bytes: compacted.len(),
+        archive: arch_norm,
         archived_sections: final_displaced.len(),
         tokens_conserved: input_tokens.len(),
         dry_run: opts.dry_run,
@@ -1455,28 +1553,37 @@ fn copy_dir_non_symlink(src: &Path, dst: &Path) -> Result<(), String> {
 /// copies the native store into a fresh isolated temp directory, opens the restored
 /// copy read-only, verifies 100% strict node decode + SHA-256 content-digest parity,
 /// and cleans up the temporary copy.
-pub fn backup_restore_drill(store: &Store, store_path: &Path) -> Result<DrillReport, String> {
-    if store.is_encrypted() {
-        return Err(
-            "blind restore drill requires unencrypted store or explicit offline rekey/verify with key material"
-                .into(),
-        );
-    }
+pub fn backup_restore_drill(
+    store: &Store,
+    store_path: &Path,
+    key: Option<&crate::crypto::KeySource>,
+) -> Result<DrillReport, String> {
     let (live_nodes, live_digest) = store_content_digest(store)?;
-    let tmp_root = std::env::temp_dir().join(format!(
-        "augmem-drill-{}-{}",
-        std::process::id(),
-        unix_now()
-    ));
-    let _ = fs::remove_dir_all(&tmp_root);
-    let restored_path = tmp_root.join("restored-store");
-    let copy_res = copy_dir_non_symlink(store_path, &restored_path);
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
+    let tmp_root =
+        std::env::temp_dir().join(format!("augmem-drill-{:x}", u128::from_le_bytes(nonce)));
+    let mut dir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    dir.create(&tmp_root)
+        .map_err(|e| format!("creating drill directory: {e}"))?;
+    let restored_path = tmp_root.join("store.mdbx");
+    let source = if store_path.is_dir() {
+        store_path.join("store.mdbx")
+    } else {
+        store_path.to_owned()
+    };
+    let copy_res = copy_dir_non_symlink(&source, &restored_path);
     if let Err(e) = copy_res {
         let _ = fs::remove_dir_all(&tmp_root);
         return Err(e);
     }
     let verify_res = (|| -> Result<(usize, String), String> {
-        let restored = Store::open_native(&restored_path)
+        let restored = Store::open_native_readonly_file_with_key(&restored_path, key)
             .map_err(|e| format!("restored store failed to open: {e}"))?;
         store_content_digest(&restored)
     })();
@@ -1496,7 +1603,7 @@ pub fn backup_restore_drill(store: &Store, store_path: &Path) -> Result<DrillRep
         restored_nodes,
         live_digest_sha256: live_digest,
         restored_digest_sha256: restored_digest,
-        encrypted: false,
+        encrypted: store.is_encrypted(),
         receipt_sha256: receipt,
     })
 }
@@ -1526,8 +1633,15 @@ pub struct MaintainReport {
 
 /// One-command deterministic self-maintenance cycle (`augmem maintain`):
 /// runs `upkeep` -> optional repo wiki refresh -> optional `<4 KB` `NOW.md` compaction ->
-/// optional blind backup/restore drill -> 6-invariant `board` health report. Zero LLMs.
+/// optional blind backup/restore drill -> 7-invariant `board` health report. Zero LLMs.
 pub fn maintain(store: &mut Store, opts: &MaintainOptions) -> Result<MaintainReport, String> {
+    maintain_with_key(store, opts, None)
+}
+pub fn maintain_with_key(
+    store: &mut Store,
+    opts: &MaintainOptions,
+    key: Option<&crate::crypto::KeySource>,
+) -> Result<MaintainReport, String> {
     let upkeep_rep = upkeep(store, opts.project_id.as_deref(), opts.dry_run)?;
     let mut repos_synced = 0usize;
     for repo in &opts.repos {
@@ -1562,8 +1676,8 @@ pub fn maintain(store: &mut Store, opts: &MaintainOptions) -> Result<MaintainRep
     } else {
         None
     };
-    let drill = if opts.run_drill && !store.is_encrypted() {
-        Some(backup_restore_drill(store, &opts.store_path)?)
+    let drill = if opts.run_drill {
+        Some(backup_restore_drill(store, &opts.store_path, key)?)
     } else {
         None
     };
@@ -1619,11 +1733,105 @@ pub struct SeedRulesReport {
 }
 
 /// Idempotently seed the 6 clean-room Perfect Memory standing rules into `pinned`.
+pub fn seed_skills(store: &mut Store, project: Option<&str>) -> Result<usize, String> {
+    const BUILTINS: &[(&str, &str)] = &[
+        (
+            "codebase-architecture",
+            include_str!("../../skills/codebase-architecture/SKILL.md"),
+        ),
+        (
+            "decision-records",
+            include_str!("../../skills/decision-records/SKILL.md"),
+        ),
+        (
+            "diagnosing-bugs",
+            include_str!("../../skills/diagnosing-bugs/SKILL.md"),
+        ),
+        ("grill-me", include_str!("../../skills/grill-me/SKILL.md")),
+        (
+            "handoff-and-dm",
+            include_str!("../../skills/handoff-and-dm/SKILL.md"),
+        ),
+        (
+            "perfect-memory",
+            include_str!("../../skills/perfect-memory/SKILL.md"),
+        ),
+        (
+            "retro-and-lessons",
+            include_str!("../../skills/retro-and-lessons/SKILL.md"),
+        ),
+        (
+            "review-changes",
+            include_str!("../../skills/review-changes/SKILL.md"),
+        ),
+        (
+            "scripted-tools",
+            include_str!("../../skills/scripted-tools/SKILL.md"),
+        ),
+        (
+            "self-maintenance",
+            include_str!("../../skills/self-maintenance/SKILL.md"),
+        ),
+        (
+            "tdd-and-mutation",
+            include_str!("../../skills/tdd-and-mutation/SKILL.md"),
+        ),
+        (
+            "wiki-in-memory",
+            include_str!("../../skills/wiki-in-memory/SKILL.md"),
+        ),
+    ];
+    let scope = project
+        .map(|p| Scope::new("local", p))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let mut existing = BTreeSet::new();
+    store
+        .for_each_node_strict(&mut |n| {
+            if n.is_live()
+                && n.parent.is_none()
+                && n.organization.as_ref().map(|o| o.project_id()) == project
+            {
+                if let Some(slug) = n.namespace.strip_prefix("skills/") {
+                    existing.insert(slug.to_owned());
+                }
+            }
+            true
+        })
+        .map_err(|e| e.to_string())?;
+    let mut saved = 0;
+    for &(slug, content) in BUILTINS {
+        if existing.contains(slug) {
+            continue;
+        }
+        let now = unix_now();
+        let mut n = Node::new(
+            store.alloc_ids(1),
+            slug,
+            content,
+            format!("skills/{slug}"),
+            Class::Memory,
+            "augmem",
+            now,
+        );
+        n.organization = scope.clone();
+        store
+            .put_document(&n, ChunkGeometry::default(), now)
+            .map_err(|e| e.to_string())?;
+        saved += 1;
+    }
+    if saved > 0 {
+        store.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(saved)
+}
+
 pub fn seed_operating_rules(
     store: &mut Store,
     project_id: Option<&str>,
 ) -> Result<SeedRulesReport, String> {
     let mut saved = 0usize;
+    seed_skills(store, project_id)?;
     let mut already_pinned = 0usize;
     let mut ids = Vec::new();
     for rule in DEFAULT_OPERATING_RULES {
@@ -1664,6 +1872,9 @@ pub fn dm_send(
     project_id: Option<&str>,
 ) -> Result<DmOutcome, String> {
     let to_slug = slugify(to);
+    if from.chars().any(char::is_control) {
+        return Err("invalid sender".into());
+    }
     let from_clean = from.trim();
     let msg_clean = message.trim();
     if from_clean.is_empty() || msg_clean.is_empty() {
@@ -1765,6 +1976,9 @@ pub fn handoff_save(
     project_id: Option<&str>,
 ) -> Result<HandoffOutcome, String> {
     let topic_slug = slugify(topic);
+    if from.chars().any(char::is_control) {
+        return Err("invalid sender".into());
+    }
     let from_clean = from.trim();
     if from_clean.is_empty() || summary.trim().is_empty() {
         return Err("`from` and `summary` are required for handoff".into());
@@ -2657,7 +2871,7 @@ mod tests {
         .unwrap();
         assert_eq!(ho.namespace, "handoffs/v050-release");
 
-        // Full self-maintenance pass (upkeep + blind restore drill + 6-invariant board)
+        // Full self-maintenance pass (upkeep + blind restore drill + 7-invariant board)
         let maint = maintain(
             &mut st,
             &MaintainOptions {
@@ -2797,7 +3011,7 @@ mod tests {
         assert_eq!(reset.active_ratings, 0);
         assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.50).abs() < 1e-5);
 
-        // Regression P1-2 (Astra): selective undo of earlier rating A when later rating B is still active
+        // Regression P1-2: selective undo of earlier rating A when later rating B is still active
         // MUST replay B from original baseline (0.50 -> A +0.08 = 0.58 -> B -0.12 = 0.46 -> undo A => 0.38 -> reset => 0.50 -> C +0.08 => 0.58).
         let ra = rate_memory(
             &mut st,
@@ -2877,7 +3091,7 @@ mod tests {
         .unwrap();
         assert!((st.get_node(id_a).unwrap().unwrap().importance - 0.58).abs() < 1e-5);
 
-        // Regression P1-3 (Astra): cross-project and global(None) rating / undo MUST be strictly isolated.
+        // Regression P1-3: cross-project and global(None) rating / undo MUST be strictly isolated.
         assert!(
             rate_memory(
                 &mut st,

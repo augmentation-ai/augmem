@@ -95,12 +95,12 @@ fn request_hash(body: &Value) -> String {
 ///   * exactly one live registry node at namespace
 ///     `agent-board/<SanitizeScope(project)>/registry`;
 ///   * organization.tenant_id == the trusted tenant UUID and
-///     organization.project_id == the stock project id (BFF-supplied from
+///     organization.project_id == the stock project id (gateway-supplied from
 ///     the owner session — the browser NEVER chooses identity);
 ///   * state live, no valid_to, no superseded_by;
 ///   * content JSON: {"bots": {<canonical>: {name, number>0, tombstone?}}}
 ///     with unique positive numbers and canonical names;
-///   * the Console writer is the exact canonical name bound in the BFF
+///   * the Console writer is the exact canonical name bound in the gateway
 ///     config (SUBSTRATE_BLOCK_SETUP_WRITER — exact match, never a request
 ///     field); non-tombstoned. Missing binding → fail closed.
 fn console_writer_agent(
@@ -115,7 +115,7 @@ fn console_writer_agent(
     let sanitized = project_id.to_lowercase().replace('_', "-");
     let namespace = format!("agent-board/{sanitized}/registry");
     // The selector is the EXPLICIT registry_node_id supplied ONLY by the
-    // trusted BFF (no scanning for guessed current nodes — historical
+    // trusted gateway (no scanning for guessed current nodes — historical
     // snapshot nodes may remain live).
     let n = s
         .get_node(registry_node_id)
@@ -240,7 +240,7 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
         return err(400, "body must be a JSON object");
     }
     // Unknown fields refused (typed contract, no silent ignores). The
-    // trusted internal seams (registry_node_id/writer/actor) are BFF-supplied
+    // trusted internal seams (registry_node_id/writer/actor) are gateway-supplied
     // on the private owner path; the browser schema rejects them.
     let allowed = [
         "scope",
@@ -260,7 +260,7 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
             }
         }
     }
-    // Trusted internal actor seam (private owner path): the BFF derives
+    // Trusted internal actor seam (private owner path): the gateway derives
     // `user:<tenantUUID>` from its authenticated tenant context; a request
     // without it falls back to the authenticated owner's own subject (the
     // exact authenticated owner receipt is preserved either way).
@@ -397,8 +397,8 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
     // registry and the bound Console writer exists non-tombstoned. A same-key
     // replay with a missing/tombstoned/wrong-project registry refuses (422).
     // Registered Console writer: validate the project's live registry node
-    // IN THIS STORE TRANSACTION (fail-closed; BFF-supplied binding env only).
-    // Trusted internal seams (private owner path): the BFF derives these
+    // IN THIS STORE TRANSACTION (fail-closed; gateway-supplied binding env only).
+    // Trusted internal seams (private owner path): the gateway derives these
     // from its trusted context and supplies them PER REQUEST — same tenant
     // store can hold many projects, and immutable registry snapshots change
     // at runtime, so a global env singleton can never select different
@@ -410,7 +410,7 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
         .filter(|n| *n > 0)
         .ok_or_else(|| {
             let _ = s.discard_staged();
-            err(422, "registry_binding_required: trusted registry_node_id selector missing (BFF-supplied per request)")
+            err(422, "registry_binding_required: trusted registry_node_id selector missing (gateway-supplied per request)")
         });
     let registry_node_id = match registry_node_id {
         Ok(v) => v,
@@ -427,7 +427,7 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
             let _ = s.discard_staged();
             return err(
                 422,
-                "registry_binding_required: trusted console writer name missing (BFF-supplied)",
+                "registry_binding_required: trusted console writer name missing (gateway-supplied)",
             );
         }
     };

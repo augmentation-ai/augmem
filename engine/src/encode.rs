@@ -1355,7 +1355,7 @@ pub(crate) fn env_augmem_or_legacy(suffix: &str) -> Option<String> {
             return Some(v);
         }
     }
-    let legacy = format!("{}{}_{suffix}", "SUB", "STRATE");
+    let legacy = format!("SUBSTRATE_{suffix}");
     std::env::var(&legacy).ok().filter(|v| !v.is_empty())
 }
 
@@ -1915,6 +1915,44 @@ pub struct NomicChild {
     poisoned: bool,
 }
 
+fn nomic_era(
+    spec: &ModelSpec,
+    producer: &str,
+    now_utc: &str,
+) -> std::result::Result<EncoderEra, EncodeError> {
+    let base_hash = blake3_file_hex(&spec.onnx_path()).map_err(|e| {
+        EncodeError::Sidecar(format!("hashing {}: {e}", spec.onnx_path().display()))
+    })?;
+    let era = EncoderEra::new(
+        spec.model.clone(),
+        nomic_model_blake3(&base_hash),
+        spec.dim,
+        spec.cap_tokens,
+        spec.native_ctx,
+        spec.pooling,
+        Normalisation::L2Only,
+        producer,
+        NOMIC_TEXT_RECIPE,
+        now_utc,
+    )?;
+    Ok(era)
+}
+
+// Use the same identity as the encoder, without loading model weights into a runtime.
+pub fn configured_era() -> Option<EraId> {
+    let choice = EncoderChoice::from_env();
+    if choice == EncoderChoice::Nomic {
+        let spec = choice.spec()?;
+        return nomic_era(&spec, "board", "epoch:0")
+            .ok()
+            .map(|era| era.id());
+    }
+    open_encoder(choice, "board", "epoch:0")
+        .ok()
+        .flatten()
+        .map(|enc| enc.era_id())
+}
+
 impl NomicChild {
     /// TEST SEAM (cfg(test) only): wrap an already-built Command (a protocol
     /// fake, never a model) in the SAME struct + persistent writer thread
@@ -1985,21 +2023,7 @@ impl NomicChild {
                 EncoderEra::recipe_from_env()
             )));
         }
-        let base_hash = blake3_file_hex(&spec.onnx_path()).map_err(|e| {
-            EncodeError::Sidecar(format!("hashing {}: {e}", spec.onnx_path().display()))
-        })?;
-        let era = EncoderEra::new(
-            spec.model.clone(),
-            nomic_model_blake3(&base_hash),
-            spec.dim,
-            spec.cap_tokens,
-            spec.native_ctx,
-            spec.pooling,
-            Normalisation::L2Only,
-            producer,
-            NOMIC_TEXT_RECIPE,
-            now_utc,
-        )?;
+        let era = nomic_era(spec, producer, now_utc)?;
         let era_id = era.id();
         let bin = env_any(&["AUGMEM_NATIVE_ENCODER", "SUBSTRATE_NATIVE_ENCODER"])
             .unwrap_or_else(|| DEFAULT_NATIVE_ENCODER.into());

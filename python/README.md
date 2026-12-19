@@ -4,13 +4,16 @@ For local use, start with MCP over stdio. The native engine communicates with yo
 
 ## Install the engine and fetch the model
 
-Use Python 3.9 or later. On Debian or Ubuntu, install `python3-venv` if needed. On Linux x86_64 with glibc, use Bash, curl, GNU coreutils, and unzip to install the verified release in your home directory. For other platforms, see the [source build instructions](https://github.com/augmentation-ai/augmem/blob/v0.4.0/README.md#option-b--build-from-source).
+Use Python 3.9 or later. On Debian or Ubuntu, install `python3-venv` if needed. On Linux x86_64 with glibc, use Bash, curl, GNU coreutils, and tar to install the verified release in your home directory. For other platforms, see the [source build instructions](https://github.com/augmentation-ai/augmem/blob/v0.5.1/README.md#option-b--build-from-source).
 
 ```bash
 mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
-curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.4.0/augmem-v0.4.0-linux-x86_64.zip &&
-echo '09ef7599ccc9e582d8de504278193b7de75bc06f2c4708014b1f7cc97e44a219  augmem-v0.4.0-linux-x86_64.zip' | sha256sum -c - &&
-unzip -o augmem-v0.4.0-linux-x86_64.zip
+base=https://github.com/augmentation-ai/augmem/releases/download/v0.5.1 &&
+archive=augmem-v0.5.1-x86_64-unknown-linux-gnu.tar.gz &&
+curl -fsSLO "$base/SHA256SUMS" &&
+curl -fsSLO "$base/$archive" &&
+grep -F "  $archive" SHA256SUMS | sha256sum -c - &&
+tar -xzf "$archive"
 ```
 
 Continue in the same Linux shell.
@@ -31,10 +34,10 @@ In your MCP client, select the executable at `$HOME/.augmem/augmem` with argumen
 
 ## Use the Python client
 
-Install the Python client that matches the v0.4.0 engine.
+Install the Python client that matches the v0.5.1 engine.
 
 ```bash
-"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.4.0
+"$HOME/.augmem/venv/bin/python" -m pip install augmem==0.5.1
 "$HOME/.augmem/venv/bin/python" - <<'PYTHON'
 from pathlib import Path
 from augmem import Memory
@@ -54,7 +57,7 @@ At-rest encryption is opt-in. Create a key with `augmem keygen --out PATH` and p
 The Python API includes `save_record`, `list_records`, `match_records`,
 `rate_record`, `import_markdown`, `export_markdown`, and `init_shim`.
 These helpers call a local engine that implements the corresponding commands.
-Use the matching v0.4.0 engine for this example.
+Use the matching v0.5.1 engine for this example.
 
 ## License and commercial inquiries
 

@@ -48,7 +48,7 @@ fn init_all_four_clients_dry_run_idempotent_preserve_and_symlink_fail_closed() {
             "--bin",
             "/usr/local/bin/augmem",
             "--store",
-            "/tmp/test-store",
+            root.join("test-store").to_str().unwrap(),
             "--dry-run",
         ])
         .output()
@@ -94,7 +94,7 @@ fn init_all_four_clients_dry_run_idempotent_preserve_and_symlink_fail_closed() {
                 "--bin",
                 "/usr/local/bin/augmem",
                 "--store",
-                "/tmp/test-store",
+                root.join("test-store").to_str().unwrap(),
                 "--vault-socket",
                 "/run/aug-vault-demo/augvault.sock",
             ])
@@ -133,7 +133,7 @@ fn init_all_four_clients_dry_run_idempotent_preserve_and_symlink_fail_closed() {
                 "--bin",
                 "/usr/local/bin/augmem",
                 "--store",
-                "/tmp/test-store",
+                root.join("test-store").to_str().unwrap(),
                 "--vault-socket",
                 "/run/aug-vault-demo/augvault.sock",
             ])

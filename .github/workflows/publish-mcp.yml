@@ -1,7 +1,7 @@
 name: Publish to MCP Registry
 
 # Manual only. This workflow has no push, tag, or pull_request trigger.
-# It builds the released v0.5.0 commit, not the branch the dispatch was started from.
+# It builds the released v0.5.1 commit, not the branch the dispatch was started from.
 # The publish job does not run unless the image push and the public-read check succeed.
 
 on:
@@ -11,32 +11,37 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-mcp-augmem-0.5.0
+  group: publish-mcp-augmem-0.5.1
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/augmentation-ai/augmem:0.5.0
-  RELEASE_TAG: v0.5.0
+  IMAGE: ghcr.io/augmentation-ai/augmem:0.5.1
+  RELEASE_TAG: v0.5.1
   RELEASE_SHA: ${{ github.sha }}
   SERVER_NAME: io.github.augmentation-ai/augmem
 
 jobs:
-  image:
-    if: github.ref == 'refs/tags/v0.5.0'
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    if: github.ref == 'refs/tags/v0.5.1'
     name: Push ghcr.io image
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout the released v0.5.0 tag
+      - name: Checkout the released v0.5.1 tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v0.5.0
+          ref: v0.5.1
           persist-credentials: false
 
-      - name: Require the released v0.5.0 commit and manifest
+      - name: Require the released v0.5.1 commit and manifest
         shell: bash
         run: |
           set -euo pipefail
@@ -47,7 +52,7 @@ jobs:
           fi
           jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
             .name == $name
-            and .version == "0.5.0"
+            and .version == "0.5.1"
             and .packages[0].registryType == "oci"
             and .packages[0].identifier == $image
           ' server.json >/dev/null
@@ -63,77 +68,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push a plain v0.5.0 image
-        shell: bash
+      - name: Build and verify each native image
         env:
-          DOCKER_BUILDKIT: "1"
-          BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_ACTOR: ${{ github.actor }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          # Run 48461733673 logged in with packages: write, then `docker build`
-          # on the containerd-backed runner exported an attestation manifest and
-          # a manifest list and tagged that list. `docker push` uploaded layers
-          # and GHCR returned its generic DENIED body. This build opts out of
-          # the default provenance and SBOM attestations so the tag is one
-          # image manifest. GitHub's registry docs do not say an attestation
-          # index is rejected; they do say a newly published package is private
-          # until its visibility is changed.
-          build_log="$(mktemp)"
-          set +e
-          docker buildx build \
-            --provenance=false \
-            --sbom=false \
-            --load \
-            --tag "$IMAGE" \
-            . 2>&1 | tee "$build_log"
-          build_rc="${PIPESTATUS[0]}"
-          set -e
-          if [ "$build_rc" -ne 0 ]; then
-            echo "::error::image build failed"
-            exit "$build_rc"
-          fi
-          if grep -E -q 'exporting attestation manifest|exporting manifest list' "$build_log"; then
-            echo "::error::build produced an attestation or a manifest list. The image was not pushed."
-            exit 1
-          fi
-          rm -f "$build_log"
-          built="$(docker inspect --format '{{ index .Config.Labels "io.modelcontextprotocol.server.name" }}' "$IMAGE")"
-          if [ "$built" != "$SERVER_NAME" ]; then
-            echo "::error::built image label is '${built}', expected '${SERVER_NAME}'. The image was not pushed."
-            exit 1
-          fi
-          docker push "$IMAGE"
-          # Read the tag back with this job's token and require a single image
-          # manifest. An index has a manifests array and is not the plain image.
-          reg_token="$(curl --fail --silent --show-error --user "${GH_ACTOR}:${GH_TOKEN}" \
-            "https://ghcr.io/token?service=ghcr.io&scope=repository:augmentation-ai/augmem:pull" \
-            | jq -er '.token')"
-          manifest="$(mktemp)"
-          code="$(curl --silent --show-error --output "$manifest" --write-out '%{http_code}' \
-            -H "Authorization: Bearer ${reg_token}" \
-            -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://ghcr.io/v2/augmentation-ai/augmem/manifests/0.5.0")"
-          media="$(jq -r '.mediaType // empty' "$manifest")"
-          has_index=0
-          if jq -e '.manifests' "$manifest" >/dev/null; then
-            has_index=1
-          fi
-          rm -f "$manifest"
-          if [ "$has_index" -eq 1 ]; then
-            echo "::error::pushed tag is a manifest list (HTTP ${code}). A plain image was required."
-            exit 1
-          fi
-          case "$media" in
-            application/vnd.oci.image.manifest.v1+json|application/vnd.docker.distribution.manifest.v2+json)
-              echo "pushed plain image manifest ${media}"
-              ;;
-            *)
-              echo "::error::pushed tag media type is '${media}' (HTTP ${code}), not a single image manifest."
-              exit 1
-              ;;
-          esac
+          tag="$IMAGE-$ARCH-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx build --platform "linux/$ARCH" --provenance=false --sbom=false --load -t "$tag" .
+          test "$(docker inspect --format '{{ index .Config.Labels "io.modelcontextprotocol.server.name" }}' "$tag")" = "$SERVER_NAME"
+          test "$(docker run --rm "$tag" --version)" = "augmem 0.5.1"
+          docker push "$tag"
+
+  image:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish amd64 and arm64 together
+        run: |
+          set -euo pipefail
+          suffix="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx imagetools create -t "$IMAGE" "$IMAGE-amd64-$suffix" "$IMAGE-arm64-$suffix"
+          docker buildx imagetools inspect --raw "$IMAGE" | jq -e '
+            [.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]'
 
       - name: Make the package public
         shell: bash
@@ -184,7 +150,7 @@ jobs:
             code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
               -H "Authorization: Bearer ${token}" \
               -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-              "https://ghcr.io/v2/${name}/manifests/0.5.0")"
+              "https://ghcr.io/v2/${name}/manifests/0.5.1")"
             if [ "$code" = "200" ] && jq -e '.schemaVersion == 2' "$body" >/dev/null; then
               echo "anonymous manifest read returned HTTP 200"
               exit 0
@@ -215,22 +181,23 @@ jobs:
           code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
             -H "Authorization: Bearer ${token}" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-            "https://ghcr.io/v2/${name}/manifests/0.5.0")"
+            "https://ghcr.io/v2/${name}/manifests/0.5.1")"
           if [ "$code" != "200" ]; then
             echo "::error::anonymous manifest for ${IMAGE} returned HTTP ${code}. Publish will not run."
             exit 1
           fi
           media="$(jq -r '.mediaType // empty' "$body")"
+          for arch in amd64 arm64; do
           manifest="$body"
           if [ "$media" = "application/vnd.oci.image.index.v1+json" ] || [ "$media" = "application/vnd.docker.distribution.manifest.list.v2+json" ] || jq -e '.manifests' "$body" >/dev/null; then
-            digest="$(jq -r '
+            digest="$(jq -r --arg arch "$arch" '
               [.manifests[]
                 | select((.annotations["vnd.docker.reference.type"] // "") != "attestation")
-                | select(.platform.os == "linux" and .platform.architecture == "amd64")
+                | select(.platform.os == "linux" and .platform.architecture == $arch)
                 | .digest] | first // empty
             ' "$body")"
             if [ -z "$digest" ] || [ "$digest" = "null" ]; then
-              echo "::error::pushed image index has no linux/amd64 manifest"
+              echo "::error::pushed image index has no linux/$arch manifest"
               exit 1
             fi
             child="$(mktemp)"
@@ -263,7 +230,9 @@ jobs:
             echo "::error::pushed image label io.modelcontextprotocol.server.name is '${label}', expected '${SERVER_NAME}'. Publish will not run."
             exit 1
           fi
-          echo "confirmed ${label} on ${IMAGE}"
+          echo "confirmed ${label} on ${IMAGE} for $arch"
+          rm -f "$child" "$cfg_body"
+          done
 
   publish:
     name: Publish server.json
@@ -277,10 +246,10 @@ jobs:
     env:
       MCP_PUBLISHER_VERSION: v1.8.23
     steps:
-      - name: Checkout the released v0.5.0 tag
+      - name: Checkout the released v0.5.1 tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v0.5.0
+          ref: v0.5.1
           persist-credentials: false
 
       - name: Require the released server.json
@@ -294,7 +263,7 @@ jobs:
           fi
           jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
             .name == $name
-            and .version == "0.5.0"
+            and .version == "0.5.1"
             and .packages[0].registryType == "oci"
             and .packages[0].identifier == $image
           ' server.json >/dev/null

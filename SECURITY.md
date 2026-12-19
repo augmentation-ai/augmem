@@ -12,6 +12,8 @@ We aim to acknowledge reports within 3 business days.
 
 | Version | Supported |
 |---|---|
+| 0.5.x | yes, upgrade to 0.5.1 for repository sync |
+| 0.4.x | yes, upgrade before repository sync |
 | 0.3.x | yes |
 | 0.2.x | no (never released; the 0.2.0 changes shipped in `v0.3.0`) |
 | 0.1.x | yes |

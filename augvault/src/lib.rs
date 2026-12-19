@@ -25,9 +25,9 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use biometric::{
-    AndroidS25PhoneLinkAdapter, BiometricChallenge, BiometricDecision, BiometricGate,
-    BiometricVerifier, CredentialPolicy, LinuxPolkitFido2Adapter, MacOsTouchIdAdapter,
-    SignedMockBiometricVerifier, WindowsHelloAdapter,
+    BiometricChallenge, BiometricDecision, BiometricGate, BiometricVerifier, CredentialPolicy,
+    LinuxPolkitFido2Adapter, MacOsTouchIdAdapter, PhoneLinkAdapter, SignedMockBiometricVerifier,
+    WindowsHelloAdapter,
 };
 pub use broker::{
     scrub_secrets, validate_https_pinned_url, BrokerResponse, EphemeralDropRequest,

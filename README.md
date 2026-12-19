@@ -1,27 +1,32 @@
 # augmem
 
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.0)
+[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.1)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.0)
-[![Companion: VPQN v0.1.1](https://img.shields.io/badge/companion-VPQN%20v0.1.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.1.1)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.1)
+[![Companion: VPQN v0.2.0](https://img.shields.io/badge/companion-VPQN%20v0.2.0-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.2.0)
 [![M8ven score: B](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem)
+[![GitHub stars](https://img.shields.io/github/stars/augmentation-ai/augmem?style=social)](https://github.com/augmentation-ai/augmem/stargazers)
 
-**A local, self-hosted long-term memory engine and zero-LLM operating layer for AI agents.** Single native Rust binary, bundled rank-16 Nomic LoRA retrieval adapter, Git/GitHub wiki-in-memory sync, native decision/invariant governance, and 22 deterministic zero-token deterministic scripted tools for statistics and debugging — zero LLM calls in memory or retrieval, loopback by default, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
+**A local, self-hosted long-term memory engine and zero-LLM operating layer for AI agents.** Single native Rust binary, bundled rank-16 Nomic LoRA retrieval adapter, Git/GitHub wiki-in-memory sync, native decision/invariant governance, and 22 deterministic (no model calls) scripted tools for statistics and debugging — zero LLM calls in memory or retrieval, loopback by default, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
 
-## What's new in v0.5.0
+> If `augmem` helps your agents remember across sessions, please [drop us a star on GitHub](https://github.com/augmentation-ai/augmem) — it helps more developers find the project.
 
-- **Bundled Custom LoRA Adapter, Production Ranking & Auto-Learning Loop:** Ships `adapters/augmem-t11-adapter.safetensors` (`2.3 MiB`, SHA-256 `f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e`) right in the repository and release bundle with automatic discovery (`AUGMEM_NO_ADAPTER=1` to disable). Pass `--profile production` (`AUGMEM_PROFILE=production`) to activate full multi-lane retrieval (`BM25 k1=0.8/b=0.5`, temporal lanes, S2 guard, window filter, `RECALL_V2` correction/diversity/abstention, namespace family cap + MMR, live FSRS recall feedback, V3 evidence gate & receipts, and KaLM rerank support), plus reversible result ratings (`augmem rate` / MCP `memory_rate` — `rate|inspect|undo|reset`).
+## What's new in v0.5.1
+
+See the [upgrade notes](RELEASE-NOTES-v0.5.1.md) for vector migration, encrypted restore verification, automatic skills and [client hooks](plugins/README.md).
+
+- **Bundled Custom LoRA Adapter, Production Ranking & Auto-Learning Loop:** Ships `adapters/augmem-t11-adapter.safetensors` (`2.3 MiB`, SHA-256 `f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e`) right in the repository and release bundle with automatic discovery (`AUGMEM_NO_ADAPTER=1` to disable). Pass `--profile production` (`AUGMEM_PROFILE=production`) to activate full multi-lane retrieval (`BM25 k1=0.8/b=0.5`, temporal lanes, window filter, `RECALL_V2` correction/diversity/abstention, namespace family cap + MMR, live FSRS recall feedback, evidence checks & receipts, and KaLM rerank support), plus reversible result ratings (`augmem rate` / MCP `memory_rate` — `rate|inspect|undo|reset`).
 - **Git & GitHub Wiki-in-Memory + Auto-Triggering Skills (`augmem sync-repo` / MCP `memory_sync_repo`):** Indexes any local Git repo or public `https://` GitHub repository section-by-section with heading breadcrumbs (`File.md § H1 > H2 > H3`) into `wiki/<slug>`, each `SKILL.md` playbook verbatim into its own `skills/<skill-slug>` namespace (exposed natively as MCP `prompts/list` prompts with automatic `A skill applies:` trigger hints on matching queries), and recent `git log` digests into `git/<slug>` — zero LLM calls, content-hash idempotent, with inline secret refusal. Agents can also author or upgrade new `skills/<slug>` playbooks directly in memory via `memory_save`.
 - **Native Zero-LLM Governance & Invariants Layer (`decide`, `pin`, `bootstrap`, `board`, `compact-now`):**
   - `augmem decide` / `memory_decide`: Binding decision ledger with automatic **Decision Conflict Guard** and additive `Supersedes` chains.
   - `augmem pin` / `memory_pin`: Permanent standing rules in `pinned`.
   - `augmem bootstrap` / `memory_bootstrap`: Deterministic session-start priming packet (pinned rules, active decisions, synced wikis/skills/git digests, recent lessons).
-  - `augmem board` / `memory_board`: 6-invariant zero-LLM **Memory Board** (store integrity, secret hygiene without ever printing secret values, decision conflicts, duplicates, wiki coverage, encryption posture).
+  - `augmem board` / `memory_board`: 7-invariant zero-LLM **Memory Board** (store integrity, secret hygiene without ever printing secret values, decision conflicts, duplicates, wiki coverage, encryption posture, vector compatibility).
   - `augmem compact-now`: Lossless `<4 KB` `NOW.md` rolling compactor with mechanical receipt token conservation.
-- **22 Zero-Token Deterministic Scripted Tools (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Pure Rust statistical, evaluation, and debugging scripted tools with SHA-256 input/output receipts (`ab_ci`, `armplan`, `autopsy`, `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch`, `delta`, `falsify`, `forge_suggest`, `judgecal`, `kev_verdict`, `knobs`, `mde`, `mirror`, `paired_delta`, `reach`, `slatecensus`, `srs_due`, `srsknobs`, `stats`; `augmem tools doctor` runs the built-in parity self-check from the CLI).
+- **22 deterministic (no model calls) Scripted Tools (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Pure Rust statistical, evaluation, and debugging scripted tools with SHA-256 input/output receipts (`ab_ci`, `armplan`, `autopsy`, `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch`, `delta`, `falsify`, `forge_suggest`, `judgecal`, `calibrated_verdict`, `knobs`, `mde`, `mirror`, `paired_delta`, `reach`, `slatecensus`, `srs_due`, `srsknobs`, `stats`; `augmem tools doctor` runs the built-in parity self-check from the CLI).
 
 ```bash
 # 1. Seed the 6 standing Perfect Memory operating rules + index any Git/GitHub repo's docs, skills, and git log
@@ -30,13 +35,13 @@ augmem sync-repo . --store ~/.augmem/memory.store
 
 # 2. Record conflict-guarded decisions & send cross-agent DMs/handoffs
 augmem decide "Ship local-first AGPL-3.0 memory with bundled LoRA adapter." --store ~/.augmem/memory.store
-augmem dm send --to codex --from claude --text "v0.5.0 ready for verification" --store ~/.augmem/memory.store
+augmem dm send --to codex --from claude --text "v0.5.1 ready for verification" --store ~/.augmem/memory.store
 
-# 3. Prime any new agent session & run full zero-LLM self-maintenance (upkeep + blind restore drill + 6-invariant board)
+# 3. Prime any new agent session & run full zero-LLM self-maintenance (upkeep + blind restore drill + 7-invariant board)
 augmem bootstrap --store ~/.augmem/memory.store
 augmem maintain --store ~/.augmem/memory.store --repo . --board-out BOARD.md
 
-# 4. Run zero-token statistical & debugging scripted tools
+# 4. Run deterministic (no model calls) statistical & debugging scripted tools
 augmem tools list
 augmem tools doctor
 ```
@@ -45,19 +50,20 @@ augmem tools doctor
 
 ## Linux quickstart
 
-**98.0% (490/500) on LongMemEval-S** for the [hosted system](#hosted-longmemeval-s-results) (the retrieval engine and rank-16 LoRA adapter are now bundled directly in `v0.5.0`; the hosted score also used a Claude reader). The local example below tests retrieval locally.
+**98.0% (490/500) on LongMemEval-S** was measured on the [hosted system](#hosted-longmemeval-s-results) with Claude as the answer reader. This score measures end-to-end answering. The local quickstart tests retrieval only.
 
 ### Option A — Prebuilt release for Linux x86_64
 
-Use Bash, curl, GNU coreutils, tar/unzip and Python 3.9+ on a glibc system. Download the latest verified release archive and `SHA256SUMS` from the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases) (or compile `v0.5.0` locally via [Option B](#option-b--build-from-source)).
-
-For the current `v0.4.0` prebuilt Linux x86_64 archive (until `v0.5.0` release assets are published from the `v0.5.0` tag):
+Use Bash, curl, GNU coreutils, tar and Python 3.9+ on a glibc system. Download the latest verified release archive and `SHA256SUMS` from the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases) (or compile `v0.5.1` locally via [Option B](#option-b--build-from-source)).
 
 ```bash
 mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
-curl -fsSLO https://github.com/augmentation-ai/augmem/releases/download/v0.4.0/augmem-v0.4.0-linux-x86_64.zip &&
-echo '09ef7599ccc9e582d8de504278193b7de75bc06f2c4708014b1f7cc97e44a219  augmem-v0.4.0-linux-x86_64.zip' | sha256sum -c - &&
-unzip -o augmem-v0.4.0-linux-x86_64.zip
+base=https://github.com/augmentation-ai/augmem/releases/download/v0.5.1 &&
+archive=augmem-v0.5.1-x86_64-unknown-linux-gnu.tar.gz &&
+curl -fsSLO "$base/SHA256SUMS" &&
+curl -fsSLO "$base/$archive" &&
+grep -F "  $archive" SHA256SUMS | sha256sum -c - &&
+tar -xzf "$archive"
 ```
 
 In the same shell, fetch the public embedding weights, then run the example with the bundled Python client.
@@ -71,10 +77,10 @@ The example saves three notes in a temporary store. Look for a beagle, Tuesday a
 
 ### Check the evidence
 
-The v0.4.0 source includes the benchmark evidence. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of the release tag and runs the verifier locally.
+The v0.5.1 source includes the benchmark evidence. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of the release tag and runs the verifier locally.
 
 ```bash
-git clone --depth 1 --branch v0.4.0 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
+git clone --depth 1 --branch v0.5.1 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
 ```
 
 Expect `Overall 490/500 98.00%`. The [proof files](bench/longmemeval-s-20261212/README.md) include [verify.py](bench/longmemeval-s-20261212/verify.py) for offline verification and [regrade.py](bench/longmemeval-s-20261212/regrade.py) for optional paid grading with the official evaluator. The offline check verifies the file hashes and recounts the saved labels.
@@ -106,12 +112,12 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 
 ## What's included, and what's not
 
-This repository is the **complete local memory engine and zero-LLM self-maintaining operating layer**: the native Rust core, bundled rank-16 Nomic LoRA adapter (`adapters/augmem-t11-adapter.safetensors`), Git/GitHub wiki-in-memory ingestion (`sync-repo`), native governance & invariants board (`decide`, `pin`, `bootstrap`, `board`, `compact-now`, `seed-rules`), zero-LLM self-maintenance (`upkeep`, blind restore `drill`, one-command `maintain` + systemd timer templates), cross-agent async messaging (`dm`, `handoff`), 22 zero-token deterministic scripted tools (`tools` / `scripted_tools_list` / `scripted_tools_run`), 12 clean-room agent playbooks (`skills/` + `templates/AGENTS.md`), MCP `stdio` server (14 built-in tools + optional `vault_use`), Python client, and IDE integration templates. That includes:
+This repository is the **complete local memory engine and zero-LLM self-maintaining operating layer**: the native Rust core, bundled rank-16 Nomic LoRA adapter (`adapters/augmem-t11-adapter.safetensors`), Git/GitHub wiki-in-memory ingestion (`sync-repo`), native governance & invariants board (`decide`, `pin`, `bootstrap`, `board`, `compact-now`, `seed-rules`), zero-LLM self-maintenance (`upkeep`, blind restore `drill`, one-command `maintain` + systemd timer templates), cross-agent async messaging (`dm`, `handoff`), 22 deterministic (no model calls) scripted tools (`tools` / `scripted_tools_list` / `scripted_tools_run`), 12 clean-room agent playbooks (`skills/` + `templates/AGENTS.md`), MCP `stdio` server (15 built-in tools + optional `vault_use`), Python client, and IDE integration templates. That includes:
 
 - Hybrid retrieval (BM25 + dense vectors + bundled rank-16 LoRA adapter, fused, optional cross-encoder rerank, `--profile production` preset).
-- Write-time organisation & governance: namespaces, classes, additive supersession with automatic conflict guards, pinned rules, session bootstrap, 6-invariant health board, provenance on every record, and a built-in secret guard that refuses credential-shaped saves.
+- Write-time organisation & governance: namespaces, classes, additive supersession with automatic conflict guards, pinned rules, session bootstrap, 7-invariant health board, provenance on every record, and a built-in secret guard that refuses credential-shaped saves.
 - Repository knowledge in memory: `sync-repo` chunks Markdown docs/wikis, `SKILL.md` playbooks, and git digests directly into memory with zero LLM calls.
-- Deterministic zero-token deterministic scripted tools engine (`falsify`, `paired_delta`, `ab_ci`, `mde`, `stats`, `debug.replay`, `debug.diagnose`, `debug.autopsy`) with cryptographic SHA-256 receipts.
+- deterministic (no model calls) scripted tools engine (`falsify`, `paired_delta`, `ab_ci`, `mde`, `stats`, `debug.replay`, `debug.diagnose`, `debug.autopsy`) with cryptographic SHA-256 receipts.
 - One local store file, loopback by default, zero telemetry, zero LLM calls in the retrieval/memory path, and no persistent daemon.
 - The open-source memory engine and adapter used in our [hosted benchmark](bench/longmemeval-s-20261212/).
 
@@ -154,7 +160,7 @@ Install [rustup](https://rustup.rs/) as your regular user, then build in a fresh
 The build needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and several GB of free disk space. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
 
 ```bash
-git clone --depth 1 --branch v0.5.0 https://github.com/augmentation-ai/augmem.git && cd augmem
+git clone --depth 1 --branch v0.5.1 https://github.com/augmentation-ai/augmem.git && cd augmem
 scripts/build.sh                 # first build produces target/release/augmem
 export AUGMEM_BIN="$PWD/target/release/augmem"
 scripts/fetch-models.sh          # Linux/macOS (Windows PowerShell: .\scripts\fetch-models.ps1)
@@ -184,7 +190,7 @@ with Memory(store="./my.store") as mem:        # starts a loopback engine on a f
 
 The binary speaks the [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18) (revision `2025-06-18`) on stdin/stdout. It does not open a port in this mode. Ready-to-paste configs for **Claude Code, Claude Desktop, Cursor, Windsurf, Gemini CLI, Cline/Roo Code, OpenAI Codex CLI, and Zed** live in [INTEGRATIONS.md](INTEGRATIONS.md) and [`templates/`](templates/), alongside an MCP Registry manifest in [`server.json`](server.json).
 
-`augmem init --client claude|cursor|codex|windsurf` writes the MCP config for that client. Pass `--store` (the default path is `/var/lib/augmem/memory.store`) and use `--dry-run` to preview. Details are in [INTEGRATIONS.md](INTEGRATIONS.md).
+Run `augmem init --client NAME` for Claude Code, Cursor, Codex, Windsurf, Gemini CLI or VS Code. Preview the changes with `--dry-run`. The [integration guide](INTEGRATIONS.md) covers store paths and [client hooks](plugins/README.md).
 
 `--mcp` is the command, so it comes first:
 
@@ -194,25 +200,25 @@ augmem --mcp --store ~/.augmem/memory.store
 
 ### Docker / OCI Container Persistence
 
-Always mount persistent storage at `/data` when running `ghcr.io/augmentation-ai/augmem` with `--rm`; without a volume or bind mount, the container's writable layer is discarded when it stops. The v0.5.0 MCP Registry manifest declares a named volume by default, bundles `adapters/augmem-t11-adapter.safetensors` alongside `/usr/local/bin/augmem`, includes `git` for `sync-repo`, and ships the 12 clean-room playbooks under `/usr/share/augmem/skills/`. For direct Docker runs, specify the mount explicitly.
+Always mount persistent storage at `/data` when running `ghcr.io/augmentation-ai/augmem` with `--rm`; without a volume or bind mount, the container's writable layer is discarded when it stops. The v0.5.1 MCP Registry manifest declares a named volume by default, bundles `adapters/augmem-t11-adapter.safetensors` alongside `/usr/local/bin/augmem`, includes `git` for `sync-repo`, and ships the 12 clean-room playbooks under `/usr/share/augmem/skills/`. For direct Docker runs, specify the mount explicitly.
 
 ```bash
 # Use the default named volume
 docker run -i --rm \
   --mount type=volume,src=augmem-data,dst=/data \
-  ghcr.io/augmentation-ai/augmem:0.5.0 --store /data/memory.store
+  ghcr.io/augmentation-ai/augmem:0.5.1 --store /data/memory.store
 
 # Linux host bind mount: match your host UID so uid 1000 does not hit EACCES against uid 10001
 mkdir -p ~/.augmem && chmod 700 ~/.augmem
 docker run -i --rm \
   --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$HOME/.augmem,dst=/data" \
-  ghcr.io/augmentation-ai/augmem:0.5.0 --store /data/memory.store
+  ghcr.io/augmentation-ai/augmem:0.5.1 --store /data/memory.store
 ```
 
 If you prefer keeping the default container user (`10001:10001`) with a host directory, point `--mount` at a dedicated `0700` folder recursively owned by `10001:10001` (`sudo chown -R 10001:10001 /path/to/augmem-data`, including existing `memory.store/store.mdbx`). Never run the container as `root` (`uid 0`).
 
-`tools/list` advertises 14 built-in tools (plus optional `vault_use` when `AUGVAULT_SOCKET` is configured):
+`tools/list` advertises 15 built-in tools (plus optional `vault_use` when `AUGVAULT_SOCKET` is configured):
 
 | Tool | Use it for |
 |---|---|
@@ -222,14 +228,15 @@ If you prefer keeping the default container user (`10001:10001`) with a host dir
 | `memory_bootstrap` | Deterministic zero-LLM session-start priming packet (`pinned` rules, active `decisions`, synced `wiki/*`, `skills/*`, `git/*`, recent `lessons/`). |
 | `memory_decide` | Binding decision ledger with automatic conflict guard and additive `Supersedes` chains. |
 | `memory_pin` | Idempotent standing rules in `pinned`. |
-| `memory_board` | 6-invariant zero-LLM Memory Board (integrity, secret hygiene without printing values, decision hygiene, duplicates, wiki coverage, encryption posture). |
+| `memory_open` | Read a record by ID. Pass the returned cursor to read the next page. |
+| `memory_board` | 7-invariant zero-LLM Memory Board (integrity, secret hygiene without printing values, decision hygiene, duplicates, wiki coverage, encryption posture, vector compatibility). |
 | `memory_upkeep` | Deterministic `Supersedes` graph linking + reversible exact-duplicate demotion (never deletes history or touches `pinned`/`skills/*`). |
 | `memory_dm` | Caller-attributed async cross-agent messaging in `dm/<recipient>` (`send` / `inbox`) with SHA-256 content receipts. |
 | `memory_handoff` | Structured cross-session handoff packets in `handoffs/<topic>`. |
 | `memory_rate` | Reversible auto-learning recall ratings (`rate`, `undo`, `reset`, `inspect`) with deterministic importance replay and project scoping. |
 | `memory_sync_repo` | Index a local Git repo's Markdown docs, `SKILL.md` playbooks, and recent git commit digests into memory (zero LLM calls, secret-guarded, project-scoped; requires `--mcp-root` or `AUGMEM_MCP_ROOT`). |
-| `scripted_tools_list` | List all 22 deterministic zero-token scripted tools or fetch one tool's JSON input schema. |
-| `scripted_tools_run` | Execute one deterministic zero-token scripted tool (`falsify`, `paired_delta`, `ab_ci`, `mde`, `stats`, `debug.replay`, `debug.diagnose`, `debug.autopsy`, etc.) with SHA-256 input/output receipts (optional `root` file reads require `--mcp-root` / `AUGMEM_MCP_ROOT`). |
+| `scripted_tools_list` | List all 22 deterministic (no model calls) scripted tools or fetch one tool's JSON input schema. |
+| `scripted_tools_run` | Execute one deterministic (no model calls) scripted tool (`falsify`, `paired_delta`, `ab_ci`, `mde`, `stats`, `debug.replay`, `debug.diagnose`, `debug.autopsy`, etc.) with SHA-256 input/output receipts (optional `root` file reads require `--mcp-root` / `AUGMEM_MCP_ROOT`). |
 
 **Zero-config dense retrieval:** After running `scripts/fetch-models.sh` (or `scripts/fetch-models.ps1` on Windows), `augmem --mcp --store ~/.augmem/memory.store` automatically finds `nomic-embed-text-v1.5` under `[$AUGMEM_MODELS, <exe_dir>/models, ./models, ~/.augmem/models]` and runs full hybrid dense + BM25 search with zero environment variables. Optional overrides use `AUGMEM_*` (`AUGMEM_MODELS`, `AUGMEM_ENCODER`, `AUGMEM_MODEL_PATH`, `AUGMEM_TOKENIZER_PATH`, `AUGMEM_DIM`).
 
@@ -323,7 +330,7 @@ scripts/build.sh
 scripts/test.sh
 ```
 
-Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), [v0.3.1](RELEASE-NOTES-v0.3.1.md), [v0.3.2](RELEASE-NOTES-v0.3.2.md), and [CHANGELOG.md](CHANGELOG.md).
+Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), [v0.3.1](RELEASE-NOTES-v0.3.1.md), [v0.3.2](RELEASE-NOTES-v0.3.2.md), [v0.4.0](RELEASE-NOTES-v0.4.0.md), [v0.5.0](RELEASE-NOTES-v0.5.0.md), [v0.5.1](RELEASE-NOTES-v0.5.1.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Privacy
 
@@ -336,3 +343,7 @@ Copyright (C) 2026 2821478 ALBERTA INC. (operating as Augmentation AI).
 Unless marked otherwise, project-authored `augmem` code is available under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`), which permits commercial use under its terms. A separate commercial agreement is available for the portions 2821478 ALBERTA INC. is authorized to license on different terms — see [LICENSING.md](LICENSING.md) or email `admin@augmentationai.com`. Third-party components and model artifacts remain under their identified licences.
 
 Model weights are third-party and are **not** included. See [MODELS.md](MODELS.md) for each one's licence, especially the note on the optional KaLM reranker.
+
+---
+
+Enjoying `augmem`? [Give it a star on GitHub](https://github.com/augmentation-ai/augmem) and share it with anyone building local-first AI agents.

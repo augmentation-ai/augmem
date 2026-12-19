@@ -2,7 +2,7 @@
 
 **The Complete Sovereign Agent Memory & Self-Maintaining Operating Layer — Single Native Rust Binary, Zero LLMs in Memory**
 
-`augmem v0.5.0` bundles our production rank-16 Nomic LoRA retrieval adapter alongside the full zero-LLM self-maintaining memory operating layer: Git/GitHub repository wiki-in-memory ingestion, native governance & invariants board, blind restore drills, lossless `<4 KB` `NOW.md` rolling compaction, caller-attributed cross-agent messaging & handoffs, 12 clean-room agent playbooks, and all 22 deterministic zero-token scripted tools for statistics and debugging — all exposed over both CLI and native `stdio` MCP.
+`augmem v0.5.0` bundles our production rank-16 Nomic LoRA retrieval adapter alongside the full zero-LLM self-maintaining memory operating layer: Git/GitHub repository wiki-in-memory ingestion, native governance & invariants board, blind restore drills, lossless `<4 KB` `NOW.md` rolling compaction, caller-attributed cross-agent messaging & handoffs, 12 clean-room agent playbooks, and all 22 deterministic (no model calls) scripted tools for statistics and debugging — all exposed over both CLI and native `stdio` MCP.
 
 > **Designed to pair with an agent IDE:** Pair `augmem` over native MCP (`stdio`) with an agent IDE or MCP host such as **Cloudroom**, Claude Code, OpenAI Codex CLI, Cursor, Windsurf, or Gemini CLI so every thread and assistant shares one persistent brain, one conflict-guarded decision ledger, synced repo wikis, and the same playbooks.
 
@@ -28,8 +28,8 @@
 - **`augmem dm` / `augmem handoff` / MCP `memory_dm`, `memory_handoff`:** Caller-attributed cross-agent async messaging (`dm/<recipient>`) with SHA-256 content receipts and structured `handoffs/<topic>` packets.
 - **12 Clean-Room Agent Playbooks & Bootstrap Hook:** Bundled in `skills/*/SKILL.md` and `templates/AGENTS.md`.
 
-### 4. 22 Zero-Token Deterministic Scripted Tools (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`)
-- Statistical & eval tools (17): `ab_ci`, `armplan`, `autopsy`, `delta`, `falsify` (bootstrap CI `KEEP`/`DROP`), `forge_suggest`, `judgecal`, `kev_verdict`, `knobs`, `mde`, `mirror`, `paired_delta` (exact McNemar), `reach`, `slatecensus`, `srs_due`, `srsknobs`, `stats`.
+### 4. 22 deterministic (no model calls) Scripted Tools (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`)
+- Statistical & eval tools (17): `ab_ci`, `armplan`, `autopsy`, `delta`, `falsify` (bootstrap CI `KEEP`/`DROP`), `forge_suggest`, `judgecal`, `calibrated_verdict`, `knobs`, `mde`, `mirror`, `paired_delta` (exact McNemar), `reach`, `slatecensus`, `srs_due`, `srsknobs`, `stats`.
 - Debugging tools (5): `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch` — diagnose stuck loops, era diffs, and trace anomalies deterministically with zero LLM tokens and SHA-256 input/output receipts.
 - CLI self-test: `augmem tools doctor` replays all built-in known-answer parity vectors (CLI-only).
 

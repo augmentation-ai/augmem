@@ -215,6 +215,11 @@ impl Registry {
         r
     }
     pub fn get(&self, name: &str) -> Option<&dyn ScriptedTool> {
+        let name = if name == "kev_verdict" {
+            "calibrated_verdict"
+        } else {
+            name
+        };
         self.tools.get(name).map(|b| b.as_ref())
     }
     pub fn names(&self) -> Vec<&'static str> {

@@ -150,7 +150,9 @@ if [ -e "$store_path" ]; then
   fi
 fi
 
-case "${1:-}" in
-  --mcp) exec "$BIN" "$@" ;;
-  *) exec "$BIN" --mcp "$@" ;;
-esac
+if [ "${1:-}" = --mcp ]; then shift; fi
+# Do not create a plaintext store before applying the supplied encryption options.
+if [ ! -e "$store_path/store.mdbx" ] && [ ! -f "$store_path" ]; then
+  "$BIN" seed-skills "$@" >&2
+fi
+exec "$BIN" --mcp "$@"

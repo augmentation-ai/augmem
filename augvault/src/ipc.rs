@@ -315,7 +315,7 @@ impl VaultDaemonState {
                     .params
                     .get("actor")
                     .and_then(Value::as_str)
-                    .unwrap_or("owner_s25");
+                    .unwrap_or("mobile-approver");
                 self.deadman.remote_seal(token.as_str(), actor, now_ms)?;
                 self.biometric.invalidate_all();
                 self.broker.shred_all_drops();
@@ -344,7 +344,7 @@ impl VaultDaemonState {
                     .params
                     .get("actor")
                     .and_then(Value::as_str)
-                    .unwrap_or("owner_s25");
+                    .unwrap_or("mobile-approver");
                 let dev_path = PathBuf::from(path_str);
                 // Hard safety rail: NEVER allow device_key_path to point at augvault.dbf!
                 if dev_path == self.db_path {
