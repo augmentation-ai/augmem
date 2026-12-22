@@ -62,6 +62,12 @@ pub fn check(
         if line.starts_with(' ') || line.starts_with('\t') {
             return Err(refuse(400, "folded header lines are not accepted"));
         }
+        if line.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+            return Err(refuse(
+                400,
+                "control characters in headers are not accepted",
+            ));
+        }
         let Some((name, value)) = line.split_once(':') else {
             continue; // not a header line; the route's own drain judges it as before
         };
@@ -89,6 +95,9 @@ pub fn check(
         None if !http10 => return Err(refuse(400, "Host header required")),
         Some(h) if is_loopback(bind_ip) && !loopback_host_ok(h, local_port) => {
             return Err(refuse(403, "host not allowed"));
+        }
+        Some(h) if h.is_empty() || h.bytes().any(|b| b.is_ascii_whitespace()) => {
+            return Err(refuse(400, "invalid Host header"));
         }
         _ => {}
     }

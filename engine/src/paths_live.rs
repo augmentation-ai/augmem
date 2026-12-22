@@ -522,7 +522,11 @@ fn env_u64(name: &str, default: u64) -> u64 {
 
 impl Live {
     fn push(&self, op: Op) {
-        self.pending.lock().unwrap().ops.push(op);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ops
+            .push(op);
         self.noted.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -562,8 +566,8 @@ impl Live {
         if !self.is_ready() {
             return 0;
         }
-        let mut t = self.tree.write().unwrap();
-        let ops = std::mem::take(&mut self.pending.lock().unwrap().ops);
+        let mut t = self.tree.write().unwrap_or_else(|e| e.into_inner());
+        let ops = std::mem::take(&mut self.pending.lock().unwrap_or_else(|e| e.into_inner()).ops);
         let n = ops.len();
         if n > 0 {
             t.apply(ops);
@@ -573,15 +577,22 @@ impl Live {
     }
 
     pub fn pending_len(&self) -> usize {
-        self.pending.lock().unwrap().ops.len()
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ops
+            .len()
     }
 
     fn resync_wanted(&self) -> bool {
-        self.pending.lock().unwrap().resync
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .resync
     }
 
     pub fn warm_stats(&self) -> WarmStats {
-        self.warm.lock().unwrap().clone()
+        self.warm.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The warm. Lists ids once, reads raw rows in time-budgeted slices with
@@ -596,7 +607,7 @@ impl Live {
         let yield_ms = env_u64("SUBSTRATE_PATHS_WARM_YIELD_MS", 1);
         self.warming.store(true, Ordering::Release);
         {
-            let mut w = self.warm.lock().unwrap();
+            let mut w = self.warm.lock().unwrap_or_else(|e| e.into_inner());
             let runs = w.runs + 1;
             *w = WarmStats {
                 runs,
@@ -604,7 +615,10 @@ impl Live {
             };
         }
         // Anything foreign before this point is covered by the scan below.
-        self.pending.lock().unwrap().resync = false;
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .resync = false;
         // PLAN: O(1) under the lock. A dense id space (every store this engine
         // serves) is probed id by id in 0..next_id, so no 650k-key listing is
         // ever materialised under the lock; a sparse one falls back to one
@@ -625,14 +639,14 @@ impl Live {
             let meta = paths::load_meta(&s);
             let ms = h0.elapsed().as_secs_f64() * 1000.0;
             drop(s);
-            let mut w = self.warm.lock().unwrap();
+            let mut w = self.warm.lock().unwrap_or_else(|e| e.into_inner());
             w.list_ids_lock_ms = ms;
             w.id_mode = if list.is_some() { "list" } else { "range" }.to_string();
             w.rows_at_start = rows;
             w.ids_total = list.as_ref().map_or(hi, |v| v.len() as u64);
             (hi, rows, list, meta)
         };
-        *self.backfill.lock().unwrap() = meta;
+        *self.backfill.lock().unwrap_or_else(|e| e.into_inner()) = meta;
         let total = list.as_ref().map_or(hi as usize, |v| v.len());
         let mut cores: Vec<LeafCore> = Vec::with_capacity(rows_at_start as usize);
         let (mut max_hold, mut total_hold, mut batches, mut slow) = (0f64, 0f64, 0u64, 0u64);
@@ -693,7 +707,7 @@ impl Live {
                 }
             }
             {
-                let mut w = self.warm.lock().unwrap();
+                let mut w = self.warm.lock().unwrap_or_else(|e| e.into_inner());
                 w.scanned = i as u64;
                 w.batches = batches;
                 w.max_lock_hold_ms = max_hold;
@@ -712,9 +726,10 @@ impl Live {
         let fresh = Tree::bulk(cores);
         let build_ms = b0.elapsed().as_secs_f64() * 1000.0;
         let applied_after = {
-            let mut t = self.tree.write().unwrap();
+            let mut t = self.tree.write().unwrap_or_else(|e| e.into_inner());
             *t = fresh;
-            let ops = std::mem::take(&mut self.pending.lock().unwrap().ops);
+            let ops =
+                std::mem::take(&mut self.pending.lock().unwrap_or_else(|e| e.into_inner()).ops);
             let n = ops.len();
             t.apply(ops);
             self.applied.fetch_add(n as u64, Ordering::AcqRel);
@@ -722,7 +737,7 @@ impl Live {
             n as u64
         };
         self.warming.store(false, Ordering::Release);
-        let mut w = self.warm.lock().unwrap();
+        let mut w = self.warm.lock().unwrap_or_else(|e| e.into_inner());
         w.done = true;
         w.leaves = leaves;
         w.chunks = chunks;
@@ -737,7 +752,7 @@ impl Live {
             w.ids_total,
             w.id_mode,
             leaves,
-            self.tree.read().unwrap().dirs.len(),
+            self.tree.read().unwrap_or_else(|e| e.into_inner()).dirs.len(),
             build_ms,
             batches,
             max_hold,
@@ -756,7 +771,7 @@ impl Live {
         store: &Store,
     ) -> (BTreeMap<u64, Vec<u8>>, BTreeMap<String, Vec<u8>>, String) {
         self.apply_pending();
-        let t = self.tree.read().unwrap();
+        let t = self.tree.read().unwrap_or_else(|e| e.into_inner());
         let mut leaf_bytes: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
         let _ = store.for_each_raw(LEAF_TABLE, &mut |k, v| {
             if k.len() == 8 {
@@ -786,11 +801,14 @@ impl Live {
     }
 
     pub fn tree_rev(&self) -> String {
-        self.tree.read().unwrap().tree_rev()
+        self.tree
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tree_rev()
     }
 
     pub fn counts(&self) -> (usize, usize) {
-        let t = self.tree.read().unwrap();
+        let t = self.tree.read().unwrap_or_else(|e| e.into_inner());
         (t.leaves.len(), t.dirs.len())
     }
 }
@@ -798,29 +816,53 @@ impl Live {
 impl WriteHook for Live {
     fn node_put(&self, store: &mut Store, node: &Node) {
         self.note(store, node);
-        self.pending.lock().unwrap().staged.insert(node.id);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .staged
+            .insert(node.id);
     }
     fn node_deleted(&self, _store: &mut Store, id: u64) {
         self.push(Op::Remove(id));
-        self.pending.lock().unwrap().staged.insert(id);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .staged
+            .insert(id);
     }
     fn committed(&self) {
-        self.pending.lock().unwrap().staged.clear();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .staged
+            .clear();
     }
     fn discarded(&self, store: &mut Store) {
-        let ids = std::mem::take(&mut self.pending.lock().unwrap().staged);
+        let ids = std::mem::take(
+            &mut self
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .staged,
+        );
         for id in ids {
             match store.get_node(id) {
                 Ok(Some(n)) => self.note(store, &n),
                 Ok(None) => self.push(Op::Remove(id)),
                 Err(_) => {
-                    self.pending.lock().unwrap().resync = true;
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .resync = true;
                 }
             }
         }
     }
     fn foreign_commits(&self) {
-        self.pending.lock().unwrap().resync = true;
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .resync = true;
     }
 }
 
@@ -838,7 +880,7 @@ fn key(store: &Mutex<Store>) -> usize {
 pub fn lookup(store: &Mutex<Store>) -> Option<Arc<Live>> {
     let k = key(store);
     let reg = REG.get_or_init(|| Mutex::new(Vec::new()));
-    let mut g = reg.lock().unwrap();
+    let mut g = reg.lock().unwrap_or_else(|e| e.into_inner());
     g.retain(|(_, w)| w.strong_count() > 0);
     g.iter()
         .find(|(kk, _)| *kk == k)
@@ -854,7 +896,7 @@ pub fn attach(store: &Mutex<Store>) -> Arc<Live> {
         .unwrap()
         .set_write_hook(Some(live.clone() as Arc<dyn WriteHook>));
     let reg = REG.get_or_init(|| Mutex::new(Vec::new()));
-    let mut g = reg.lock().unwrap();
+    let mut g = reg.lock().unwrap_or_else(|e| e.into_inner());
     let k = key(store);
     g.retain(|(kk, w)| *kk != k && w.strong_count() > 0);
     g.push((k, Arc::downgrade(&live)));
@@ -870,7 +912,7 @@ pub fn install(store: &Arc<Mutex<Store>>) -> Arc<Live> {
     std::thread::spawn(move || {
         if let Err(e) = l2.warm(&s2) {
             eprintln!("augmem: paths warm FAILED: {e}");
-            l2.warm.lock().unwrap().error = Some(e);
+            l2.warm.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e);
             l2.warming.store(false, Ordering::Release);
         }
         let tick =
@@ -880,7 +922,7 @@ pub fn install(store: &Arc<Mutex<Store>>) -> Arc<Live> {
             if l2.resync_wanted() {
                 if let Err(e) = l2.warm(&s2) {
                     eprintln!("augmem: paths re-warm FAILED: {e}");
-                    l2.warm.lock().unwrap().error = Some(e);
+                    l2.warm.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e);
                     l2.warming.store(false, Ordering::Release);
                 }
             } else {
@@ -911,7 +953,11 @@ pub fn status_json(store: &Mutex<Store>, live: &Live) -> serde_json::Value {
     let resync = live.resync_wanted();
     let (leaves, dirs) = live.counts();
     let stamp = store.try_lock().ok().and_then(|s| s.change_stamp().ok());
-    let bf = live.backfill.lock().unwrap().clone();
+    let bf = live
+        .backfill
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     json!({
         "mode": "live",
         "ready": ready,
@@ -963,11 +1009,11 @@ pub fn route(store: &Mutex<Store>, live: &Live, path: &str) -> (u16, serde_json:
         })
     };
     let aggregates_ok = who.as_ref().is_none_or(|r| r.owner);
-    let s = store.lock().unwrap();
+    let s = store.lock().unwrap_or_else(|e| e.into_inner());
     // The store is held, so no write can land between this drain and the
     // answer: what is served includes every write so far.
     live.apply_pending();
-    let t = live.tree.read().unwrap();
+    let t = live.tree.read().unwrap_or_else(|e| e.into_inner());
     let leaf_ok = |id: u64| {
         who.as_ref()
             .is_none_or(|r| crate::acl::readable_id(&s, r, id))
@@ -1077,7 +1123,11 @@ pub fn route(store: &Mutex<Store>, live: &Live, path: &str) -> (u16, serde_json:
             )
         }
         "/find" => {
-            if let Some(id) = qparam(path, "id").and_then(|v| v.parse::<u64>().ok()) {
+            if let Some(id) = qparam(path, "id").and_then(|v| {
+                (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| v.parse::<u64>().ok())
+                    .flatten()
+            }) {
                 if !leaf_ok(id) {
                     return (404, json!({"error": "no such node", "id": id}));
                 }

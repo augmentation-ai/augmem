@@ -177,25 +177,29 @@ impl Params {
                 continue;
             };
             let (k, v) = (k.trim(), v.trim());
-            let f = v.parse::<f64>().ok();
+            let f = v.parse::<f64>().ok().filter(|x| x.is_finite());
             match (k, f) {
                 ("abs_idf_min", Some(x)) => self.abs_idf_min = x,
                 ("abs_miss_frac", Some(x)) => self.abs_miss_frac = x,
-                ("abs_margin_max", Some(x)) => self.abs_margin_max = x as f32,
-                ("abs_margin_floor", Some(x)) => self.abs_margin_floor = x as f32,
+                ("abs_margin_max", Some(x)) if (x as f32).is_finite() => {
+                    self.abs_margin_max = x as f32
+                }
+                ("abs_margin_floor", Some(x)) if (x as f32).is_finite() => {
+                    self.abs_margin_floor = x as f32
+                }
                 ("abs_miss_frac_nomargin", Some(x)) => self.abs_miss_frac_nomargin = x,
-                ("abs_top_n", Some(x)) => self.abs_top_n = x as usize,
-                ("corr_head", Some(x)) => self.corr_head = x as usize,
-                ("corr_gap", Some(x)) => self.corr_gap = x as f32,
-                ("corr_rank_span", Some(x)) => self.corr_rank_span = x as usize,
-                ("corr_shared_terms", Some(x)) => self.corr_shared_terms = x as usize,
-                ("dup_cap", Some(x)) => self.dup_cap = x as usize,
+                ("abs_top_n", Some(x)) if x >= 0.0 => self.abs_top_n = x as usize,
+                ("corr_head", Some(x)) if x >= 0.0 => self.corr_head = x as usize,
+                ("corr_gap", Some(x)) if (x as f32).is_finite() => self.corr_gap = x as f32,
+                ("corr_rank_span", Some(x)) if x >= 0.0 => self.corr_rank_span = x as usize,
+                ("corr_shared_terms", Some(x)) if x >= 0.0 => self.corr_shared_terms = x as usize,
+                ("dup_cap", Some(x)) if x >= 0.0 => self.dup_cap = x as usize,
                 ("dup_jaccard", Some(x)) => self.dup_jaccard = x,
-                ("dup_cap_ns", Some(x)) => self.dup_cap_ns = x as usize,
+                ("dup_cap_ns", Some(x)) if x >= 0.0 => self.dup_cap_ns = x as usize,
                 ("aspect_idf", Some(x)) => self.aspect_idf = x,
-                ("map_max", Some(x)) => self.map_max = x as usize,
+                ("map_max", Some(x)) if x >= 0.0 => self.map_max = x as usize,
                 ("aspect_best", Some(x)) => self.aspect_best = x != 0.0,
-                ("aspect_top", Some(x)) => self.aspect_top = x as usize,
+                ("aspect_top", Some(x)) if x >= 0.0 => self.aspect_top = x as usize,
                 _ => {}
             }
         }

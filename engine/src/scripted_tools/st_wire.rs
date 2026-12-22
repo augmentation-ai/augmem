@@ -129,8 +129,39 @@ pub fn read_in_root(root: &Path, rel: &str) -> Result<String, String> {
     {
         return Err("fixture path must be relative and stay inside --root".into());
     }
+    let mut root_cursor = std::path::PathBuf::new();
+    for comp in root.components() {
+        root_cursor.push(comp.as_os_str());
+        let rm = std::fs::symlink_metadata(&root_cursor).map_err(|e| format!("root: {e}"))?;
+        if rm.file_type().is_symlink() {
+            return Err("--root must not traverse symlink directories".into());
+        }
+    }
+    let root_md = std::fs::symlink_metadata(root).map_err(|e| format!("root: {e}"))?;
+    if root_md.file_type().is_symlink() || !root_md.is_dir() {
+        return Err("--root must be a real non-symlink directory".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(root)
+            .map_err(|e| format!("root open: {e}"))?;
+    }
     let croot = root.canonicalize().map_err(|e| format!("root: {e}"))?;
-    let p = croot.join(rel);
+    let mut cursor = croot.clone();
+    for comp in Path::new(rel).components() {
+        if let Component::Normal(part) = comp {
+            cursor.push(part);
+            let cmd = std::fs::symlink_metadata(&cursor).map_err(|e| format!("{rel}: {e}"))?;
+            if cmd.file_type().is_symlink() {
+                return Err("fixture path must not traverse symlinks".into());
+            }
+        }
+    }
+    let p = cursor;
     let md = std::fs::symlink_metadata(&p).map_err(|e| format!("{rel}: {e}"))?;
     if md.file_type().is_symlink() || !md.is_file() {
         return Err("fixture must be a regular file (symlinks are refused)".into());
@@ -139,14 +170,35 @@ pub fn read_in_root(root: &Path, rel: &str) -> Result<String, String> {
     if !canon.starts_with(&croot) {
         return Err("fixture resolves outside --root".into());
     }
-    if md.len() as usize > ops::MAX_ARGS_BYTES {
+    use std::io::Read;
+    let cap = ops::MAX_ARGS_BYTES as u64;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(&canon).map_err(|e| e.to_string())?;
+    let fmd = file.metadata().map_err(|e| e.to_string())?;
+    if !fmd.file_type().is_file() {
+        return Err("fixture must be a regular file".into());
+    }
+    if fmd.len() > cap {
         return Err(format!(
             "fixture is {} bytes; cap {}",
-            md.len(),
+            fmd.len(),
             ops::MAX_ARGS_BYTES
         ));
     }
-    std::fs::read_to_string(&canon).map_err(|e| e.to_string())
+    let mut text = String::new();
+    file.take(cap.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > cap {
+        return Err(format!("fixture grew past cap {}", ops::MAX_ARGS_BYTES));
+    }
+    Ok(text)
 }
 
 // ---------------------------------------------------------------------------------------------- doctor: known-answer vectors

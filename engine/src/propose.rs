@@ -516,7 +516,7 @@ where
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }
@@ -659,7 +659,7 @@ pub fn list(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
             state = v.to_owned();
         }
     }
-    let s = store.lock().unwrap();
+    let s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }
@@ -728,7 +728,7 @@ pub fn decide_plan_at(
         .get("approval_token")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return Err(err(503, &format!("refresh failed: {e}")));
     }
@@ -815,7 +815,7 @@ pub fn decide_plan_owner_at(
     if decision == "approve" {
         crate::owner::model_gate(&c.actor, c.model.as_deref())?;
     }
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return Err(err(503, &format!("refresh failed: {e}")));
     }
@@ -1351,7 +1351,7 @@ pub fn preflight_before_add(
     approved: &Approved,
     now: i64,
 ) -> Result<(), Reply> {
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return Err(err(503, &format!("refresh failed: {e}")));
     }
@@ -1505,7 +1505,7 @@ pub fn retract_orphans(
     added: &[u64],
     now: i64,
 ) -> Vec<Value> {
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if s.refresh().is_err() {
         return added
             .iter()
@@ -1552,7 +1552,7 @@ pub fn finish_plan(
     added: &[u64],
     now: i64,
 ) -> Reply {
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }

@@ -381,8 +381,7 @@ fn correlate(problem: &Problem, premises: &[Premise]) -> Vec<Finding> {
     // DETERMINISTIC ORDER: lift desc, then id asc. Never HashMap order.
     findings.sort_by(|p, q| {
         q.lift
-            .partial_cmp(&p.lift)
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .total_cmp(&p.lift)
             .then_with(|| p.a_id.cmp(&q.a_id))
             .then_with(|| p.b_id.cmp(&q.b_id))
     });

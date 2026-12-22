@@ -134,13 +134,39 @@ impl Default for Cfg {
     }
 }
 
+fn read_regular_utf8_nofollow(path: &Path, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read;
+    crate::augmemdb::refuse_symlink_ancestors(path).map_err(|e| e.to_string())?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return Err("not a bounded regular file".to_string());
+    }
+    let mut txt = String::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_string(&mut txt)
+        .map_err(|e| e.to_string())?;
+    if txt.len() as u64 > max_bytes {
+        return Err("file grew past cap".to_string());
+    }
+    Ok(txt)
+}
+
 impl Cfg {
     /// KEY=VALUE, `#` comments, missing file is not an error — a missing conf
     /// means disabled, because the safe default for a thing that costs CPU is
     /// off.
     pub fn load(path: &Path) -> Cfg {
+        const MAX_SHADOW_CFG_BYTES: u64 = 1024 * 1024;
         let mut c = Cfg::default();
-        let Ok(txt) = std::fs::read_to_string(path) else {
+        let Ok(txt) = read_regular_utf8_nofollow(path, MAX_SHADOW_CFG_BYTES) else {
             return c;
         };
         for line in txt.lines() {
@@ -335,49 +361,129 @@ pub struct Tailer {
     pub skipped_bytes: u64,
 }
 
-#[cfg(unix)]
-fn inode_of(p: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(p).map(|m| m.ino()).unwrap_or(0)
+fn open_regular_ro_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    crate::augmemdb::refuse_symlink_ancestors(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts.open(path)?;
+    if !f.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "shadow refuses non-regular file",
+        ));
+    }
+    Ok(f)
 }
 
-#[cfg(not(unix))]
-fn inode_of(_p: &Path) -> u64 {
-    0
+fn ensure_non_symlink_dir_nofollow(dir: &Path) -> std::io::Result<()> {
+    crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let d = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(dir)?;
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 impl Tailer {
     pub fn open(path: &Path, state: &Path, from_end: bool) -> Tailer {
+        let opened = open_regular_ro_nofollow(path).ok();
+        let meta = opened.as_ref().and_then(|f| f.metadata().ok());
+        #[cfg(unix)]
+        let inode = meta
+            .as_ref()
+            .filter(|m| m.file_type().is_file())
+            .map(|m| {
+                use std::os::unix::fs::MetadataExt;
+                m.ino()
+            })
+            .unwrap_or(0);
+        #[cfg(not(unix))]
+        let inode = 0;
+        let end_len = meta
+            .as_ref()
+            .filter(|m| m.file_type().is_file())
+            .map(|m| m.len())
+            .unwrap_or(0);
         let mut t = Tailer {
             path: path.to_path_buf(),
             state: state.to_path_buf(),
             offset: 0,
-            inode: inode_of(path),
+            inode,
             skipped_bytes: 0,
         };
-        // Resume only if the state file names the SAME inode. A resumed offset
-        // against a different file is a byte offset into unrelated data, which
-        // yields garbage records rather than an error.
-        if let Ok(s) = std::fs::read_to_string(state) {
-            let mut it = s.trim().split(':');
-            if let (Some(i), Some(o)) = (it.next(), it.next()) {
-                if i.parse::<u64>().ok() == Some(t.inode) {
-                    t.offset = o.parse().unwrap_or(0);
-                    return t;
+        const MAX_SHADOW_STATE_BYTES: u64 = 4096;
+        // Resume only if the state file names the SAME non-zero inode. A resumed offset
+        // against a missing or different file is a byte offset into unrelated data.
+        if t.inode != 0 {
+            if let Ok(s) = read_regular_utf8_nofollow(state, MAX_SHADOW_STATE_BYTES) {
+                let mut it = s
+                    .trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                    .split(':');
+                if let (Some(i), Some(o), None) = (it.next(), it.next(), it.next()) {
+                    let i_ok = !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit());
+                    let o_ok = !o.is_empty() && o.bytes().all(|b| b.is_ascii_digit());
+                    if i_ok && o_ok && i.parse::<u64>().ok() == Some(t.inode) {
+                        if let Ok(off) = o.parse::<u64>() {
+                            t.offset = off;
+                            return t;
+                        }
+                    }
                 }
             }
         }
         if from_end {
-            t.offset = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            t.offset = end_len;
         }
         t
     }
 
     fn save(&self) {
         if let Some(d) = self.state.parent() {
-            let _ = std::fs::create_dir_all(d);
+            if !d.as_os_str().is_empty() && ensure_non_symlink_dir_nofollow(d).is_err() {
+                return;
+            }
         }
-        let _ = std::fs::write(&self.state, format!("{}:{}", self.inode, self.offset));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = self.state.with_file_name(format!(
+            ".{}.tmp-{}-{}",
+            self.state
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("shadow"),
+            std::process::id(),
+            nanos
+        ));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let payload = format!("{}:{}", self.inode, self.offset);
+        if let Ok(mut f) = opts.open(&tmp) {
+            use std::io::Write;
+            let ok = f.write_all(payload.as_bytes()).is_ok() && f.sync_all().is_ok();
+            drop(f);
+            if ok && std::fs::rename(&tmp, &self.state).is_ok() {
+                return;
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     /// Read whatever complete `@@REC`..`@@ENDREC` blocks are available now.
@@ -385,17 +491,26 @@ impl Tailer {
     /// past `@@ENDREC`, so a record caught mid-write is read whole on the next
     /// poll instead of being parsed in half.
     pub fn next_batch(&mut self, max_lag: u64) -> Vec<Vec<String>> {
-        let ino_now = inode_of(&self.path);
+        let Ok(mut fh) = open_regular_ro_nofollow(&self.path) else {
+            return vec![];
+        };
+        let Ok(meta) = fh.metadata() else {
+            return vec![];
+        };
+        #[cfg(unix)]
+        let ino_now = {
+            use std::os::unix::fs::MetadataExt;
+            meta.ino()
+        };
+        #[cfg(not(unix))]
+        let ino_now = self.inode;
         if ino_now != self.inode {
             // Rotated. Start at the head of the new file: the fresh file opens
             // with an @@ROTATED receipt and then real records.
             self.inode = ino_now;
             self.offset = 0;
         }
-        let Ok(mut fh) = std::fs::File::open(&self.path) else {
-            return vec![];
-        };
-        let len = fh.metadata().map(|m| m.len()).unwrap_or(0);
+        let len = meta.len();
         if len < self.offset {
             // Truncated in place.
             self.offset = 0;
@@ -418,17 +533,29 @@ impl Tailer {
         let mut cur: Vec<String> = Vec::new();
         let mut consumed = self.offset;
         let mut pending = 0u64;
+        const MAX_SHADOW_LINE_BYTES: u64 = 4 * 1024 * 1024;
+        let mut raw = Vec::new();
         loop {
-            let mut line = String::new();
-            match rdr.read_line(&mut line) {
+            use std::io::Read;
+            raw.clear();
+            match rdr
+                .by_ref()
+                .take(MAX_SHADOW_LINE_BYTES.saturating_add(1))
+                .read_until(b'\n', &mut raw)
+            {
                 Ok(0) => break,
                 Ok(n) => {
-                    pending += n as u64;
-                    // A line without a trailing newline is a partial write.
-                    if !line.ends_with('\n') {
+                    if raw.len() as u64 > MAX_SHADOW_LINE_BYTES {
+                        // Oversized corrupt line without newline: drop current partial record and stop.
+                        cur.clear();
                         break;
                     }
-                    let line = line.trim_end_matches('\n').to_string();
+                    pending += n as u64;
+                    // A line without a trailing newline is a partial write.
+                    if !raw.ends_with(b"\n") {
+                        break;
+                    }
+                    let line = String::from_utf8_lossy(&raw[..raw.len() - 1]).into_owned();
                     if line.starts_with("@@REC") {
                         cur.clear();
                         cur.push(line);
@@ -449,7 +576,7 @@ impl Tailer {
                     } else if !cur.is_empty() {
                         cur.push(line);
                     } else {
-                        // Between records (e.g. @@ROTATED); nothing to hold.
+                        // Between records (e.g. @@ROTATED or corrupt line); nothing to hold.
                         consumed += pending;
                         pending = 0;
                     }
@@ -630,7 +757,9 @@ pub fn run(conf_path: &Path, once: bool) -> i32 {
     eprintln!("corpus namespaces: {}", corpus.len());
 
     if let Some(d) = cfg0.out.parent() {
-        let _ = std::fs::create_dir_all(d);
+        if !d.as_os_str().is_empty() {
+            let _ = ensure_non_symlink_dir_nofollow(d);
+        }
     }
     // THE DAEMON STARTS AT THE END; `--once` STARTS AT THE BEGINNING.
     //
@@ -737,12 +866,21 @@ pub fn run(conf_path: &Path, once: bool) -> i32 {
                     dropped_budget,
                     deferred_load,
                 );
-                if let Ok(mut fh) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&cfg.out)
+                let mut out_oo = std::fs::OpenOptions::new();
+                out_oo.create(true).append(true);
+                #[cfg(unix)]
                 {
-                    let _ = writeln!(fh, "{line}");
+                    use std::os::unix::fs::OpenOptionsExt;
+                    out_oo.custom_flags(libc::O_NOFOLLOW);
+                }
+                if let Ok(mut fh) = out_oo.open(&cfg.out) {
+                    if fh
+                        .metadata()
+                        .map(|m| m.file_type().is_file())
+                        .unwrap_or(false)
+                    {
+                        let _ = writeln!(fh, "{line}");
+                    }
                 }
                 mirrored += 1;
             }

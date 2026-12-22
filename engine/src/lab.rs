@@ -2314,8 +2314,8 @@ fn len_stats(all: &[Planned]) -> LenStats {
         sd,
         cv: sd / mean.max(1e-9),
         p50: v[n / 2],
-        p90: v[(n as f64 * 0.90) as usize % n],
-        p99: v[(n as f64 * 0.99) as usize % n],
+        p90: v[((n as f64 * 0.90) as usize).min(n - 1)],
+        p99: v[((n as f64 * 0.99) as usize).min(n - 1)],
         max: *v.last().unwrap_or(&0),
     }
 }
@@ -2324,34 +2324,74 @@ fn len_stats(all: &[Planned]) -> LenStats {
 /// the project rule is "delete nothing, ever -- disable, rename or move aside", the
 /// laboratory is the one deliberate exception, and the exception is fenced in
 /// code rather than remembered.
-pub fn wipe(path: &Path) -> Result<()> {
+pub(crate) fn safe_wipe_lab_dir(path: &Path) -> Result<()> {
     let s = path.to_string_lossy().to_string();
-    for forbidden in [
-        "live-data",
-        "prod-container",
-        "memory.db",
-        "resident",
-        "uos-data",
-        concat!("/var/lib/augmem/base/sub", "strate"),
-        "augmem-hookroot",
-    ] {
-        if s.contains(forbidden) {
-            return Err(StoreError::Backend(format!(
-                "REFUSING to wipe '{s}': the path contains '{forbidden}', which is a live-store \
-                 shape. The laboratory is the one place deletion is allowed and this is not it."
-            )));
+    let check_live_str = |cand: &str| -> Result<()> {
+        for forbidden in [
+            "live-data",
+            "prod-container",
+            "memory.db",
+            "resident",
+            "uos-data",
+            concat!("/var/lib/augmem/base/sub", "strate"),
+            "augmem-hookroot",
+        ] {
+            if cand.contains(forbidden) {
+                return Err(StoreError::Backend(format!(
+                    "REFUSING to wipe '{cand}': the path contains '{forbidden}', which is a live-store \
+                     shape. The laboratory is the one place deletion is allowed and this is not it."
+                )));
+            }
         }
-    }
+        Ok(())
+    };
+    check_live_str(&s)?;
     if !s.contains(concat!("sub", "strate-data")) && !s.contains("lab") && !s.contains("tmp") {
         return Err(StoreError::Backend(format!(
             "REFUSING to wipe '{s}': a lab store path must contain 'lab' or \
              'tmp'. This is a naming convention enforced in code rather than remembered."
         )));
     }
-    if path.exists() {
-        std::fs::remove_dir_all(path).map_err(|e| StoreError::Backend(e.to_string()))?;
+    let mut prefix = std::path::PathBuf::new();
+    for comp in path.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err(StoreError::Backend(format!(
+                "REFUSING to wipe '{s}': '..' traversal component is disallowed"
+            )));
+        }
+        prefix.push(comp.as_os_str());
+        match std::fs::symlink_metadata(&prefix) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(StoreError::Backend(format!(
+                    "REFUSING to wipe '{s}': path traverses a symlink at '{}'",
+                    prefix.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(StoreError::Backend(e.to_string())),
+        }
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => {
+            if m.file_type().is_symlink() {
+                return Err(StoreError::Backend(format!(
+                    "REFUSING to wipe '{s}': symlink targets are disallowed"
+                )));
+            }
+            if let Ok(canon) = std::fs::canonicalize(path) {
+                check_live_str(&canon.to_string_lossy())?;
+            }
+            std::fs::remove_dir_all(path).map_err(|e| StoreError::Backend(e.to_string()))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(StoreError::Backend(e.to_string())),
     }
     Ok(())
+}
+
+pub fn wipe(path: &Path) -> Result<()> {
+    safe_wipe_lab_dir(path)
 }
 
 // ---------------------------------------------------------------------------

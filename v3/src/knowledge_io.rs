@@ -8,7 +8,7 @@ use crate::{acl, node::State, scoped, store::Store};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::OpenOptions,
     io::Read,
     path::Path,
 };
@@ -103,8 +103,22 @@ impl SourceValidator for NativeSourceValidator<'_> {
 mod tests;
 
 fn file_digest(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("knowledge input: {e}"))?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("knowledge input: {e}"))?;
+    if !file
+        .metadata()
+        .map_err(|e| e.to_string())?
+        .file_type()
+        .is_file()
+    {
         return Err("knowledge input must be a regular file".into());
     }
     let mut hash = blake3::Hasher::new();
@@ -180,7 +194,20 @@ fn run_as(args: &[String], requester: &acl::Requester) -> Result<Value, String> 
     {
         return Err("knowledge requires an explicit absolute native snapshot file".into());
     }
-    let mut input = File::open(bundle).map_err(|e| format!("knowledge bundle: {e}"))?;
+    let mut b_opts = OpenOptions::new();
+    b_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        b_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut input = b_opts
+        .open(bundle)
+        .map_err(|e| format!("knowledge bundle: {e}"))?;
+    let b_meta = input.metadata().map_err(|e| e.to_string())?;
+    if !b_meta.file_type().is_file() || b_meta.len() > 2 * 1024 * 1024 {
+        return Err("knowledge bundle must be a regular file <= 2 MiB".into());
+    }
     let mut bytes = Vec::new();
     input
         .by_ref()

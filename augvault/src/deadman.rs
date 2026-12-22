@@ -511,6 +511,18 @@ impl DeadManLock {
     ) -> Result<(), VaultError> {
         self.verify_owner_token(owner_token)?;
 
+        let mut cursor = std::path::PathBuf::new();
+        for comp in device_key_path.components() {
+            cursor.push(comp.as_os_str());
+            match fs::symlink_metadata(&cursor) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(VaultError::SymlinkRefused(cursor.display().to_string()));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(VaultError::Io(format!("stat device key: {e}"))),
+            }
+        }
         if device_key_path.exists() || device_key_path.symlink_metadata().is_ok() {
             let meta = fs::symlink_metadata(device_key_path)
                 .map_err(|e| VaultError::Io(format!("stat device key: {e}")))?;
@@ -524,19 +536,34 @@ impl DeadManLock {
                     "device key path is not a regular file".to_string(),
                 ));
             }
-            let len = meta.len() as usize;
             let mut opts = OpenOptions::new();
             opts.write(true);
             #[cfg(unix)]
             {
-                opts.custom_flags(libc::O_NOFOLLOW);
+                opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
             }
             let mut file = opts
                 .open(device_key_path)
                 .map_err(|e| VaultError::Io(format!("open device key for shred: {e}")))?;
-            let zeros = vec![0u8; len.max(64)];
-            file.write_all(&zeros)
-                .map_err(|e| VaultError::Io(format!("overwrite device key: {e}")))?;
+            // Re-validate opened FD to close symlink/FIFO/device TOCTOU races.
+            let fd_meta = file
+                .metadata()
+                .map_err(|e| VaultError::Io(format!("fstat device key: {e}")))?;
+            if !fd_meta.file_type().is_file() {
+                return Err(VaultError::InvalidInput(
+                    "device key path is not a regular file".to_string(),
+                ));
+            }
+            // Fixed 64 KiB chunked zeroing avoids OOM and 32-bit truncation on large files.
+            const SHRED_CHUNK_BYTES: usize = 65_536;
+            let zeros = [0u8; SHRED_CHUNK_BYTES];
+            let mut remaining = fd_meta.len().max(64);
+            while remaining > 0 {
+                let chunk = remaining.min(SHRED_CHUNK_BYTES as u64) as usize;
+                file.write_all(&zeros[..chunk])
+                    .map_err(|e| VaultError::Io(format!("overwrite device key: {e}")))?;
+                remaining -= chunk as u64;
+            }
             file.sync_all()
                 .map_err(|e| VaultError::Io(format!("fsync device key: {e}")))?;
             drop(file);
@@ -551,5 +578,78 @@ impl DeadManLock {
             now_ms,
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod w22_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "augvault-hw22-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn test_lock(token: &str) -> DeadManLock {
+        let salt = [0x42u8; 16];
+        let cost = Argon2Cost {
+            m_cost_kib: 1024,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let hash = hash_owner_token(token.as_bytes(), &salt, cost).unwrap();
+        let cfg = DeadManConfig {
+            heartbeat_timeout_ms: 60_000,
+            domain_violation_burst_limit: 5,
+            anomaly_limit: 5,
+            remote_seal_token_hash: Some(hash),
+            remote_seal_token_salt: Some(salt),
+            remote_seal_token_cost: cost,
+            unlock_backoff_free_attempts: 2,
+            unlock_backoff_base_ms: 1_000,
+            unlock_backoff_max_ms: 60_000,
+            failed_unlock_attempts: 0,
+            unlock_backoff_until_ms: 0,
+        };
+        let mut lock = DeadManLock::new(cfg, 1000);
+        lock.unlock([0x77u8; 32], 1000);
+        lock
+    }
+
+    #[test]
+    fn hw22_01_shred_device_key_chunked_multichunk_and_symlink_refused() {
+        let dir = test_dir("shred");
+        let tok = "owner-secret-token-w22";
+        // 1. Multi-chunk (192 KiB > 64 KiB) regular file shreds & unlinks cleanly.
+        let big = dir.join("device.key");
+        fs::write(&big, vec![0xAAu8; 192 * 1024]).unwrap();
+        let mut lock = test_lock(tok);
+        lock.shred_device_key(tok, &big, "owner", 2000).unwrap();
+        assert!(!big.exists());
+        assert!(matches!(lock.state(), LockState::Sealed { .. }));
+
+        // 2. Symlink is refused without deleting target.
+        let target = dir.join("real.txt");
+        fs::write(&target, b"keep-me").unwrap();
+        let link = dir.join("link.key");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let mut lock2 = test_lock(tok);
+            let err = lock2.shred_device_key(tok, &link, "owner", 3000);
+            assert!(matches!(err, Err(VaultError::SymlinkRefused(_))));
+            assert_eq!(fs::read(&target).unwrap(), b"keep-me");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

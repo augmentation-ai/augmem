@@ -680,7 +680,12 @@ impl Resolver {
             .map(|i| (jaccard_exact(&sh, &shs[i]), self.names[i].0))
             .filter(|(j, _)| *j >= 0.9)
             .collect();
-        best.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+        best.sort_by(|a, b| match (a.0.is_finite(), b.0.is_finite()) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => a.1.cmp(&b.1),
+            (true, true) => b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)),
+        });
         match best.as_slice() {
             [] => Resolved::Unresolved,
             [(_, id)] => Resolved::Id(*id, "minhash"),

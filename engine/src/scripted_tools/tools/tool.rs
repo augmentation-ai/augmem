@@ -217,6 +217,8 @@ impl Registry {
     pub fn get(&self, name: &str) -> Option<&dyn ScriptedTool> {
         let name = if name == "kev_verdict" {
             "calibrated_verdict"
+        } else if name == "wave_hardener" {
+            "wave_guard"
         } else {
             name
         };

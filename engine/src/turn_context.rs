@@ -469,7 +469,7 @@ fn companions_store_inner(
             }
             if let Some(old) = proposals.get_mut(&other) {
                 count_stage!(neighbor_duplicate_proposal);
-                if (rank, offset.abs(), offset) < (old.0, old.1.abs(), old.1) {
+                if (rank, offset.unsigned_abs(), offset) < (old.0, old.1.unsigned_abs(), old.1) {
                     *old = (rank, offset);
                 }
             } else {
@@ -482,11 +482,11 @@ fn companions_store_inner(
     let mut required = BTreeSet::new();
     for (&id, &(rank, offset)) in &proposals {
         required.insert(id);
-        if offset.abs() == 2 {
+        if offset.unsigned_abs() == 2 {
             if let Some((middle, _)) = graph
                 .neighbors(anchors[rank])
                 .into_iter()
-                .find(|(_, d)| d.abs() == 1 && d.signum() == offset.signum())
+                .find(|(_, d)| d.unsigned_abs() == 1 && d.signum() == offset.signum())
             {
                 required.insert(middle);
             }
@@ -561,17 +561,17 @@ fn companions_store_inner(
         .into_iter()
         .filter_map(|(id, (rank, offset))| rows.get(&id).map(|n| (rank, offset, id, n.clone())))
         .collect();
-    ordered.sort_by_key(|(rank, offset, id, _)| (*rank, offset.abs(), *id));
+    ordered.sort_by_key(|(rank, offset, id, _)| (*rank, offset.unsigned_abs(), *id));
     let mut out = Vec::new();
     for (rank, offset, id, node) in ordered {
         let anchor_id = anchors[rank];
         // For a two-hop source the intermediate position must also survive
         // read-time checks; otherwise the adjacency relation is incomplete.
-        if offset.abs() == 2 {
+        if offset.unsigned_abs() == 2 {
             let mid = graph
                 .neighbors(anchor_id)
                 .into_iter()
-                .find(|(_, d)| d.abs() == 1 && d.signum() == offset.signum())
+                .find(|(_, d)| d.unsigned_abs() == 1 && d.signum() == offset.signum())
                 .map(|(id, _)| id);
             if !mid.is_some_and(|mid| rows.contains_key(&mid)) {
                 count_stage!(candidate_missing_intermediate);

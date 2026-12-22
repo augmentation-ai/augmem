@@ -296,7 +296,11 @@ pub fn status(store: &Arc<Mutex<Store>>, path: &str) -> (u16, serde_json::Value)
         .split('?')
         .nth(1)
         .and_then(|qs| qs.split('&').find_map(|p| p.strip_prefix("id=")))
-        .and_then(|v| v.parse::<u64>().ok());
+        .and_then(|v| {
+            (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| v.parse::<u64>().ok())
+                .flatten()
+        });
     if let Some(id) = id {
         let s = store.lock().unwrap_or_else(|e| e.into_inner());
         v["id"] = serde_json::json!(id);

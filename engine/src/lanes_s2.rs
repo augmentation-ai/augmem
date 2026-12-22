@@ -254,6 +254,7 @@ fn env_f(flag: &str, dflt: f64) -> f64 {
     std::env::var(flag)
         .ok()
         .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|x| x.is_finite())
         .unwrap_or(dflt)
 }
 
@@ -422,8 +423,7 @@ fn s2_rescore_generic(
     // seeds = top-5 by own within the POOL (rank order is part of own there).
     let mut pool_sorted = scores.clone();
     pool_sorted.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        b.1.total_cmp(&a.1)
             .then(a.2.unwrap_or(usize::MAX).cmp(&b.2.unwrap_or(usize::MAX)))
             .then(a.0.cmp(&b.0))
     });
@@ -448,7 +448,9 @@ fn s2_rescore_generic(
             continue;
         };
         for (dt, w) in [(1i64, S2_INJ_NEXT), (2, S2_INJ_NEXT2), (-1, S2_INJ_PREV)] {
-            let nseq = *seq as i64 + dt;
+            let Some(nseq) = i64::try_from(*seq).ok().and_then(|s| s.checked_add(dt)) else {
+                continue;
+            };
             if nseq < 0 {
                 continue;
             }
@@ -470,8 +472,7 @@ fn s2_rescore_generic(
         })
         .collect();
     out.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        b.1.total_cmp(&a.1)
             .then(
                 order
                     .get(&a.0)

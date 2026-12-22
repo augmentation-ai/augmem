@@ -72,12 +72,22 @@ impl Knobs {
         Knobs {
             on: true,
             min_scored: min_scored
-                .and_then(|s| s.trim().parse::<usize>().ok())
+                .and_then(|s| {
+                    let t = s.trim_matches(|c| c == ' ' || c == '\t');
+                    (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| t.parse::<usize>().ok())
+                        .flatten()
+                })
                 .map(|n| n.min(MAX_MIN_SCORED))
                 .unwrap_or(DEFAULT_MIN_SCORED),
             prio: prio.map(|s| s.trim() != "0").unwrap_or(true),
             weak_slots: weak
-                .and_then(|s| s.trim().parse::<usize>().ok())
+                .and_then(|s| {
+                    let t = s.trim_matches(|c| c == ' ' || c == '\t');
+                    (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| t.parse::<usize>().ok())
+                        .flatten()
+                })
                 .map(|n| n.min(8))
                 .unwrap_or(0),
             displace_margin: displace
@@ -219,12 +229,7 @@ pub fn prio_order(q: &str, texts: &[String], keep_head: usize) -> (Vec<usize>, b
     let mut by_cov: Vec<usize> = (keep_head..n)
         .filter(|&i| cov[i] > 0.0 && cov[i] >= 0.5 * best)
         .collect();
-    by_cov.sort_by(|&a, &b| {
-        cov[b]
-            .partial_cmp(&cov[a])
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.cmp(&b))
-    });
+    by_cov.sort_by(|&a, &b| cov[b].total_cmp(&cov[a]).then(a.cmp(&b)));
     let mut order: Vec<usize> = (0..keep_head).collect();
     let mut placed: HashSet<usize> = order.iter().copied().collect();
     let (mut c, mut p) = (0usize, keep_head);
@@ -279,7 +284,7 @@ pub fn apply_prio(
 /// margins. None when there is no cliff (nothing was floored).
 pub fn unscored_threshold(margins: &[f32]) -> Option<f32> {
     let mut v: Vec<f32> = margins.iter().copied().filter(|m| m.is_finite()).collect();
-    v.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    v.sort_by(|a, b| b.total_cmp(a));
     v.windows(2)
         .find(|w| w[0] - w[1] >= FLOOR_GAP)
         .map(|w| w[1])
@@ -390,11 +395,7 @@ pub fn diag_json(
             .collect(),
         None => margins.iter().map(|(i, m)| (*i, *m)).collect(),
     };
-    scored.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.0.cmp(&b.0))
-    });
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let lim = |v: &[u64]| v.iter().take(DIAG_LIST).copied().collect::<Vec<u64>>();
     let scorer_view: Vec<u64> = match prio {
         Some(p) => p.iter().filter_map(|&i| pre_rank.get(i).copied()).collect(),

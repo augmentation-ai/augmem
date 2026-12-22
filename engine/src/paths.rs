@@ -1062,7 +1062,11 @@ pub fn route(store: &std::sync::Mutex<Store>, path: &str) -> (u16, serde_json::V
             )
         }
         "/find" => {
-            if let Some(id) = qparam(path, "id").and_then(|v| v.parse::<u64>().ok()) {
+            if let Some(id) = qparam(path, "id").and_then(|v| {
+                (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| v.parse::<u64>().ok())
+                    .flatten()
+            }) {
                 if !leaf_ok(id) {
                     return (404, json!({"error": "no such node", "id": id}));
                 }

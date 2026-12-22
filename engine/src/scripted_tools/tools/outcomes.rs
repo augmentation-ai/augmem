@@ -34,6 +34,13 @@ pub fn parse_outcomes(text: &str, label: &str, g: &Guards) -> Result<Outcomes, T
                 f.len()
             )));
         }
+        if f[0].trim().is_empty() || f[1].trim().is_empty() {
+            return Err(ToolError::Input(format!(
+                "{} line {}: set and item keys must be non-empty",
+                label,
+                ln + 1
+            )));
+        }
         let r: u64 = match f[2].trim().parse::<u64>() {
             Ok(v) => v,
             Err(_) => {

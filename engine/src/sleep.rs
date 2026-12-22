@@ -1266,7 +1266,7 @@ fn ebbinghaus_pass(store: &mut Store, now: i64) -> crate::store::Result<u64> {
         if n.memory.is_some() || !automatic_decay_eligible(&n) {
             continue; // re-check under the row we hold
         }
-        let age_days = ((now - created_at).max(0)) as f64 / 86_400.0;
+        let age_days = (now.saturating_sub(created_at).max(0) as f64) / 86_400.0;
         if age_days <= 0.0 {
             continue;
         }

@@ -103,14 +103,31 @@ fn option<'a>(options: &'a BTreeMap<String, String>, key: &str) -> Result<&'a st
 }
 
 fn read_limited(path: &str, max: u64, label: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let path = Path::new(path);
-    let meta = fs::metadata(path).map_err(|e| format!("{label}: {e}"))?;
-    if !meta.is_file() || meta.len() > max {
+    crate::augmemdb::refuse_symlink_ancestors(path).map_err(|e| format!("{label}: {e}"))?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| format!("{label}: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("{label}: {e}"))?;
+    if !meta.file_type().is_file() || meta.len() > max {
         return Err(format!(
             "{label}: not a regular file or exceeds {max} bytes"
         ));
     }
-    fs::read(path).map_err(|e| format!("{label}: {e}"))
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{label}: {e}"))?;
+    if bytes.len() as u64 > max {
+        return Err(format!("{label}: grew past {max} bytes"));
+    }
+    Ok(bytes)
 }
 
 fn pinned_manifest(options: &BTreeMap<String, String>) -> Result<Manifest, String> {
@@ -372,9 +389,14 @@ fn init(options: &BTreeMap<String, String>) -> Result<Value, String> {
     };
     let marker_path = path.join(STORE_MARKER);
     let bytes = serde_json::to_vec_pretty(&marker).map_err(|e| e.to_string())?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut mk_opts = OpenOptions::new();
+    mk_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        mk_opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = mk_opts
         .open(&marker_path)
         .map_err(|e| format!("create evaluation marker: {e}"))?;
     #[cfg(unix)]
@@ -389,8 +411,10 @@ fn init(options: &BTreeMap<String, String>) -> Result<Value, String> {
     drop(file);
     #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
         let dir = OpenOptions::new()
             .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(&path)
             .map_err(|e| format!("open evaluation store directory: {e}"))?;
         dir.sync_all()
@@ -485,13 +509,15 @@ fn bind_delivery(options: &BTreeMap<String, String>) -> Result<Value, String> {
         "provenance_limit": "capture bytes and declared runner/helper pins verified; executable/runtime attestation remains the external runner's responsibility"
     });
     let path = Path::new(option(options, "--output")?);
+    crate::augmemdb::refuse_symlink_ancestors(path)
+        .map_err(|e| format!("create bind output: {e}"))?;
     let bytes = serde_json::to_vec_pretty(&output).map_err(|e| e.to_string())?;
     let mut create = OpenOptions::new();
     create.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        create.mode(0o600);
+        create.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = create.open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {

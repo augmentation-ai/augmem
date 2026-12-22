@@ -279,10 +279,24 @@ impl RunRecord {
     /// a run log that will be, and the whole value here is that it accumulates.
     pub fn append(&self, path: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::http_auth::ensure_dir_no_symlink_ancestors(parent, false)?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut f = opts.open(path)?;
+        if !f.metadata()?.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "tune log path must be a regular non-symlink file",
+            ));
+        }
         writeln!(f, "{}", serde_json::to_string(self).unwrap_or_default())
     }
 }

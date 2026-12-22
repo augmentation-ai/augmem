@@ -16,7 +16,7 @@
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -366,8 +366,8 @@ impl KeySource {
     /// Load a 256-bit key from a regular non-symlink file.
     /// Accepts either 32 raw bytes or 64 ASCII hex characters (optional surrounding whitespace).
     pub fn from_key_file(path: &Path) -> io::Result<Self> {
-        ensure_regular_non_symlink(path, "key file")?;
-        let raw = Zeroizing::new(std::fs::read(path)?);
+        const MAX_KEY_FILE_BYTES: u64 = 4096;
+        let raw = read_regular_file_bounded(path, MAX_KEY_FILE_BYTES, "key file")?;
         if raw.len() == 32 {
             let mut arr = Zeroizing::new([0u8; 32]);
             arr.copy_from_slice(&raw);
@@ -392,8 +392,9 @@ impl KeySource {
 
     /// Load a passphrase from a regular non-symlink file (trims a single trailing CR/LF).
     pub fn from_passphrase_file(path: &Path) -> io::Result<Self> {
-        ensure_regular_non_symlink(path, "passphrase file")?;
-        let mut raw = Zeroizing::new(std::fs::read(path)?);
+        const MAX_PASSPHRASE_FILE_BYTES: u64 = 65_536;
+        let mut raw =
+            read_regular_file_bounded(path, MAX_PASSPHRASE_FILE_BYTES, "passphrase file")?;
         if raw.last() == Some(&b'\n') {
             raw.pop();
             if raw.last() == Some(&b'\r') {
@@ -464,9 +465,19 @@ impl KeySource {
     }
 }
 
+fn ensure_non_symlink_dir(dir: &Path) -> io::Result<()> {
+    crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false)
+}
+
 /// Generate a fresh 256-bit CSPRNG key file (64 hex chars + newline) at `path` with mode `0600`.
-/// Refuses to overwrite an existing file. Never prints or returns the key material.
+/// Refuses to overwrite an existing file or follow symlinks. Never prints or returns the key material.
 pub fn generate_key_file(path: &Path) -> io::Result<()> {
+    if path.file_name().is_none() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "augmem crypto: key file path must name a file",
+        ));
+    }
     let mut raw = Zeroizing::new([0u8; 32]);
     fill_random(&mut raw[..])?;
     let mut hex = Zeroizing::new(String::with_capacity(65));
@@ -478,7 +489,7 @@ pub fn generate_key_file(path: &Path) -> io::Result<()> {
 
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
+            ensure_non_symlink_dir(parent)?;
         }
     }
 
@@ -487,13 +498,30 @@ pub fn generate_key_file(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut f = opts.open(path)?;
+    if !f.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "augmem crypto: key path is not a regular file: {}",
+                path.display()
+            ),
+        ));
+    }
     f.write_all(hex.as_bytes())?;
     f.sync_all()?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        if let Ok(d) = File::open(parent) {
+        let mut dir_opts = OpenOptions::new();
+        dir_opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            dir_opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        }
+        if let Ok(d) = dir_opts.open(parent) {
             let _ = d.sync_all();
         }
     }
@@ -1127,6 +1155,7 @@ fn fill_random(dest: &mut [u8]) -> io::Result<()> {
         .map_err(|_| io::Error::other("augmem crypto: OS CSPRNG (getrandom) failed"))
 }
 
+#[allow(dead_code)]
 fn ensure_regular_non_symlink(path: &Path, label: &str) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
@@ -1142,6 +1171,56 @@ fn ensure_regular_non_symlink(path: &Path, label: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Open `path` without following symlinks or blocking on FIFOs, validate the opened
+/// FD is a regular file, and read at most `max_bytes` into a zeroizing buffer.
+fn read_regular_file_bounded(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> io::Result<Zeroizing<Vec<u8>>> {
+    crate::augmemdb::refuse_symlink_ancestors(path)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("augmem crypto: {label} must be a regular file, not a symlink"),
+            );
+        }
+        e
+    })?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("augmem crypto: {label} must be a regular file"),
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("augmem crypto: {label} is too large (max {max_bytes} bytes)"),
+        ));
+    }
+    let mut raw = Zeroizing::new(Vec::new());
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("augmem crypto: {label} is too large (max {max_bytes} bytes)"),
+        ));
+    }
+    Ok(raw)
 }
 
 fn decode_hex_32(s: &str) -> io::Result<Zeroizing<[u8; 32]>> {

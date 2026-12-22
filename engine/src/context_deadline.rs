@@ -468,7 +468,11 @@ pub(super) fn budget_with_default(path: &str, default_ms: u64) -> Duration {
         .unwrap_or("")
         .split('&')
         .find_map(|p| p.strip_prefix("deadline_ms="))
-        .and_then(|v| v.parse::<u64>().ok())
+        .and_then(|v| {
+            (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| v.parse::<u64>().ok())
+                .flatten()
+        })
         .unwrap_or(default_ms)
         .clamp(1, 60000);
     Duration::from_millis(ms)
@@ -481,7 +485,12 @@ pub(super) fn clamp_reserve_ms(env_ms: u64, budget_ms: u64) -> u64 {
 fn reserve_env_ms() -> u64 {
     std::env::var("SUBSTRATE_CTX_FINISH_RESERVE_MS")
         .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
+        .and_then(|v| {
+            let t = v.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<u64>().ok())
+                .flatten()
+        })
         .unwrap_or(0)
 }
 /// r23: effective caller budget (ms) used by tier-1 admission: elapsed + remaining - reserve (same allowance as the rerank wait).
@@ -490,7 +499,10 @@ pub(super) fn tier_effective_total_ms(
     remaining: Duration,
     reserve: Duration,
 ) -> u64 {
-    (elapsed + remaining).saturating_sub(reserve).as_millis() as u64
+    elapsed
+        .saturating_add(remaining)
+        .saturating_sub(reserve)
+        .as_millis() as u64
 }
 /// r23 (opt-in, default off): route legacy GET /query through the same admission Gate with a hard budget.
 pub(super) fn query_gate_enabled() -> bool {
@@ -501,7 +513,12 @@ pub(super) fn query_gate_enabled() -> bool {
 pub(super) fn query_default_deadline_ms() -> u64 {
     std::env::var("SUBSTRATE_QUERY_DEFAULT_DEADLINE_MS")
         .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
+        .and_then(|v| {
+            let t = v.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<u64>().ok())
+                .flatten()
+        })
         .unwrap_or(10000)
         .clamp(1, 60000)
 }

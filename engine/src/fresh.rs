@@ -64,16 +64,17 @@ pub fn merge_scoped(lists: Vec<Vec<(u64, f64)>>, take: usize) -> Vec<(u64, f64)>
     for l in lists {
         for (id, s) in l {
             let e = best.entry(id).or_insert(f64::NEG_INFINITY);
-            if s > *e {
+            if (s.is_finite() && (!e.is_finite() || s > *e)) || (!e.is_finite() && s.is_nan()) {
                 *e = s;
             }
         }
     }
     let mut v: Vec<(u64, f64)> = best.into_iter().collect();
-    v.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.0.cmp(&b.0))
+    v.sort_by(|a, b| match (a.1.is_finite(), b.1.is_finite()) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => a.0.cmp(&b.0),
+        (true, true) => b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)),
     });
     v.truncate(take);
     v
@@ -158,17 +159,24 @@ pub fn adjust_items(
         v.retain(|x| x.2 >= s);
         dropped_since = b - v.len();
     }
-    let age_d = |c: i64| ((now - c).max(0) as f64) / 86_400.0;
-    if cfg.prior_w > 0.0 {
+    let age_d = |c: i64| (now.saturating_sub(c).max(0) as f64) / 86_400.0;
+    if cfg.prior_w.is_finite()
+        && cfg.prior_w > 0.0
+        && cfg.half_days.is_finite()
+        && cfg.half_days > 0.0
+    {
         for x in v.iter_mut() {
-            x.1 *=
-                1.0 + cfg.prior_w * (-(age_d(x.2)) / cfg.half_days * std::f64::consts::LN_2).exp();
+            if x.1.is_finite() {
+                x.1 *= 1.0
+                    + cfg.prior_w * (-(age_d(x.2)) / cfg.half_days * std::f64::consts::LN_2).exp();
+            }
         }
     }
-    v.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.0.cmp(&b.0))
+    v.sort_by(|a, b| match (a.1.is_finite(), b.1.is_finite()) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => a.0.cmp(&b.0),
+        (true, true) => b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)),
     });
     let pool = pool.max(1);
     let mut base: Vec<(u64, f64, i64)> = v.iter().take(pool).cloned().collect();
@@ -211,7 +219,7 @@ pub fn adjust_items(
         serde_json::Value::Null
     } else {
         let mut a = ages.clone();
-        a.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        a.sort_by(|x, y| x.total_cmp(y));
         serde_json::json!((a[a.len() / 2] * 100.0).round() / 100.0)
     };
     let report = serde_json::json!({"considered": considered, "since": cfg.since, "dropped_since": dropped_since, "prior_w": cfg.prior_w, "slots": cfg.slots, "promoted": promoted, "pool": base.len(), "fresh_in_pool": fresh_in_pool, "median_age_days": med});
@@ -229,7 +237,7 @@ pub fn adjust(
         return (h, serde_json::Value::Null);
     }
     let items: Vec<(u64, f64, i64)> = {
-        let g = store.lock().unwrap();
+        let g = store.lock().unwrap_or_else(|e| e.into_inner());
         h.iter()
             .take(cfg.wide.max(pool))
             .map(|(id, s)| {
@@ -321,7 +329,12 @@ mod rc_tests;
 pub fn pump_ms() -> u64 {
     std::env::var("SUBSTRATE_FRESH_PUMP_MS")
         .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
+        .and_then(|v| {
+            let t = v.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<u64>().ok())
+                .flatten()
+        })
         .map(|v| if v == 0 { 0 } else { v.clamp(200, 60_000) })
         .unwrap_or(0)
 }

@@ -102,7 +102,18 @@ pub fn failover_readonly() -> bool {
         return true;
     }
     match std::env::var(FAILOVER_FLAG_ENV) {
-        Ok(p) if !p.is_empty() => Path::new(&p).exists(),
+        Ok(p) if !p.is_empty() => {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            opts.open(Path::new(&p))
+                .and_then(|f| f.metadata())
+                .is_ok_and(|m| m.file_type().is_file())
+        }
         _ => false,
     }
 }
@@ -375,6 +386,39 @@ pub struct Batch {
 /// PRODUCER. Read-only; never takes the writer lock; never reads past the
 /// sealed valid end. `max_bytes` bounds the batch at a group boundary (one
 /// group is always shipped whole, however large).
+fn open_ship_readonly(path: &Path) -> std::io::Result<File> {
+    let mut cursor = std::path::PathBuf::new();
+    for comp in path.components() {
+        cursor.push(comp.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("ship refuses symlink path component: {}", cursor.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts.open(path)?;
+    if !f.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("ship store path is not a regular file: {}", path.display()),
+        ));
+    }
+    Ok(f)
+}
+
 pub fn produce(
     path: &Path,
     lineage: &str,
@@ -383,7 +427,7 @@ pub fn produce(
     max_bytes: usize,
     now: i64,
 ) -> R<Batch> {
-    let mut f = File::open(path)?;
+    let mut f = open_ship_readonly(path)?;
     let sb = read_super(&mut f)?;
     let found = lineage_of(&mut f)?;
     if found != lineage {
@@ -571,11 +615,13 @@ struct Cur<'a> {
 }
 impl<'a> Cur<'a> {
     fn take(&mut self, n: usize) -> R<&'a [u8]> {
-        if self.i + n > self.b.len() {
-            return Err(ShipError::Frame("truncated".into()));
-        }
-        let s = &self.b[self.i..self.i + n];
-        self.i += n;
+        let end = self
+            .i
+            .checked_add(n)
+            .filter(|&e| e <= self.b.len())
+            .ok_or_else(|| ShipError::Frame("truncated".into()))?;
+        let s = &self.b[self.i..end];
+        self.i = end;
         Ok(s)
     }
     fn u8(&mut self) -> R<u8> {
@@ -617,7 +663,12 @@ pub fn decode(bytes: &[u8]) -> R<Batch> {
                 let end_off = c.u64()?;
                 let st = c.u64()?;
                 let n = c.u32()?;
-                let mut ops = Vec::with_capacity(n.min(1 << 20));
+                // Minimum encoded size per Op is 7 bytes: kind(1) + tl(2) + kl(4).
+                let rem = c.b.len().saturating_sub(c.i);
+                if n > rem / 7 {
+                    return Err(ShipError::Frame("op count exceeds frame size".into()));
+                }
+                let mut ops = Vec::with_capacity(n.min(1 << 16));
                 for _ in 0..n {
                     let kind = c.u8()?;
                     let tl = c.u16()?;
@@ -677,7 +728,7 @@ pub fn seed(store: &mut Store, now: i64, force: bool) -> R<SeedReport> {
     let path = store
         .snapshot_path()
         .ok_or_else(|| ShipError::Store("seed needs the native backend".into()))?;
-    let mut f = File::open(&path)?;
+    let mut f = open_ship_readonly(&path)?;
     let lineage = lineage_of(&mut f)?;
     let (anchor_off, anchor_seq, _) = last_commit(&mut f)?;
     let cursor = Cursor {
@@ -703,7 +754,7 @@ pub fn seed(store: &mut Store, now: i64, force: bool) -> R<SeedReport> {
 /// The cursor a fresh producer run on THIS file would start from (used by the
 /// primary side to self-check a token, and by tests).
 pub fn file_head(path: &Path) -> R<(String, u64, u64, u64)> {
-    let mut f = File::open(path)?;
+    let mut f = open_ship_readonly(path)?;
     let lineage = lineage_of(&mut f)?;
     let (o, s, end) = last_commit(&mut f)?;
     Ok((lineage, o, s, end))

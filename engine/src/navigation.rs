@@ -62,12 +62,29 @@ impl TryFrom<Fields> for ProjectNavigation {
             let https = link
                 .strip_prefix("https://")
                 .map(|rest| {
-                    let host = rest.split('/').next().unwrap_or("");
-                    !host.is_empty()
-                        && host
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b".:-".contains(&b))
-                        && !rest.chars().any(char::is_whitespace)
+                    let authority = rest.split('/').next().unwrap_or("");
+                    if authority.is_empty() || rest.chars().any(char::is_whitespace) {
+                        return false;
+                    }
+                    let (host, port_ok) = match authority.split_once(':') {
+                        Some((h, p)) => {
+                            let valid_port = !p.is_empty()
+                                && p.len() <= 5
+                                && p.bytes().all(|b| b.is_ascii_digit())
+                                && p.parse::<u16>().is_ok_and(|n| n >= 1);
+                            (h, valid_port)
+                        }
+                        None => (authority, true),
+                    };
+                    if !port_ok || host.is_empty() || host.contains(':') {
+                        return false;
+                    }
+                    host.split('.').all(|seg| {
+                        !seg.is_empty()
+                            && !seg.starts_with('-')
+                            && !seg.ends_with('-')
+                            && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
                 })
                 .unwrap_or(false);
             if !local && !https {

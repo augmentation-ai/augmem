@@ -37,7 +37,12 @@ use std::time::{Duration, Instant};
 fn env_ms(name: &str, default: u64, max: u64) -> u64 {
     std::env::var(name)
         .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
+        .and_then(|v| {
+            let t = v.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<u64>().ok())
+                .flatten()
+        })
         .unwrap_or(default)
         .min(max)
 }

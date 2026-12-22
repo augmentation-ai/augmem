@@ -92,7 +92,10 @@ fetch() ( # repo revision file dest sha256
       break
     fi
   done
-  (( downloaded == 1 )) && sha256_verify "$sha" "$tmp" || { echo "Model transfer or digest failed: $file" >&2; return 1; }
+  if (( downloaded != 1 )) || ! sha256_verify "$sha" "$tmp"; then
+    echo "Model transfer or digest failed: $file" >&2
+    return 1
+  fi
   chmod 0644 "$tmp" || return 1
   [[ ! -L "$leaf" && ( ! -e "$leaf" || -f "$leaf" ) ]] || return 1
   # GNU mv -T refuses a directory target. On BSD use rename(2) via Python
@@ -102,7 +105,10 @@ fetch() ( # repo revision file dest sha256
   else
     python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$leaf" || return 1
   fi
-  model_dir "$dir" && [[ "$dir" -ef . ]] && sha256_verify "$sha" "$out" || { echo "Published model failed verification" >&2; return 1; }
+  if ! model_dir "$dir" || [[ ! "$dir" -ef . ]] || ! sha256_verify "$sha" "$out"; then
+    echo "Published model failed verification" >&2
+    return 1
+  fi
 )
 
 if [ "${AUGMEM_FETCH_MODELS_LIB_ONLY:-0}" != "1" ]; then

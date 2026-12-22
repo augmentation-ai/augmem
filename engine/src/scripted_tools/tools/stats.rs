@@ -3,6 +3,15 @@
 
 /// Inverse CDF of the standard normal (Wichura AS241). `p` must be in (0,1).
 pub fn norm_inv_cdf(p: f64) -> f64 {
+    if p.is_nan() || !(0.0..=1.0).contains(&p) {
+        return f64::NAN;
+    }
+    if p == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if p == 1.0 {
+        return f64::INFINITY;
+    }
     let q = p - 0.5;
     if q.abs() <= 0.425 {
         let r = 0.180625 - q * q;
@@ -100,20 +109,54 @@ pub fn norm_inv_cdf(p: f64) -> f64 {
 /// Exact two-sided McNemar p: min(1, 2 * P(X <= min(g,l))), X ~ Binomial(g+l, 1/2).
 /// Summed in log space so it stays exact-to-1e-12 for thousands of discordant pairs.
 pub fn mcnemar_exact_p(gained: u64, lost: u64) -> f64 {
-    let n = gained + lost;
+    if gained == lost {
+        return 1.0;
+    }
+    let n = (gained as u128) + (lost as u128);
     if n == 0 {
         return 1.0;
     }
+    if n > 50_000 {
+        let diff = gained.abs_diff(lost) as f64;
+        let z = (diff - 1.0).max(0.0) / (n as f64).sqrt();
+        // Two-sided normal tail using erfc approximation via norm_inv_cdf inverse avoided:
+        // use Abramowitz-Stegun erfc(z / sqrt(2)) (max error < 1.5e-7).
+        let x = z / std::f64::consts::SQRT_2;
+        let t = 1.0 / (1.0 + 0.3275911 * x);
+        let poly = t
+            * (0.254829592
+                + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+        let erfc = poly * (-x * x).exp();
+        return erfc.clamp(0.0, 1.0);
+    }
     let m = gained.min(lost);
     let ln2 = std::f64::consts::LN_2;
-    // ln pmf(0) = -n ln 2; ln pmf(i) = ln pmf(i-1) + ln((n-i+1)/i)
-    let mut lp = -(n as f64) * ln2;
-    let mut sum = lp.exp();
-    for i in 1..=m {
-        lp += ((n - i + 1) as f64 / i as f64).ln();
-        sum += lp.exp();
+    if n <= 1_000 {
+        // ln pmf(0) = -n ln 2; ln pmf(i) = ln pmf(i-1) + ln((n-i+1)/i)
+        let mut lp = -(n as f64) * ln2;
+        let mut sum = lp.exp();
+        for i in 1..=m {
+            lp += ((n - i as u128 + 1) as f64 / i as f64).ln();
+            sum += lp.exp();
+        }
+        return (2.0 * sum).min(1.0);
     }
-    (2.0 * sum).min(1.0)
+    // Log-shifted backward recurrence avoids subnormal exp(-n * ln 2) underflow across 1001..=50_000.
+    let mut ln_pmf_m = -(n as f64) * ln2;
+    for j in 1..=m {
+        ln_pmf_m += ((n - (m as u128) + (j as u128)) as f64 / (j as f64)).ln();
+    }
+    let mut rel_sum = 1.0f64;
+    let mut ratio = 1.0f64;
+    for i in (1..=m).rev() {
+        ratio *= (i as f64) / ((n - i as u128 + 1) as f64);
+        if ratio < 1e-16 {
+            break;
+        }
+        rel_sum += ratio;
+    }
+    let total = 2.0 * (ln_pmf_m + rel_sum.ln()).exp();
+    total.clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

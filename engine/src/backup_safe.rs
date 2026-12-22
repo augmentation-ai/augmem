@@ -250,10 +250,28 @@ fn ident_of(m: &fs::Metadata) -> Ident {
     }
 }
 
+fn open_regular_nofollow(p: &Path) -> Result<File> {
+    let mut oo = OpenOptions::new();
+    oo.read(true);
+    #[cfg(unix)]
+    oo.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let f = oo.open(p).map_err(es)?;
+    if !f.metadata().map_err(es)?.file_type().is_file() {
+        return Err(format!(
+            "{} must be a regular non-symlink file",
+            p.display()
+        ));
+    }
+    Ok(f)
+}
+
 fn fsync_dir(p: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        File::open(p)
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(p)
             .and_then(|f| f.sync_all())
             .map_err(|e| format!("fsync {}: {e}", p.display()))
     }
@@ -810,8 +828,18 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
         .map_err(|e| format!("create {}: {e}", dest.display()))?;
     let marker = dest.join(INCOMPLETE);
     let run = || -> Result<BackupReceipt> {
-        fs::write(&marker, b"UNVERIFIED NATIVE BACKUP (MB)\n").map_err(es)?;
-        File::open(&marker).and_then(|f| f.sync_all()).map_err(es)?;
+        let mut init_mf = OpenOptions::new();
+        init_mf.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            init_mf.mode(0o600);
+            init_mf.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut mf = init_mf.open(&marker).map_err(es)?;
+        mf.write_all(b"UNVERIFIED NATIVE BACKUP (MB)\n")
+            .map_err(es)?;
+        mf.sync_all().map_err(es)?;
+        drop(mf);
         // Persist the incomplete marker and new destination before creating any copy data.
         fsync_dir(dest)?;
         fsync_dir(parent)?;
@@ -819,7 +847,10 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
         let mut dst_oo = OpenOptions::new();
         dst_oo.write(true).create_new(true);
         #[cfg(unix)]
-        dst_oo.mode(0o600);
+        {
+            dst_oo.mode(0o600);
+            dst_oo.custom_flags(libc::O_NOFOLLOW);
+        }
         let mut dst = dst_oo.open(&output).map_err(es)?;
         let (bytes, src_hash) = hash_stream(&guard.file, Some(&mut dst))?;
         dst.sync_all().map_err(es)?;
@@ -839,13 +870,14 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
             return Err("source bytes changed while being copied; snapshot rejected".into());
         }
         // 5. the copy on disk equals what was read
-        let copy_file = File::open(&output).map_err(es)?;
+        let copy_file = open_regular_nofollow(&output)?;
+        let copy_before = ident_of(&copy_file.metadata().map_err(es)?);
         let (cb, ch) = hash_stream(&copy_file, None)?;
         if cb != bytes || ch != src_hash {
             return Err("copy digest differs from the source digest; snapshot rejected".into());
         }
+        drop(copy_file);
         // 6. reopen the copy READ-ONLY; compare logical state with the source (no retry: nothing writes either file)
-        let copy_before = ident_of(&fs::metadata(&output).map_err(es)?);
         let copy_summary = summarize(&output, false)?;
         let source_summary = if opts.skip_source_logical {
             None
@@ -861,7 +893,8 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
                 ));
             }
         }
-        if ident_of(&fs::metadata(&output).map_err(es)?) != copy_before {
+        let copy_after = ident_of(&open_regular_nofollow(&output)?.metadata().map_err(es)?);
+        if copy_after != copy_before {
             return Err("copy changed while it was being verified".into());
         }
         if ident_of(&guard.file.metadata().map_err(es)?) != guard.ident {
@@ -914,11 +947,20 @@ pub fn backup_store(opts: &BackupOptions) -> Result<BackupReceipt> {
         let mut mf_oo = OpenOptions::new();
         mf_oo.write(true).create(true).truncate(true);
         #[cfg(unix)]
-        mf_oo.mode(0o600);
+        {
+            mf_oo.mode(0o600);
+            mf_oo.custom_flags(libc::O_NOFOLLOW);
+        }
         if let Ok(mut f) = mf_oo.open(&marker) {
-            let _ = f.write_all(b"BACKUP FAILED: verification or durability did not complete\n");
-            let _ = f.sync_all();
-            let _ = fsync_dir(dest);
+            if f.metadata()
+                .map(|m| m.file_type().is_file())
+                .unwrap_or(false)
+            {
+                let _ =
+                    f.write_all(b"BACKUP FAILED: verification or durability did not complete\n");
+                let _ = f.sync_all();
+                let _ = fsync_dir(dest);
+            }
         }
     }
     drop(guard); // releases the flock only after verification and fsync
@@ -1004,15 +1046,16 @@ fn verify_one(dir: &Path, want_digest: bool, quiescent: bool, include_self: bool
     } else {
         (None, None)
     };
-    let before = ident_of(&fs::metadata(&path).map_err(es)?);
+    let fh = open_regular_nofollow(&path)?;
+    let before = ident_of(&fh.metadata().map_err(es)?);
     // retry InvalidData only when no lock excludes a live writer (page 0 can be mid-rewrite)
     let summary = summarize(&path, !quiescent)?;
     let digest = if want_digest {
-        Some(hash_stream(&File::open(&path).map_err(es)?, None)?.1)
+        Some(hash_stream(&fh, None)?.1)
     } else {
         None
     };
-    let after = ident_of(&fs::metadata(&path).map_err(es)?);
+    let after = ident_of(&open_regular_nofollow(&path)?.metadata().map_err(es)?);
     drop(guard);
     Ok((summary, digest, scan, before == after))
 }

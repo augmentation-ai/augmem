@@ -133,9 +133,14 @@ pub fn backup_lab(source: &Path, destination: &Path) -> Result<BackupReceipt> {
     // Exclusive directory creation prevents accidental overwrite. Failed
     // attempts remain marked and retained for diagnosis, not quietly removed.
     fs::create_dir(&destination).map_err(|e| e.to_string())?;
-    let mut marker = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut marker_oo = OpenOptions::new();
+    marker_oo.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        marker_oo.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut marker = marker_oo
         .open(destination.join(INCOMPLETE))
         .map_err(|e| e.to_string())?;
     marker
@@ -143,12 +148,14 @@ pub fn backup_lab(source: &Path, destination: &Path) -> Result<BackupReceipt> {
         .map_err(|e| e.to_string())?;
     marker.sync_all().map_err(|e| e.to_string())?;
     let data_path = destination.join("data.mdb");
-    let mut output = OpenOptions::new()
-        .write(true)
-        .read(true)
-        .create_new(true)
-        .open(&data_path)
-        .map_err(|e| e.to_string())?;
+    let mut out_oo = OpenOptions::new();
+    out_oo.write(true).read(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        out_oo.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut output = out_oo.open(&data_path).map_err(|e| e.to_string())?;
     env.copy_to_file(&mut output, CompactionOption::Enabled)
         .map_err(|e| e.to_string())?;
     output.sync_all().map_err(|e| e.to_string())?;
@@ -157,7 +164,18 @@ pub fn backup_lab(source: &Path, destination: &Path) -> Result<BackupReceipt> {
     let restored = open_readonly(&destination)?;
     let (nodes, relations, meta_entries) = validate(&restored)?;
     drop(restored);
-    let mut file = File::open(&data_path).map_err(|e| e.to_string())?;
+    let mut file_oo = OpenOptions::new();
+    file_oo.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file_oo.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = file_oo.open(&data_path).map_err(|e| e.to_string())?;
+    let file_meta = file.metadata().map_err(|e| e.to_string())?;
+    if !file_meta.file_type().is_file() {
+        return Err("backup data.mdb is not a regular file".into());
+    }
     let mut hash = blake3::Hasher::new();
     let mut buffer = vec![0; 1024 * 1024];
     loop {
@@ -175,23 +193,34 @@ pub fn backup_lab(source: &Path, destination: &Path) -> Result<BackupReceipt> {
         data_blake3: hash.finalize().to_hex().to_string(),
         snapshot_semantics: "LMDB committed snapshot; all named tables copied; not power-loss or concurrent-writer acceptance proof",
     };
-    let mut manifest = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut mf_oo = OpenOptions::new();
+    mf_oo.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        mf_oo.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut manifest = mf_oo
         .open(destination.join("backup-receipt.json"))
         .map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(&mut manifest, &receipt).map_err(|e| e.to_string())?;
     manifest.write_all(b"\n").map_err(|e| e.to_string())?;
     manifest.sync_all().map_err(|e| e.to_string())?;
-    File::open(&destination)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())?;
+    let sync_dir = |p: &Path| -> Result<(), String> {
+        let mut d_oo = OpenOptions::new();
+        d_oo.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            d_oo.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        }
+        d_oo.open(p)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())
+    };
+    sync_dir(&destination)?;
     fs::remove_file(destination.join(INCOMPLETE)).map_err(|e| e.to_string())?;
-    File::open(&destination)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    File::open(destination.parent().ok_or("missing parent")?)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())?;
+    sync_dir(&destination)?;
+    sync_dir(destination.parent().ok_or("missing parent")?)?;
     Ok(receipt)
 }

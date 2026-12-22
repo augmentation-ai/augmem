@@ -207,7 +207,8 @@ fn content_resolver(
             if before_ok && after_ok {
                 return true;
             }
-            start = abs + 1;
+            let step = haystack[abs..].chars().next().map_or(1, char::len_utf8);
+            start = abs + step;
             if start >= haystack.len() {
                 break;
             }
@@ -479,8 +480,27 @@ pub fn run(store: &mut Store, opts: &Opts, report_path: Option<&str>) -> Result<
     }
 
     if let Some(p) = report_path {
+        use std::io::Write;
+        let rep_path = std::path::Path::new(p);
+        if let Some(parent) = rep_path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            crate::http_auth::ensure_dir_no_symlink_ancestors(parent, false)
+                .map_err(|e| format!("report parent {p}: {e}"))?;
+        }
         let v = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
-        std::fs::write(p, v).map_err(|e| format!("write {p}: {e}"))?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut f = opts.open(p).map_err(|e| format!("write {p}: {e}"))?;
+        let meta = f.metadata().map_err(|e| format!("stat {p}: {e}"))?;
+        if !meta.file_type().is_file() {
+            return Err(format!("refusing non-regular report path {p}"));
+        }
+        f.write_all(v.as_bytes())
+            .map_err(|e| format!("write {p}: {e}"))?;
     }
     Ok(rep)
 }
@@ -686,5 +706,25 @@ mod tests {
         assert_eq!(d3.rule, "content:alias-exact");
         assert_eq!(d3.new_project_id, "proj2");
         drop(st);
+    }
+
+    #[test]
+    fn hw5_content_resolver_multibyte_no_panic() {
+        let mut reg = BTreeMap::new();
+        reg.insert(
+            "proj_u".to_string(),
+            RegistryEntry {
+                id: "proj_unicode".to_string(),
+                aliases: vec!["\u{00e9}".to_string(), "\u{4e2d}".to_string()],
+            },
+        );
+        // Starts with U+00E9 followed immediately by 'a' (word char), so after_ok is false;
+        // previously `start = abs + 1` sliced inside U+00E9 and panicked!
+        let _ = content_resolver("\u{00e9}abc \u{4e2d}x", &reg);
+        // Exact word-bounded hit still resolves cleanly.
+        assert_eq!(
+            content_resolver("note about \u{00e9} here", &reg),
+            Some(("proj_unicode".to_string(), "content:alias-exact"))
+        );
     }
 }

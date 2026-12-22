@@ -179,7 +179,7 @@ impl std::fmt::Display for EraId {
 
 impl EraId {
     pub fn parse(s: &str) -> std::result::Result<Self, String> {
-        if s.len() != 16 {
+        if s.len() != 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("era id must be 16 hex chars, got {}", s.len()));
         }
         let mut out = [0u8; 8];
@@ -949,7 +949,11 @@ impl Sidecar {
                 want: self.dim,
             });
         }
-        if nbytes != n * dim * 4 {
+        let expected_bytes = n
+            .checked_mul(dim)
+            .and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| EncodeError::Protocol(format!("header overflows size for {n}x{dim}")))?;
+        if nbytes != expected_bytes {
             return Err(EncodeError::Protocol(format!(
                 "header says {nbytes} bytes for {n}x{dim}"
             )));
@@ -961,7 +965,7 @@ impl Sidecar {
 
         self.tok_max_seen = self
             .tok_max_seen
-            .max(h["tok_max"].as_u64().unwrap_or(0) as u32);
+            .max(h["tok_max"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32);
         self.tok_sum += h["tok_sum"].as_u64().unwrap_or(0);
         self.rows += n as u64;
         self.encode_secs += h["secs"].as_f64().unwrap_or(0.0);

@@ -162,7 +162,7 @@ impl Memory {
     /// This is the whole fix for the cron-counting defect -- there is no
     /// quantity here that a scheduler could fail to update.
     pub fn retrievability(&self, now: i64) -> f64 {
-        let t = ((now - self.last_review_at) as f64 / SECS_PER_DAY).max(0.0);
+        let t = (now.saturating_sub(self.last_review_at).max(0) as f64) / SECS_PER_DAY;
         (1.0 + FACTOR * (t / self.stability.max(1e-6))).powf(DECAY)
     }
 
@@ -183,8 +183,10 @@ impl Memory {
             stability: s,
             difficulty: p.difficulty_next(self.difficulty, grade),
             last_review_at: now,
-            reps: self.reps + 1,
-            lapses: self.lapses + u32::from(grade == Grade::Forgot),
+            reps: self.reps.saturating_add(1),
+            lapses: self
+                .lapses
+                .saturating_add(u32::from(grade == Grade::Forgot)),
             // THE ONLY WRITER OF peak_stability, AND IT IS A MAX. Monotonicity
             // is a property of this line, not of a convention somebody has to
             // remember. A lapse lowers `stability` and cannot lower this.
@@ -214,7 +216,7 @@ impl Memory {
     /// This is the number that says a demotion is recoverable rather than
     /// lossy, and it is why `Node::reinstate` needs no saved copy of anything.
     pub fn recoverable_to(&self, now: i64) -> f64 {
-        let t = ((now - self.last_review_at) as f64 / SECS_PER_DAY).max(0.0);
+        let t = (now.saturating_sub(self.last_review_at).max(0) as f64) / SECS_PER_DAY;
         (1.0 + FACTOR * (t / self.storage_strength().max(1e-6))).powf(DECAY)
     }
 }

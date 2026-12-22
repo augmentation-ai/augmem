@@ -194,9 +194,7 @@ pub fn sort_items<T>(v: &mut [T], key: impl Fn(&T) -> (f32, u64)) {
     v.sort_by(|a, b| {
         let (ia, da) = key(a);
         let (ib, db) = key(b);
-        ib.partial_cmp(&ia)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(db.cmp(&da))
+        ib.total_cmp(&ia).then(db.cmp(&da))
     });
 }
 
