@@ -890,11 +890,63 @@ impl Store {
         Self::open_native_readonly_file_with_key(path, None)
     }
 
+    fn refuse_symlink_ancestors(dir: &Path) -> Result<()> {
+        let mut cursor = std::path::PathBuf::new();
+        for comp in dir.components() {
+            cursor.push(comp.as_os_str());
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(StoreError::Backend(format!(
+                        "refusing symlink ancestor in store path: {}",
+                        cursor.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => {
+                    return Err(StoreError::Backend(format!(
+                        "refusing store dir {}: {e}",
+                        cursor.display()
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_readonly_store_parent(path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Self::refuse_symlink_ancestors(parent)?;
+            let pm = std::fs::symlink_metadata(parent).map_err(|e| {
+                StoreError::Backend(format!("refusing store dir {}: {e}", parent.display()))
+            })?;
+            if pm.file_type().is_symlink() || !pm.file_type().is_dir() {
+                return Err(StoreError::Backend(format!(
+                    "refusing symlink or non-directory store parent: {}",
+                    parent.display()
+                )));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                    .open(parent)
+                    .map_err(|e| {
+                        StoreError::Backend(format!("refusing store dir {}: {e}", parent.display()))
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
     /// v0.2.0: independent committed read view with optional key material.
     pub fn open_native_readonly_file_with_key(
         path: &Path,
         key: Option<&crate::crypto::KeySource>,
     ) -> Result<Self> {
+        Self::ensure_readonly_store_parent(path)?;
         let backend = Box::new(native::Native::readonly_file_with_key(path, key)?);
         Ok(Self {
             backend,
@@ -911,6 +963,7 @@ impl Store {
         path: &Path,
         cipher: Option<std::sync::Arc<crate::crypto::PageCipher>>,
     ) -> Result<Self> {
+        Self::ensure_readonly_store_parent(path)?;
         let backend = Box::new(native::Native::readonly_file_with_cipher(path, cipher)?);
         Ok(Self {
             backend,
@@ -950,6 +1003,33 @@ impl Store {
     /// symlink_metadata treats dangling legacy markers as present and propagates
     /// permission errors rather than mistaking them for an empty store.
     pub fn check_native_path(path: &Path) -> Result<()> {
+        Self::refuse_symlink_ancestors(path)?;
+        match std::fs::symlink_metadata(path) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.file_type().is_dir() {
+                    return Err(StoreError::Backend(format!(
+                        "refusing symlink or non-directory store path: {}",
+                        path.display()
+                    )));
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                        .open(path)
+                        .map_err(|e| {
+                            StoreError::Backend(format!(
+                                "refusing store directory {}: {e}",
+                                path.display()
+                            ))
+                        })?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(StoreError::Backend(format!("{}: {e}", path.display()))),
+        }
         fn present(path: &Path) -> Result<bool> {
             match std::fs::symlink_metadata(path) {
                 Ok(_) => Ok(true),

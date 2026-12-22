@@ -35,6 +35,101 @@ impl fmt::Debug for HttpAuthToken {
     }
 }
 
+/// Create `dir` (and any missing parents) without traversing symlinked ancestors.
+pub(crate) fn ensure_dir_no_symlink_ancestors(dir: &Path, private_0700: bool) -> io::Result<()> {
+    ensure_dir_no_symlink_ancestors_mode(dir, private_0700, private_0700)
+}
+
+/// Create `dir` (and any missing parents) at `0o700` without traversing symlinked ancestors,
+/// leaving pre-existing directories untouched.
+pub(crate) fn ensure_dir_created_0700_no_symlink_ancestors(dir: &Path) -> io::Result<()> {
+    ensure_dir_no_symlink_ancestors_mode(dir, false, true)
+}
+
+fn ensure_dir_no_symlink_ancestors_mode(
+    dir: &Path,
+    chmod_existing_0700: bool,
+    chmod_created_0700: bool,
+) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut cur = dir.to_path_buf();
+    let anchor = loop {
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.file_type().is_dir() {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidInput,
+                        format!(
+                            "directory must be a real non-symlink directory: {}",
+                            cur.display()
+                        ),
+                    ));
+                }
+                break cur;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                missing.push(cur.clone());
+                match cur.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => cur = p.to_path_buf(),
+                    _ => break Path::new(".").to_path_buf(),
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let open_pinned = |p: &Path, chmod_0700: bool| -> io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+            let dir_fd = opts.open(p)?;
+            if !dir_fd.metadata()?.file_type().is_dir() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("path is not a directory: {}", p.display()),
+                ));
+            }
+            if chmod_0700 {
+                let _ = dir_fd.set_permissions(std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = chmod_0700;
+            let m = std::fs::symlink_metadata(p)?;
+            if m.file_type().is_symlink() || !m.file_type().is_dir() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("path is not a directory: {}", p.display()),
+                ));
+            }
+        }
+        Ok(())
+    };
+    open_pinned(&anchor, false)?;
+    for sub in missing.into_iter().rev() {
+        match std::fs::create_dir(&sub) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let sm = std::fs::symlink_metadata(&sub)?;
+        if sm.file_type().is_symlink() || !sm.file_type().is_dir() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "created path component must be a real non-symlink directory: {}",
+                    sub.display()
+                ),
+            ));
+        }
+        open_pinned(&sub, chmod_created_0700)?;
+    }
+    open_pinned(dir, chmod_existing_0700)
+}
+
 impl HttpAuthToken {
     /// Validate and digest a raw bearer token string (trims trailing `\r`/`\n` only).
     pub fn from_raw(raw: &str) -> io::Result<Self> {
@@ -60,25 +155,51 @@ impl HttpAuthToken {
         })
     }
 
-    /// Load an existing token from a regular, non-symlink file.
+    /// Load an existing token from a regular, non-symlink file (O_NOFOLLOW | O_NONBLOCK, bounded).
     pub fn from_file(path: &Path) -> io::Result<Self> {
-        let meta = std::fs::symlink_metadata(path)?;
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                format!(
-                    "refusing to read auth token from symlink: {}",
-                    path.display()
-                ),
-            ));
+        use std::io::Read;
+        const MAX_AUTH_TOKEN_FILE_BYTES: u64 = 64 * 1024;
+        crate::augmemdb::refuse_symlink_ancestors(path)?;
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
+        let f = opts.open(path)?;
+        let meta = f.metadata()?;
         if !meta.file_type().is_file() {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 format!("auth token path is not a regular file: {}", path.display()),
             ));
         }
-        let content = Zeroizing::new(std::fs::read_to_string(path)?);
+        if meta.len() > MAX_AUTH_TOKEN_FILE_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "auth token file exceeds {MAX_AUTH_TOKEN_FILE_BYTES} bytes: {}",
+                    path.display()
+                ),
+            ));
+        }
+        let mut buf = Zeroizing::new(Vec::with_capacity((meta.len() as usize).min(256)));
+        f.take(MAX_AUTH_TOKEN_FILE_BYTES + 1)
+            .read_to_end(&mut buf)?;
+        if buf.len() as u64 > MAX_AUTH_TOKEN_FILE_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "auth token file grew past {MAX_AUTH_TOKEN_FILE_BYTES} bytes: {}",
+                    path.display()
+                ),
+            ));
+        }
+        let raw_bytes = std::mem::take(&mut *buf);
+        let content = Zeroizing::new(String::from_utf8(raw_bytes).map_err(|_| {
+            io::Error::new(ErrorKind::InvalidData, "auth token file is not valid UTF-8")
+        })?);
         Self::from_raw(&content)
     }
 
@@ -93,13 +214,7 @@ impl HttpAuthToken {
 
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-                }
+                ensure_dir_no_symlink_ancestors(parent, true)?;
             }
         }
 
@@ -119,7 +234,7 @@ impl HttpAuthToken {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         match opts.open(path) {
             Ok(mut f) => {
@@ -131,7 +246,14 @@ impl HttpAuthToken {
                     f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
                 }
                 if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    if let Ok(d) = std::fs::File::open(parent) {
+                    let mut dir_opts = OpenOptions::new();
+                    dir_opts.read(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        dir_opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+                    }
+                    if let Ok(d) = dir_opts.open(parent) {
                         let _ = d.sync_all();
                     }
                 }
@@ -167,15 +289,21 @@ impl HttpAuthToken {
     /// Rejects missing, malformed, wrong, or duplicate `Authorization` headers.
     pub fn verify_headers_block(&self, headers_block: &str) -> bool {
         let mut found: Option<&str> = None;
-        for line in headers_block.lines() {
-            let line = line.trim_end_matches('\r');
+        for line in headers_block.split('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
             if line.is_empty() {
                 continue;
+            }
+            if line.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+                return false; // reject bare CR, NUL, or control chars (smuggling defense)
             }
             let Some((name, value)) = line.split_once(':') else {
                 continue;
             };
-            if name.eq_ignore_ascii_case("authorization") {
+            if name.trim().eq_ignore_ascii_case("authorization") {
+                if name != name.trim() {
+                    return false; // RFC 9112 5.1: reject whitespace in header name
+                }
                 if found.is_some() {
                     return false; // reject duplicate Authorization headers
                 }

@@ -53,8 +53,81 @@ pub const DEFAULT_QUERY_LIMIT: usize = 6;
 /// Ceiling on a caller-supplied limit. An unbounded k is an unbounded
 /// response buffer on a loopback pipe; 100 is far past any sane consumer.
 pub const MAX_QUERY_LIMIT: usize = 100;
+/// Ceiling on a single stdio JSON-RPC frame (bytes). Prevents unbounded RAM
+/// growth from an unterminated or malicious line.
+pub const MAX_MCP_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// Default lock wait ceiling for concurrent local `--mcp` clients (ms).
 pub const DEFAULT_MCP_LOCK_WAIT_MS: u64 = 5_000;
+
+/// Result of reading one bounded newline-delimited JSON-RPC frame over stdio.
+#[derive(Debug, PartialEq, Eq)]
+pub enum McpFrame {
+    Line(String),
+    InvalidUtf8,
+    Oversized,
+    Eof,
+}
+
+/// Read one newline-delimited frame without allocating past `max_bytes`.
+/// Oversized frames are drained through the next `\n` so the loop stays synced
+/// and continues serving subsequent requests.
+pub fn read_mcp_frame<R: BufRead>(reader: &mut R, max_bytes: usize) -> McpFrame {
+    let mut buf = Vec::new();
+    let mut oversized = false;
+    loop {
+        let avail = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return McpFrame::Eof,
+        };
+        if avail.is_empty() {
+            if oversized {
+                return McpFrame::Oversized;
+            }
+            if buf.is_empty() {
+                return McpFrame::Eof;
+            }
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            if !oversized {
+                let chunk = &avail[..pos];
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    oversized = true;
+                } else {
+                    buf.extend_from_slice(chunk);
+                }
+            }
+            reader.consume(pos + 1);
+            if oversized {
+                return McpFrame::Oversized;
+            }
+            break;
+        }
+        let len = avail.len();
+        if !oversized {
+            if buf.len().saturating_add(len) > max_bytes {
+                oversized = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(avail);
+            }
+        }
+        reader.consume(len);
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => McpFrame::Line(s),
+        Err(_) => McpFrame::InvalidUtf8,
+    }
+}
+
+/// JSON-RPC 2.0 section 4: request `id`, when present, MUST be String, Number, or Null.
+fn is_valid_rpc_id(id: &Value) -> bool {
+    id.is_string() || id.is_number() || id.is_null()
+}
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -149,6 +222,16 @@ fn try_handle_lock_free(line: &str) -> LockFreeOutcome {
         )));
     }
     let id = req.get("id").cloned();
+    if let Some(ref raw_id) = id {
+        if !is_valid_rpc_id(raw_id) {
+            return LockFreeOutcome::Done(Some(error_response(
+                Value::Null,
+                INVALID_REQUEST,
+                r#""id" must be a string, number, or null"#,
+                None,
+            )));
+        }
+    }
     if req.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
         return LockFreeOutcome::Done(finish(
             id,
@@ -228,9 +311,37 @@ pub fn serve_stdio_path(store_path: &Path, key: Option<&KeySource>) -> Result<()
     bind_trusted_principal();
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
+    let mut reader = stdin.lock();
     let mut out = BufWriter::new(stdout.lock());
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    loop {
+        let line = match read_mcp_frame(&mut reader, MAX_MCP_LINE_BYTES) {
+            McpFrame::Eof => break,
+            McpFrame::InvalidUtf8 => {
+                let resp = error_response(
+                    Value::Null,
+                    PARSE_ERROR,
+                    "Parse error",
+                    Some(json!({ "detail": "request frame is not valid UTF-8" })),
+                );
+                let _ = writeln!(out, "{resp}");
+                let _ = out.flush();
+                continue;
+            }
+            McpFrame::Oversized => {
+                let resp = error_response(
+                    Value::Null,
+                    INVALID_REQUEST,
+                    "Invalid Request",
+                    Some(
+                        json!({ "detail": format!("request frame exceeds {MAX_MCP_LINE_BYTES} bytes") }),
+                    ),
+                );
+                let _ = writeln!(out, "{resp}");
+                let _ = out.flush();
+                continue;
+            }
+            McpFrame::Line(l) => l,
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -282,9 +393,37 @@ pub fn serve_stdio(store: Arc<Mutex<Store>>) {
     bind_trusted_principal();
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
+    let mut reader = stdin.lock();
     let mut out = BufWriter::new(stdout.lock());
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break }; // EOF or unreadable peer: nothing left to serve
+    loop {
+        let line = match read_mcp_frame(&mut reader, MAX_MCP_LINE_BYTES) {
+            McpFrame::Eof => break,
+            McpFrame::InvalidUtf8 => {
+                let resp = error_response(
+                    Value::Null,
+                    PARSE_ERROR,
+                    "Parse error",
+                    Some(json!({ "detail": "request frame is not valid UTF-8" })),
+                );
+                let _ = writeln!(out, "{resp}");
+                let _ = out.flush();
+                continue;
+            }
+            McpFrame::Oversized => {
+                let resp = error_response(
+                    Value::Null,
+                    INVALID_REQUEST,
+                    "Invalid Request",
+                    Some(
+                        json!({ "detail": format!("request frame exceeds {MAX_MCP_LINE_BYTES} bytes") }),
+                    ),
+                );
+                let _ = writeln!(out, "{resp}");
+                let _ = out.flush();
+                continue;
+            }
+            McpFrame::Line(l) => l,
+        };
         if line.trim().is_empty() {
             continue; // framing noise, not a request; answering it would desync the 1:1 line map
         }
@@ -337,6 +476,16 @@ fn handle_line_inner(
         ));
     }
     let id = req.get("id").cloned();
+    if let Some(ref raw_id) = id {
+        if !is_valid_rpc_id(raw_id) {
+            return Some(error_response(
+                Value::Null,
+                INVALID_REQUEST,
+                r#""id" must be a string, number, or null"#,
+                None,
+            ));
+        }
+    }
     if req.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
         return finish(
             id,
@@ -575,7 +724,12 @@ fn tools_call(
             authorize_method(name, &args)?;
             let id = args["id"]
                 .as_u64()
-                .or_else(|| args["id"].as_str()?.parse().ok())
+                .or_else(|| {
+                    let s = args["id"].as_str()?;
+                    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| s.parse::<u64>().ok())
+                        .flatten()
+                })
                 .ok_or_else(|| rpc_error(INVALID_PARAMS, "invalid record id"))?;
             let st = lock(store);
             let n = st
@@ -594,11 +748,15 @@ fn tools_call(
                 Some(c) => c
                     .as_str()
                     .and_then(|v| v.strip_prefix(&format!("{id}:")))
-                    .and_then(|v| v.parse::<usize>().ok())
+                    .and_then(|v| {
+                        (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                            .then(|| v.parse::<usize>().ok())
+                            .flatten()
+                    })
                     .filter(|&i| content.is_char_boundary(i))
                     .ok_or_else(|| rpc_error(INVALID_PARAMS, "invalid page cursor"))?,
             };
-            let end = content.floor_char_boundary((start + 4096).min(content.len()));
+            let end = content.floor_char_boundary(start.saturating_add(4096).min(content.len()));
             let next = (end < content.len()).then(|| format!("{id}:{end}"));
             json!({"id":id,"namespace":n.namespace,"content":&content[start..end],"offset_bytes":start,"total_bytes":content.len(),"next_cursor":next,"complete":next.is_none()})
         }
@@ -1399,6 +1557,36 @@ enum SaveEncoding {
     Lexical,
 }
 
+fn verify_non_symlink_mcp_dir(p: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut cursor = std::path::PathBuf::new();
+    for comp in p.components() {
+        cursor.push(comp.as_os_str());
+        let cm = std::fs::symlink_metadata(&cursor).ok()?;
+        if cm.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let meta = std::fs::symlink_metadata(p).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(p)
+            .ok()?;
+    }
+    let canon = std::fs::canonicalize(p).ok()?;
+    if canon.is_dir() && canon.parent().is_some() {
+        Some(canon)
+    } else {
+        None
+    }
+}
+
 fn configured_mcp_roots() -> Option<Vec<std::path::PathBuf>> {
     let raw = std::env::var_os("AUGMEM_MCP_ROOT")?;
     let mut out = Vec::new();
@@ -1406,11 +1594,8 @@ fn configured_mcp_roots() -> Option<Vec<std::path::PathBuf>> {
         if entry.as_os_str().is_empty() {
             continue;
         }
-        if let Ok(canon) = std::fs::canonicalize(&entry) {
-            // Refuse filesystem root itself as a blanket MCP sandbox root.
-            if canon.is_dir() && canon.parent().is_some() {
-                out.push(canon);
-            }
+        if let Some(canon) = verify_non_symlink_mcp_dir(&entry) {
+            out.push(canon);
         }
     }
     if out.is_empty() {
@@ -1433,21 +1618,25 @@ fn resolve_within_mcp_roots(
         ));
     }
     let p = std::path::Path::new(trimmed);
-    let meta = std::fs::symlink_metadata(p).map_err(|_| {
-        rpc_error(
-            INVALID_PARAMS,
-            format!("{label} is not a readable directory"),
-        )
-    })?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    let Some(canon) = verify_non_symlink_mcp_dir(p) else {
         return Err(rpc_error(
             INVALID_PARAMS,
             format!("{label} must be a real non-symlink directory"),
         ));
-    }
-    let canon = std::fs::canonicalize(p)
-        .map_err(|_| rpc_error(INVALID_PARAMS, format!("cannot canonicalize {label}")))?;
-    if allowed_roots.iter().any(|root| canon.starts_with(root)) {
+    };
+    if let Some(matched_root) = allowed_roots.iter().find(|root| canon.starts_with(root)) {
+        if let Ok(rel) = p.strip_prefix(matched_root) {
+            let mut cursor = matched_root.clone();
+            for comp in rel.components() {
+                cursor.push(comp.as_os_str());
+                if std::fs::symlink_metadata(&cursor).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(rpc_error(
+                        INVALID_PARAMS,
+                        format!("{label} must not traverse symlinks"),
+                    ));
+                }
+            }
+        }
         Ok(canon)
     } else {
         Err(rpc_error(

@@ -59,10 +59,11 @@ pub fn apply(store: &Store, h: Vec<(u64, f64)>, strength: f64, now: i64) -> Vec<
             (i, *id, *s, p.prior(m.as_ref(), now) / (60.0 + i as f64))
         })
         .collect();
-    v.sort_by(|a, b| {
-        b.3.partial_cmp(&a.3)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.0.cmp(&b.0))
+    v.sort_by(|a, b| match (a.3.is_finite(), b.3.is_finite()) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => a.0.cmp(&b.0),
+        (true, true) => b.3.total_cmp(&a.3).then_with(|| a.0.cmp(&b.0)),
     });
     v.into_iter().map(|(_, id, s, _)| (id, s)).collect()
 }

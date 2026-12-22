@@ -242,7 +242,7 @@ impl CalibrationCurve {
             return p;
         }
         let mut pts: Vec<(f32, f32)> = self.buckets.clone();
-        pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         // Anchor the diagonal at the corners.
         if pts.first().map(|x| x.0) != Some(0.0) {
             pts.insert(0, (0.0, 0.0));

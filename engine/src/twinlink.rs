@@ -109,7 +109,29 @@ pub fn run(store_dir: &Path, apply: bool, map_out: Option<&Path>) -> Result<Repo
     }
     if let Some(mp) = map_out {
         use std::io::Write;
-        let mut f = std::fs::File::create(mp).map_err(|e| e.to_string())?;
+        if let Some(parent) = mp.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::http_auth::ensure_dir_no_symlink_ancestors(parent, false)
+                .map_err(|e| format!("map_out parent {}: {e}", parent.display()))?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut f = opts.open(mp).map_err(|e| e.to_string())?;
+        if !f
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_file()
+        {
+            return Err(format!(
+                "refusing non-regular map_out path {}",
+                mp.display()
+            ));
+        }
         for (m, head) in &to_link {
             writeln!(f, "{{\"member\":{},\"head\":{}}}", m, head).map_err(|e| e.to_string())?;
         }

@@ -241,14 +241,78 @@ pub fn run(args: &[String]) -> i32 {
 
 // ---------------------------------------------------------------- safety
 
+fn refuse_symlink_ancestors(p: &Path) -> Result<(), String> {
+    let mut cursor = PathBuf::new();
+    for comp in p.components() {
+        cursor.push(comp.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!(
+                    "refusing symlink ancestor component {}",
+                    cursor.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(format!("cannot stat {}: {e}", cursor.display())),
+        }
+    }
+    Ok(())
+}
+
 /// `--store` may name the snapshot directory (containing `store.mdbx`) or the
 /// file itself. Returns the canonical file path.
 pub fn resolve_store_file(p: &Path) -> Result<PathBuf, String> {
-    let f = if p.is_dir() {
+    refuse_symlink_ancestors(p)?;
+    let p_meta = std::fs::symlink_metadata(p)
+        .map_err(|e| format!("cannot stat store path {}: {e}", p.display()))?;
+    if p_meta.file_type().is_symlink() {
+        return Err(format!("refusing symlink store path {}", p.display()));
+    }
+    let f = if p_meta.file_type().is_dir() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(p)
+                .map_err(|e| format!("cannot open store dir {}: {e}", p.display()))?;
+        }
         p.join("store.mdbx")
-    } else {
+    } else if p_meta.file_type().is_file() {
         p.to_path_buf()
+    } else {
+        return Err(format!(
+            "{} is not a regular file or directory",
+            p.display()
+        ));
     };
+    let f_meta = std::fs::symlink_metadata(&f)
+        .map_err(|e| format!("cannot stat store file {}: {e}", f.display()))?;
+    if f_meta.file_type().is_symlink() || !f_meta.file_type().is_file() {
+        return Err(format!(
+            "refusing symlink or non-regular store file {}",
+            f.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let fd = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&f)
+            .map_err(|e| format!("cannot open store file {}: {e}", f.display()))?;
+        if !fd
+            .metadata()
+            .map_err(|e| format!("cannot stat opened store file {}: {e}", f.display()))?
+            .file_type()
+            .is_file()
+        {
+            return Err(format!("{} is not a regular file", f.display()));
+        }
+    }
     let c = std::fs::canonicalize(&f)
         .map_err(|e| format!("cannot resolve store file {}: {e}", f.display()))?;
     if !c.is_file() {
@@ -282,8 +346,23 @@ pub fn refuse_live(file: &Path, live: &[PathBuf]) -> Result<(), String> {
 /// (`AugmemDb::open`), so failure means "writer present". The returned handle
 /// must be kept alive for the whole scan.
 pub fn hold_shared_lock(file: &Path) -> Result<std::fs::File, String> {
-    let f =
-        std::fs::File::open(file).map_err(|e| format!("cannot open {}: {e}", file.display()))?;
+    refuse_symlink_ancestors(file)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts
+        .open(file)
+        .map_err(|e| format!("cannot open {}: {e}", file.display()))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("cannot stat {}: {e}", file.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("refusing non-regular file {}", file.display()));
+    }
     match f.try_lock_shared() {
         Ok(()) => Ok(f),
         Err(_) => Err(format!(
@@ -1174,30 +1253,93 @@ pub fn build_manifest(
     Ok(out)
 }
 
+/// Bounded `O_NOFOLLOW | O_NONBLOCK` regular-file byte reader (AUGMEM-W29-03).
+pub fn read_regular_bytes_nofollow(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    refuse_symlink_ancestors(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "{}: exceeds {} byte cap",
+            path.display(),
+            max_bytes
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "{}: exceeds {} byte cap",
+            path.display(),
+            max_bytes
+        ));
+    }
+    Ok(buf)
+}
+
 /// Whole pipeline: safety checks, read-only open, scan, write `--out`.
 pub fn run_inventory(o: &Options) -> Result<Report, String> {
+    const MAX_INVENTORY_INPUT_BYTES: u64 = 64 * 1024 * 1024;
     let file = resolve_store_file(&o.store)?;
     refuse_live(&file, &live_store_list(&o.live_stores))?;
     let store_dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
-    if o.out.exists() {
-        return Err(format!(
-            "refusing to overwrite {}; choose a new output path",
-            o.out.display()
-        ));
+    match std::fs::symlink_metadata(&o.out) {
+        Ok(_) => {
+            return Err(format!(
+                "refusing to overwrite {}; choose a new output path",
+                o.out.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("stat {}: {e}", o.out.display())),
     }
-    let out_parent = o
+    let out_parent_raw = o
         .out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    refuse_symlink_ancestors(out_parent_raw)?;
+    let out_parent_meta = std::fs::symlink_metadata(out_parent_raw)
+        .map_err(|e| format!("--out directory {}: {e}", out_parent_raw.display()))?;
+    if out_parent_meta.file_type().is_symlink() || !out_parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "refusing symlink or non-directory --out parent: {}",
+            out_parent_raw.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(out_parent_raw)
+            .map_err(|e| format!("open --out directory {}: {e}", out_parent_raw.display()))?;
+    }
     let out_parent =
-        std::fs::canonicalize(out_parent).map_err(|e| format!("--out directory: {e}"))?;
+        std::fs::canonicalize(out_parent_raw).map_err(|e| format!("--out directory: {e}"))?;
     if out_parent.starts_with(&store_dir) {
         return Err("refusing: --out is inside the store directory".into());
     }
-    let nav_bytes = std::fs::read(&o.nav).map_err(|e| format!("{}: {e}", o.nav.display()))?;
-    let projects_bytes =
-        std::fs::read(&o.projects).map_err(|e| format!("{}: {e}", o.projects.display()))?;
+    let nav_bytes = read_regular_bytes_nofollow(&o.nav, MAX_INVENTORY_INPUT_BYTES)?;
+    let projects_bytes = read_regular_bytes_nofollow(&o.projects, MAX_INVENTORY_INPUT_BYTES)?;
     let _writer_barrier = hold_shared_lock(&file)?;
     let store = Store::open_native_readonly_file(&file)
         .map_err(|e| format!("read-only open failed: {e}"))?;
@@ -1215,16 +1357,40 @@ pub fn run_inventory(o: &Options) -> Result<Report, String> {
         .file_name()
         .ok_or_else(|| "--out needs a file name".to_owned())?;
     use std::io::Write;
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut out_opts = std::fs::OpenOptions::new();
+    out_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        out_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut output = out_opts
         .open(out_parent.join(file_name))
         .map_err(|e| format!("create {}: {e}", o.out.display()))?;
+    if !output
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", o.out.display()))?
+        .file_type()
+        .is_file()
+    {
+        return Err(format!(
+            "refusing non-regular --out file: {}",
+            o.out.display()
+        ));
+    }
     output
         .write_all(text.as_bytes())
         .and_then(|_| output.sync_all())
         .map_err(|e| format!("write {}: {e}", o.out.display()))?;
-    std::fs::File::open(&out_parent)
+    let mut dir_opts = std::fs::OpenOptions::new();
+    dir_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        dir_opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    }
+    dir_opts
+        .open(&out_parent)
         .and_then(|d| d.sync_all())
         .map_err(|e| format!("sync output directory: {e}"))?;
     Ok(Report {

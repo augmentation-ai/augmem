@@ -230,8 +230,8 @@ pub fn build_phases(
     })?;
 
     if let Some(path) = persist_to {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false)
                 .map_err(|e| crate::store::StoreError::Backend(e.to_string()))?;
         }
         write_sidecar(path, &dict, n_units)?;
@@ -245,8 +245,27 @@ pub fn build_phases(
 /// whole-block either way; skipped blocks are streamed into a scratch buffer
 /// and dropped, so a filtered load costs one pass of I/O and nothing else).
 pub fn load_phases(path: &Path, keep: Option<&HashSet<String>>) -> Result<Phases> {
-    let f = std::fs::File::open(path)
+    crate::augmemdb::refuse_symlink_ancestors(path)
         .map_err(|e| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}")))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts
+        .open(path)
+        .map_err(|e| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}")))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}")))?;
+    if !meta.file_type().is_file() {
+        return Err(crate::store::StoreError::Backend(
+            "kuramoto sidecar: not a regular file".into(),
+        ));
+    }
+    let file_len = meta.len();
     let mut r = BufReader::new(f);
     let mut magic = [0u8; 8];
     r.read_exact(&mut magic)
@@ -269,12 +288,37 @@ pub fn load_phases(path: &Path, keep: Option<&HashSet<String>>) -> Result<Phases
     read_exact_u32(&mut r, &mut u32b, "n_terms")?;
     let n_terms = u32::from_le_bytes(u32b);
 
+    let min_dict_total = (n_terms as u64)
+        .checked_mul(12)
+        .and_then(|v| v.checked_add(20))
+        .ok_or_else(|| {
+            crate::store::StoreError::Backend("kuramoto sidecar: term count overflow".into())
+        })?;
+    if file_len < min_dict_total {
+        return Err(crate::store::StoreError::Backend(format!(
+            "kuramoto sidecar truncated: len={file_len} < min={min_dict_total}"
+        )));
+    }
+    let mut rem_bytes = file_len - 20;
+
     // Dictionary first: term, its postings-block byte length.
     let mut blocks: Vec<(String, usize)> = Vec::with_capacity(n_terms as usize);
     let mut tb = Vec::new();
     for _ in 0..n_terms {
         read_exact_u32(&mut r, &mut u32b, "term len")?;
-        let tl = u32::from_le_bytes(u32b) as usize;
+        let tl_u64 = u32::from_le_bytes(u32b) as u64;
+        let entry_bytes = tl_u64.checked_add(12).ok_or_else(|| {
+            crate::store::StoreError::Backend("kuramoto sidecar: term len overflow".into())
+        })?;
+        if entry_bytes > rem_bytes {
+            return Err(crate::store::StoreError::Backend(format!(
+                "kuramoto sidecar truncated: term len={tl_u64} exceeds rem={rem_bytes}"
+            )));
+        }
+        rem_bytes -= entry_bytes;
+        let tl = usize::try_from(tl_u64).map_err(|_| {
+            crate::store::StoreError::Backend("kuramoto sidecar: term len overflow".into())
+        })?;
         tb.clear();
         tb.resize(tl, 0);
         r.read_exact(&mut tb)
@@ -284,12 +328,28 @@ pub fn load_phases(path: &Path, keep: Option<&HashSet<String>>) -> Result<Phases
             .map_err(|e| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}")))?;
         let term = String::from_utf8(tb.clone())
             .map_err(|e| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}")))?;
-        blocks.push((term, u64::from_le_bytes(lenb) as usize));
+        let blen_u64 = u64::from_le_bytes(lenb);
+        let blen = usize::try_from(blen_u64).map_err(|_| {
+            crate::store::StoreError::Backend("kuramoto sidecar: block len overflow".into())
+        })?;
+        blocks.push((term, blen));
     }
 
     let mut scratch: Vec<u8> = Vec::new();
     let mut dict: HashMap<String, Vec<(u32, f32)>> = HashMap::new();
     for (term, blen) in blocks {
+        let blen_u64 = blen as u64;
+        if blen_u64 < 4 {
+            return Err(crate::store::StoreError::Backend(format!(
+                "kuramoto sidecar: short block len={blen_u64}"
+            )));
+        }
+        if blen_u64 > rem_bytes {
+            return Err(crate::store::StoreError::Backend(format!(
+                "kuramoto sidecar: block len={blen_u64} exceeds rem={rem_bytes}"
+            )));
+        }
+        rem_bytes -= blen_u64;
         scratch.clear();
         scratch.resize(blen, 0);
         r.read_exact(&mut scratch)
@@ -300,7 +360,20 @@ pub fn load_phases(path: &Path, keep: Option<&HashSet<String>>) -> Result<Phases
             }
         }
         // Block layout: u32 count, then count * (u32 unit, f32 phase).
-        let count = u32::from_le_bytes([scratch[0], scratch[1], scratch[2], scratch[3]]) as usize;
+        let count_u64 = u32::from_le_bytes([scratch[0], scratch[1], scratch[2], scratch[3]]) as u64;
+        let need_bytes = count_u64
+            .checked_mul(8)
+            .and_then(|v| v.checked_add(4))
+            .ok_or_else(|| {
+                crate::store::StoreError::Backend("kuramoto sidecar: posting count overflow".into())
+            })?;
+        if need_bytes > scratch.len() as u64 {
+            return Err(crate::store::StoreError::Backend(format!(
+                "kuramoto sidecar: posting block truncated need={need_bytes} > len={}",
+                scratch.len()
+            )));
+        }
+        let count = count_u64 as usize;
         let mut posts = Vec::with_capacity(count);
         let mut off = 4usize;
         for _ in 0..count {
@@ -316,7 +389,13 @@ pub fn load_phases(path: &Path, keep: Option<&HashSet<String>>) -> Result<Phases
                 scratch[off + 6],
                 scratch[off + 7],
             ]);
-            posts.push((unit, f32::from_bits(bits)));
+            let ph = f32::from_bits(bits);
+            if !ph.is_finite() {
+                return Err(crate::store::StoreError::Backend(
+                    "kuramoto sidecar: non-finite phase value".into(),
+                ));
+            }
+            posts.push((unit, ph));
             off += 8;
         }
         dict.insert(term, posts);
@@ -351,12 +430,28 @@ fn read_exact_u32<R: Read>(r: &mut R, buf: &mut [u8; 4], what: &str) -> Result<(
 /// postings blocks, little-endian, no dependencies. Sorted term order so two
 /// builds of the same store produce byte-identical files.
 fn write_sidecar(path: &Path, dict: &HashMap<String, Vec<(u32, f32)>>, n_units: u32) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false)
             .map_err(|e| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}")))?;
     }
-    let f = std::fs::File::create(path)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let f = opts
+        .open(path)
         .map_err(|e| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}")))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}")))?;
+    if !meta.file_type().is_file() {
+        return Err(crate::store::StoreError::Backend(
+            "kuramoto sidecar: not a regular file".into(),
+        ));
+    }
     let mut w = BufWriter::new(f);
     let be =
         |e: std::io::Error| crate::store::StoreError::Backend(format!("kuramoto sidecar: {e}"));

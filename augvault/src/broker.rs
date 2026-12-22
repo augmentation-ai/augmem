@@ -180,6 +180,19 @@ pub struct ValidatedHttpsUrl {
     pub authority: String,
 }
 
+fn parse_strict_port(port_str: &str) -> Result<u16, VaultError> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(VaultError::InvalidInput("invalid port".to_string()));
+    }
+    let port = port_str
+        .parse::<u16>()
+        .map_err(|_| VaultError::InvalidInput("invalid port".to_string()))?;
+    if port == 0 {
+        return Err(VaultError::InvalidInput("invalid port".to_string()));
+    }
+    Ok(port)
+}
+
 /// Strictly validate `https://` scheme, reject userinfo/control chars, extract normalized host,
 /// and verify exact domain/host pin against `allowed_domains`.
 pub fn validate_https_pinned_url(
@@ -218,24 +231,28 @@ pub fn validate_https_pinned_url(
         let port = if after.is_empty() {
             443
         } else if let Some(port_str) = after.strip_prefix(':') {
-            port_str
-                .parse::<u16>()
-                .map_err(|_| VaultError::InvalidInput("invalid port".to_string()))?
+            parse_strict_port(port_str)?
         } else {
             return Err(VaultError::InvalidInput("malformed authority".to_string()));
         };
         (host, port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
-        let port = p
-            .parse::<u16>()
-            .map_err(|_| VaultError::InvalidInput("invalid port".to_string()))?;
+        let port = parse_strict_port(p)?;
         (h, port)
     } else {
         (authority, 443)
     };
 
+    if raw_host.starts_with('[') && !raw_host.ends_with(']') {
+        return Err(VaultError::InvalidInput("malformed host".to_string()));
+    }
     let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || host.contains('/') || host.contains('\\') || host.contains("..") {
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.contains('/')
+        || host.contains('\\')
+        || host.contains("..")
+    {
         return Err(VaultError::InvalidInput("invalid url host".to_string()));
     }
 
@@ -743,19 +760,33 @@ fn shred_ephemeral_file(path: &Path) {
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return;
         }
-        let len = meta.len() as usize;
         let mut opts = OpenOptions::new();
         opts.write(true);
         #[cfg(unix)]
         {
-            opts.custom_flags(libc::O_NOFOLLOW);
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         if let Ok(mut f) = opts.open(path) {
-            let zeros = vec![0u8; len.max(64)];
-            let _ = f.write_all(&zeros);
+            // Re-validate opened FD to close symlink/FIFO/device TOCTOU swaps.
+            let Ok(fd_meta) = f.metadata() else {
+                return;
+            };
+            if !fd_meta.file_type().is_file() {
+                return;
+            }
+            let mut remaining = fd_meta.len().max(64);
+            let zeros = [0u8; 65536];
+            while remaining > 0 {
+                let chunk = remaining.min(zeros.len() as u64) as usize;
+                if f.write_all(&zeros[..chunk]).is_err() {
+                    break;
+                }
+                remaining -= chunk as u64;
+            }
             let _ = f.sync_all();
+            drop(f);
+            let _ = fs::remove_file(path);
         }
-        let _ = fs::remove_file(path);
     }
 }
 
@@ -774,4 +805,41 @@ fn json_unicode_escape(input: &str, uppercase: bool) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod w23_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hw23_02_shred_ephemeral_file_fd_checked_and_symlink_safe() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "augvault-hw23-shred-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let big = dir.join("eph.bin");
+        fs::write(&big, vec![0xCCu8; 192 * 1024]).unwrap();
+        shred_ephemeral_file(&big);
+        assert!(!big.exists());
+
+        let target = dir.join("keep.bin");
+        fs::write(&target, b"keep-me").unwrap();
+        #[cfg(unix)]
+        {
+            let link = dir.join("eph.link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            shred_ephemeral_file(&link);
+            assert_eq!(fs::read(&target).unwrap(), b"keep-me");
+            assert!(link.symlink_metadata().is_ok());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

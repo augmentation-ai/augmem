@@ -387,7 +387,7 @@ pub fn setup_at(store: &std::sync::Arc<std::sync::Mutex<Store>>, body: &[u8], no
     // Ledger key is scoped tenant/project/idempotency — the same key in
     // DIFFERENT projects is independent.
     let ledger_key = format!("{tenant_id}\u{1f}{project_id}\u{1f}{key}");
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }

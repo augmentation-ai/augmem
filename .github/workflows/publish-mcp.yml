@@ -1,22 +1,32 @@
 name: Publish to MCP Registry
 
 # Manual only. This workflow has no push, tag, or pull_request trigger.
-# It builds the released v0.5.1 commit, not the branch the dispatch was started from.
+# It builds the released v0.5.2 commit, not the branch the dispatch was started from.
 # The publish job does not run unless the image push and the public-read check succeed.
 
 on:
   workflow_dispatch:
+    inputs:
+      rust_builder_image:
+        description: "Verified Rust builder image pinned by @sha256:<64-hex>"
+        required: true
+        type: string
+      debian_runtime_image:
+        description: "Verified Debian runtime image pinned by @sha256:<64-hex>"
+        required: false
+        type: string
+        default: "debian@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75"
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-mcp-augmem-0.5.1
+  group: publish-mcp-augmem-0.5.2
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/augmentation-ai/augmem:0.5.1
-  RELEASE_TAG: v0.5.1
+  IMAGE: ghcr.io/augmentation-ai/augmem:0.5.2
+  RELEASE_TAG: v0.5.2
   RELEASE_SHA: ${{ github.sha }}
   SERVER_NAME: io.github.augmentation-ai/augmem
 
@@ -27,7 +37,7 @@ jobs:
         include:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
-    if: github.ref == 'refs/tags/v0.5.1'
+    if: github.ref == 'refs/tags/v0.5.2'
     name: Push ghcr.io image
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
@@ -35,13 +45,13 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Checkout the released v0.5.1 tag
+      - name: Checkout the released v0.5.2 tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v0.5.1
+          ref: v0.5.2
           persist-credentials: false
 
-      - name: Require the released v0.5.1 commit and manifest
+      - name: Require the released v0.5.2 commit and manifest
         shell: bash
         run: |
           set -euo pipefail
@@ -52,7 +62,7 @@ jobs:
           fi
           jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
             .name == $name
-            and .version == "0.5.1"
+            and .version == "0.5.2"
             and .packages[0].registryType == "oci"
             and .packages[0].identifier == $image
           ' server.json >/dev/null
@@ -68,15 +78,49 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Validate pinned container base image digests
+        shell: bash
+        env:
+          RUST_BUILDER_IMAGE: ${{ inputs.rust_builder_image }}
+          DEBIAN_RUNTIME_IMAGE: ${{ inputs.debian_runtime_image }}
+        run: |
+          set -euo pipefail
+          for var in RUST_BUILDER_IMAGE DEBIAN_RUNTIME_IMAGE; do
+            val="${!var-}"
+            case "$val" in
+              "")
+                echo "::error::$var must be non-empty and pinned by @sha256:<64-hex>"
+                exit 1
+                ;;
+              *[[:space:]]*)
+                echo "::error::$var must not contain whitespace"
+                exit 1
+                ;;
+              *@sha256:0000000000000000000000000000000000000000000000000000000000000000)
+                echo "::error::$var must not use an all-zero placeholder digest"
+                exit 1
+                ;;
+            esac
+            if ! printf '%s\n' "$val" | grep -Eq '^[^[:space:]]+@sha256:[0-9a-f]{64}$'; then
+              echo "::error::$var must match <image>@sha256:<64-lowercase-hex>"
+              exit 1
+            fi
+          done
+
       - name: Build and verify each native image
         env:
           ARCH: ${{ matrix.arch }}
+          RUST_BUILDER_IMAGE: ${{ inputs.rust_builder_image }}
+          DEBIAN_RUNTIME_IMAGE: ${{ inputs.debian_runtime_image }}
         run: |
           set -euo pipefail
           tag="$IMAGE-$ARCH-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker buildx build --platform "linux/$ARCH" --provenance=false --sbom=false --load -t "$tag" .
+          docker buildx build --platform "linux/$ARCH" --provenance=false --sbom=false --load \
+            --build-arg "RUST_BUILDER_IMAGE=$RUST_BUILDER_IMAGE" \
+            --build-arg "DEBIAN_RUNTIME_IMAGE=$DEBIAN_RUNTIME_IMAGE" \
+            -t "$tag" .
           test "$(docker inspect --format '{{ index .Config.Labels "io.modelcontextprotocol.server.name" }}' "$tag")" = "$SERVER_NAME"
-          test "$(docker run --rm "$tag" --version)" = "augmem 0.5.1"
+          test "$(docker run --rm "$tag" --version)" = "augmem 0.5.2"
           docker push "$tag"
 
   image:
@@ -150,7 +194,7 @@ jobs:
             code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
               -H "Authorization: Bearer ${token}" \
               -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-              "https://ghcr.io/v2/${name}/manifests/0.5.1")"
+              "https://ghcr.io/v2/${name}/manifests/0.5.2")"
             if [ "$code" = "200" ] && jq -e '.schemaVersion == 2' "$body" >/dev/null; then
               echo "anonymous manifest read returned HTTP 200"
               exit 0
@@ -181,7 +225,7 @@ jobs:
           code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
             -H "Authorization: Bearer ${token}" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-            "https://ghcr.io/v2/${name}/manifests/0.5.1")"
+            "https://ghcr.io/v2/${name}/manifests/0.5.2")"
           if [ "$code" != "200" ]; then
             echo "::error::anonymous manifest for ${IMAGE} returned HTTP ${code}. Publish will not run."
             exit 1
@@ -246,10 +290,10 @@ jobs:
     env:
       MCP_PUBLISHER_VERSION: v1.8.23
     steps:
-      - name: Checkout the released v0.5.1 tag
+      - name: Checkout the released v0.5.2 tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v0.5.1
+          ref: v0.5.2
           persist-credentials: false
 
       - name: Require the released server.json
@@ -263,7 +307,7 @@ jobs:
           fi
           jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
             .name == $name
-            and .version == "0.5.1"
+            and .version == "0.5.2"
             and .packages[0].registryType == "oci"
             and .packages[0].identifier == $image
           ' server.json >/dev/null

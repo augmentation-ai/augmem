@@ -76,11 +76,21 @@ impl Knobs {
                 .filter(|t| t.is_finite() && *t > -1.0 && *t < 1.0)
                 .unwrap_or(0.40),
             cap: cap
-                .and_then(|s| s.trim().parse::<usize>().ok())
+                .and_then(|s| {
+                    let t = s.trim_matches(|c| c == ' ' || c == '\t');
+                    (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| t.parse::<usize>().ok())
+                        .flatten()
+                })
                 .map(|c| c.min(8))
                 .unwrap_or(2),
             protect: protect
-                .and_then(|s| s.trim().parse::<usize>().ok())
+                .and_then(|s| {
+                    let t = s.trim_matches(|c| c == ' ' || c == '\t');
+                    (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| t.parse::<usize>().ok())
+                        .flatten()
+                })
                 .map(|p| p.min(1000))
                 .unwrap_or(10),
         }
@@ -378,14 +388,54 @@ impl Sidecar {
                 }),
             }
         }
-        best.sort_by(|a, b| {
-            b.cos
-                .partial_cmp(&a.cos)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.id.cmp(&b.id))
+        best.sort_by(|a, b| match (a.cos.is_finite(), b.cos.is_finite()) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => a.id.cmp(&b.id),
+            (true, true) => b.cos.total_cmp(&a.cos).then_with(|| a.id.cmp(&b.id)),
         });
         best
     }
+}
+
+pub fn load_sidecar_nofollow(path: &std::path::Path) -> Result<Sidecar, String> {
+    use std::io::Read;
+    const MAX_CLAUSE_SIDECAR_BYTES: u64 = 32 * 1024 * 1024;
+    let mut cursor = std::path::PathBuf::new();
+    for comp in path.components() {
+        cursor.push(comp.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!(
+                    "clause sidecar refuses symlink path component: {}",
+                    cursor.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() || meta.len() > MAX_CLAUSE_SIDECAR_BYTES {
+        return Err("clause sidecar must be a regular non-symlink file <= 32 MiB".into());
+    }
+    let mut text = String::new();
+    file.take(MAX_CLAUSE_SIDECAR_BYTES.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_CLAUSE_SIDECAR_BYTES {
+        return Err("clause sidecar grew past 32 MiB cap".into());
+    }
+    Sidecar::from_jsonl(&text)
 }
 
 /// Process-wide sidecar from SUBSTRATE_CLAUSE_SIDECAR (loaded once; any error = inert + one stderr line).
@@ -393,10 +443,7 @@ pub fn global_sidecar() -> Option<&'static Sidecar> {
     static S: OnceLock<Option<Sidecar>> = OnceLock::new();
     S.get_or_init(|| {
         let p = crate::encode::env_augmem_or_legacy("CLAUSE_SIDECAR")?;
-        match std::fs::read_to_string(&p)
-            .map_err(|e| e.to_string())
-            .and_then(|t| Sidecar::from_jsonl(&t))
-        {
+        match load_sidecar_nofollow(std::path::Path::new(&p)) {
             Ok(s) => Some(s),
             Err(e) => {
                 eprintln!("augmem: clause sidecar {p:?} ignored: {e}");

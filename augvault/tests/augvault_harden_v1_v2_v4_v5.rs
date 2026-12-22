@@ -41,6 +41,23 @@ impl TempDir0700 {
         Self { path }
     }
 
+    fn new_short_ipc(tag: &str) -> Self {
+        let mut r = [0u8; 4];
+        getrandom::fill(&mut r).expect("getrandom");
+        let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let leaf = format!("av-{tag}-{hex}");
+        let cand = std::env::temp_dir().join(&leaf);
+        let sock_len = cand.join("a.sock").as_os_str().len();
+        let path = if sock_len <= 102 {
+            cand
+        } else {
+            PathBuf::from("/tmp").join(&leaf)
+        };
+        fs::create_dir_all(&path).expect("mkdir short ipc");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        Self { path }
+    }
+
     fn path(&self) -> &Path {
         &self.path
     }
@@ -194,10 +211,11 @@ fn v1_multibyte_utf8_at_65536_boundary_truncates_safely_without_panic() {
 #[test]
 fn v1_poisoned_mutex_and_transport_panic_do_not_brick_ipc_daemon() {
     let dir = TempDir0700::new("v1-poison");
+    let sock_dir = TempDir0700::new_short_ipc("v1");
     let secret = "tok-poison-keepalive";
     let (db, lock, gate) = setup_test_vault_at(dir.path(), secret, now_unix_ms());
     let db_path = db.path().to_path_buf();
-    let sock_path = dir.path().join("augvault.sock");
+    let sock_path = sock_dir.path().join("a.sock");
     let uid = current_effective_uid();
 
     let should_panic = Arc::new(AtomicBool::new(true));
@@ -435,9 +453,10 @@ fn v4_ephemeral_drop_enforces_augvault_drop_dir_canonical_descent() {
 #[test]
 fn v5_ipc_oversized_stream_bounded_before_read_line_and_daemon_stays_healthy() {
     let dir = TempDir0700::new("v5-oom");
+    let sock_dir = TempDir0700::new_short_ipc("v5");
     let (db, lock, gate) = setup_test_vault_at(dir.path(), "tok-v5-secret", now_unix_ms());
     let db_path = db.path().to_path_buf();
-    let sock_path = dir.path().join("augvault.sock");
+    let sock_path = sock_dir.path().join("a.sock");
     let uid = current_effective_uid();
 
     let broker =

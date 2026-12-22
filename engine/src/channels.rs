@@ -74,9 +74,13 @@ fn valid_channel(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+fn ensure_non_symlink_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false)
+}
+
 impl Channels {
     pub fn open(root: PathBuf) -> std::io::Result<Self> {
-        std::fs::create_dir_all(&root)?;
+        ensure_non_symlink_dir(&root)?;
         Ok(Self {
             root,
             locks: Mutex::new(HashMap::new()),
@@ -87,17 +91,40 @@ impl Channels {
         self.root.join(format!("{channel}.jsonl"))
     }
 
-    /// Last complete line's seq, tolerating a torn tail. Returns (last_seq, truncate_at).
+    fn open_channel_readonly(path: &std::path::Path) -> std::io::Result<File> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let f = opts.open(path)?;
+        if !f.metadata()?.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "channel path is not a regular file",
+            ));
+        }
+        Ok(f)
+    }
+
+    /// Last complete line's seq, tolerating a torn or non-UTF-8 tail. Returns (last_seq, truncate_at).
     fn scan_tail(path: &std::path::Path) -> std::io::Result<(u64, Option<u64>)> {
-        let f = File::open(path)?;
+        use std::io::Read;
+        const MAX_CHANNEL_LINE_BYTES: u64 = 4 * 1024 * 1024;
+        let f = Self::open_channel_readonly(path)?;
         let mut f = BufReader::new(f);
         let mut last_seq: u64 = 0;
         let mut last_good_end: u64 = 0;
         let mut pos: u64 = 0;
-        let mut line = String::new();
+        let mut raw = Vec::new();
         loop {
-            line.clear();
-            let n = f.read_line(&mut line)?;
+            raw.clear();
+            let n = f
+                .by_ref()
+                .take(MAX_CHANNEL_LINE_BYTES.saturating_add(1))
+                .read_until(b'\n', &mut raw)?;
             if n == 0 {
                 // EOF: if bytes exist past the last good newline, the tail is torn.
                 let torn = if pos > last_good_end {
@@ -107,16 +134,20 @@ impl Channels {
                 };
                 return Ok((last_seq, torn));
             }
-            if line.ends_with('\n') && serde_json::from_str::<serde_json::Value>(&line).is_ok() {
-                if let Some(s) = serde_json::from_str::<serde_json::Value>(&line)
-                    .ok()
-                    .and_then(|v| v.get("seq").and_then(|x| x.as_u64()))
-                {
-                    last_seq = s;
-                }
-                last_good_end = pos + n as u64;
+            if raw.len() as u64 > MAX_CHANNEL_LINE_BYTES {
+                return Ok((last_seq, Some(last_good_end)));
             }
-            pos += n as u64;
+            if raw.ends_with(b"\n") {
+                if let Ok(line) = std::str::from_utf8(&raw) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                        if let Some(s) = v.get("seq").and_then(|x| x.as_u64()) {
+                            last_seq = s;
+                        }
+                        last_good_end = pos.saturating_add(n as u64);
+                    }
+                }
+            }
+            pos = pos.saturating_add(n as u64);
         }
     }
 
@@ -158,23 +189,52 @@ impl Channels {
         }
         let ctr = self.counter_arc(channel);
         let mut ctr = ctr.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_non_symlink_dir(&self.root).map_err(|e| format!("channel root: {e}"))?;
         let path = self.path(channel);
         // Torn-tail repair: truncate to the last good newline before appending.
         if let Ok((_, Some(cut))) = Self::scan_tail(&path) {
-            let _ = OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .and_then(|f| f.set_len(cut));
+            let mut trunc_opts = OpenOptions::new();
+            trunc_opts.write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                trunc_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            let _ = trunc_opts.open(&path).and_then(|f| {
+                if f.metadata()?.file_type().is_file() {
+                    f.set_len(cut)
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "channel path is not a regular file",
+                    ))
+                }
+            });
         }
-        let seq = *ctr + 1;
+        let seq = ctr
+            .checked_add(1)
+            .ok_or_else(|| "channel seq overflow".to_string())?;
         let line = serde_json::json!({
             "seq": seq, "at": now_iso(), "from": from, "kind": kind, "text": text,
         });
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut app_opts = OpenOptions::new();
+        app_opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            app_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut f = app_opts
             .open(&path)
             .map_err(|e| format!("open channel file: {e}"))?;
+        if !f
+            .metadata()
+            .map_err(|e| format!("stat channel file: {e}"))?
+            .file_type()
+            .is_file()
+        {
+            return Err("channel path is not a regular file".into());
+        }
         serde_json::to_writer(&mut f, &line).map_err(|e| format!("encode line: {e}"))?;
         f.write_all(b"\n").map_err(|e| format!("append: {e}"))?;
         f.sync_data().ok(); // best-effort durability; JSONL is the record
@@ -189,30 +249,50 @@ impl Channels {
         since: u64,
         limit: usize,
     ) -> Result<(Vec<serde_json::Value>, u64), String> {
+        use std::io::Read;
+        const MAX_CHANNEL_LINE_BYTES: u64 = 4 * 1024 * 1024;
         if !valid_channel(channel) {
             return Err("bad channel name".into());
         }
+        ensure_non_symlink_dir(&self.root).map_err(|e| format!("channel root: {e}"))?;
         let path = self.path(channel);
-        if !path.exists() {
-            return Ok((Vec::new(), 0));
-        }
-        let f = File::open(&path).map_err(|e| e.to_string())?;
+        let f = match Self::open_channel_readonly(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut r = BufReader::new(f);
         let mut out = Vec::new();
         let mut latest = 0;
-        for line in BufReader::new(f).lines() {
-            let Ok(line) = line else { break }; // torn tail: stop, it will be repaired on next post
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let mut raw = Vec::new();
+        loop {
+            raw.clear();
+            let n = match r
+                .by_ref()
+                .take(MAX_CHANNEL_LINE_BYTES.saturating_add(1))
+                .read_until(b'\n', &mut raw)
+            {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            if n == 0 || raw.len() as u64 > MAX_CHANNEL_LINE_BYTES {
+                break;
+            }
+            if !raw.ends_with(b"\n") {
+                break; // torn tail: stop, it will be repaired on next post
+            }
+            let Ok(line) = std::str::from_utf8(&raw) else {
+                break; // torn/non-UTF-8 tail: stop, same as BufReader::lines()
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
             let seq = v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
             if seq > latest {
                 latest = seq;
             }
-            if seq > since {
+            if seq > since && out.len() < limit {
                 out.push(v);
-                if out.len() >= limit {
-                    break;
-                }
             }
         }
         Ok((out, latest))

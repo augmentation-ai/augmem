@@ -55,16 +55,26 @@ pub fn session_day_target(q: &str, asof_day: i64) -> Option<(i64, i64)> {
         {
             // lab spec: "couple of" = 2, tolerance ±2 (parity with
             // the prototype's 2±2 window).
-            return Some((asof_day - 2, 2));
+            return asof_day.checked_sub(2).map(|d| (d, 2));
         }
         if i + 2 < words.len() {
             if let Some(n) = num_of(words[i]) {
                 let unit = words[i + 1].trim_end_matches('s');
                 if words[i + 2] == "ago" {
                     match unit {
-                        "day" => return Some((asof_day - n, 1)),
-                        "week" => return Some((asof_day - 7 * n, 3)),
-                        "month" => return Some((asof_day - 30 * n, 7)),
+                        "day" => return asof_day.checked_sub(n).map(|d| (d, 1)),
+                        "week" => {
+                            return n
+                                .checked_mul(7)
+                                .and_then(|off| asof_day.checked_sub(off))
+                                .map(|d| (d, 3));
+                        }
+                        "month" => {
+                            return n
+                                .checked_mul(30)
+                                .and_then(|off| asof_day.checked_sub(off))
+                                .map(|d| (d, 7));
+                        }
                         _ => {}
                     }
                 }
@@ -72,7 +82,7 @@ pub fn session_day_target(q: &str, asof_day: i64) -> Option<(i64, i64)> {
         }
     }
     if ql.contains("yesterday") {
-        return Some((asof_day - 1, 0));
+        return asof_day.checked_sub(1).map(|d| (d, 0));
     }
     const WD: [&str; 7] = [
         "monday",
@@ -87,19 +97,19 @@ pub fn session_day_target(q: &str, asof_day: i64) -> Option<(i64, i64)> {
         if ql.contains(&format!("last {}", wd)) {
             // most recent such weekday STRICTLY before asof: 1..7 days back.
             // dow from days-since-epoch (epoch 1970-01-01 = Thursday): 0=Monday.
-            let dow = (asof_day + 3).rem_euclid(7); // 0=Monday
-            let back = ((dow - w as i64).rem_euclid(7)).max(1);
-            return Some((asof_day - back, 0));
+            let dow = (asof_day as i128 + 3).rem_euclid(7) as i64; // 0=Monday
+            let back = (dow - w as i64).rem_euclid(7).max(1);
+            return asof_day.checked_sub(back).map(|d| (d, 0));
         }
     }
     if ql.contains("last week") {
-        return Some((asof_day - 7, 3));
+        return asof_day.checked_sub(7).map(|d| (d, 3));
     }
     if ql.contains("last weekend") {
         // most recent Saturday before asof
-        let dow = (asof_day + 3).rem_euclid(7); // 0=Monday..5=Saturday,6=Sunday
-        let back = ((dow - 5).rem_euclid(7)).max(1);
-        return Some((asof_day - back, 1));
+        let dow = (asof_day as i128 + 3).rem_euclid(7) as i64; // 0=Monday..5=Saturday,6=Sunday
+        let back = (dow - 5).rem_euclid(7).max(1);
+        return asof_day.checked_sub(back).map(|d| (d, 1));
     }
     None
 }
@@ -134,19 +144,20 @@ pub fn boost_parents_full(
         let mut s = 5.0 / (5.0 + i as f64 + 1.0);
         let mut tier = i64::MAX; // no day = last proximity tier at equal score
         if let Some(d) = sday_of(m) {
-            let dist = (d - target).abs();
-            if dist <= tol {
-                s += wt / (1.0 + dist as f64);
-                tier = dist; // proximity tier: exact date = 0 wins ties
+            if let Some(dist) = d.checked_sub(target).and_then(i64::checked_abs) {
+                if dist <= tol && wt.is_finite() {
+                    s += wt / (1.0 + dist as f64);
+                    tier = dist; // proximity tier: exact date = 0 wins ties
+                }
             }
         }
         scored.push((s, tier, i, m));
     }
-    scored.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.1.cmp(&b.1))
-            .then(a.2.cmp(&b.2))
+    scored.sort_by(|a, b| match (a.0.is_finite(), b.0.is_finite()) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => a.1.cmp(&b.1).then(a.2.cmp(&b.2)),
+        (true, true) => b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)),
     });
     // Emit: best-ranked chunk of each master, in master order.
     let mut emitted: std::collections::HashSet<u64> = std::collections::HashSet::new();
@@ -408,4 +419,45 @@ pub fn content_event_day(content: &str, fallback_day: i64) -> i64 {
         }
     }
     fallback_day
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hw4_lanes_temporal_overflow_safe() {
+        assert_eq!(session_day_target("999999999999999999 months ago", 0), None);
+        assert_eq!(session_day_target("2000000000000000000 weeks ago", 0), None);
+        assert_eq!(session_day_target("-9223372036854775808 days ago", 0), None);
+        assert_eq!(session_day_target("yesterday", i64::MIN), None);
+        assert_eq!(session_day_target("couple of days ago", i64::MIN), None);
+        assert_eq!(session_day_target("last week", i64::MIN), None);
+        assert!(session_day_target("last monday", i64::MAX).is_some());
+        assert!(session_day_target("last weekend", i64::MAX).is_some());
+
+        // Extreme session day must never overflow (d - target).abs().
+        let out = boost_parents_full(
+            vec![(1, 1.0), (2, 0.5)],
+            i64::MAX,
+            "yesterday",
+            1.0,
+            &|_| Some(i64::MIN),
+            &|id| id,
+            10,
+        );
+        assert_eq!(out.len(), 2);
+
+        // NaN weight must never panic sort.
+        let out_nan = boost_parents_full(
+            vec![(1, 1.0), (2, 0.5)],
+            100,
+            "yesterday",
+            f64::NAN,
+            &|_| Some(99),
+            &|id| id,
+            10,
+        );
+        assert_eq!(out_nan.len(), 2);
+    }
 }

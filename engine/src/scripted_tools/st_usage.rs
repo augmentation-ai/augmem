@@ -39,6 +39,7 @@ pub(crate) struct Observed<T> {
 }
 
 fn known_operation(op: &str) -> bool {
+    let op = crate::scripted_tools::registry::canonical_op_name(op);
     st_ops::spec(op).is_some()
         || matches!(
             op,
@@ -49,10 +50,32 @@ fn known_operation(op: &str) -> bool {
                 | "mde"
                 | "calibrated_verdict"
                 | "forge_suggest"
+                | "wave_guard"
         )
 }
 
 fn append_event(home: &Path, event: &serde_json::Value) {
+    if crate::augmemdb::refuse_symlink_ancestors(home).is_err() {
+        return;
+    }
+    let Ok(hm) = std::fs::symlink_metadata(home) else {
+        return;
+    };
+    if hm.file_type().is_symlink() || !hm.file_type().is_dir() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(home)
+            .is_err()
+        {
+            return;
+        }
+    }
     let Ok(mut bytes) = serde_json::to_vec(event) else {
         return;
     };
@@ -103,7 +126,8 @@ pub(crate) fn observe<T>(
 ) -> Result<T, String> {
     let start = Instant::now();
     let observed = call();
-    if known_operation(op) {
+    let canonical_op = crate::scripted_tools::registry::canonical_op_name(op);
+    if known_operation(canonical_op) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -112,7 +136,7 @@ pub(crate) fn observe<T>(
             &serde_json::json!({
                 "schema": "augmem.scripted-tool-usage/1",
                 "at_unix_ms": now.as_millis(),
-                "op": op,
+                "op": canonical_op,
                 "route": route,
                 "caller": caller.role(),
                 "outcome": observed.outcome.as_str(),
@@ -302,5 +326,22 @@ mod tests {
                 .file_type()
                 .is_fifo()
         );
+    }
+
+    #[test]
+    fn wave_hardener_alias_normalizes_to_wave_guard_usage_event() {
+        let home = scratch();
+        assert!(known_operation("wave_hardener"));
+        let res = observe(&home, "run", &Caller::lead(), "wave_hardener", || {
+            Observed {
+                result: Ok("blocked"),
+                outcome: Outcome::Ok,
+                executed: true,
+            }
+        });
+        assert_eq!(res, Ok("blocked"));
+        let rows = events(&home);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["op"], "wave_guard");
     }
 }

@@ -133,7 +133,7 @@ pub fn measure(store: &Store, truncate_tokens: usize) -> Result<ReachReport> {
                     let lo = toks.partition_point(|(ts, _)| *ts < a);
                     let mut hi = toks.partition_point(|(_, te)| *te <= b);
                     if truncate_tokens > 0 {
-                        hi = hi.min(lo + truncate_tokens);
+                        hi = hi.min(lo.saturating_add(truncate_tokens));
                     }
                     for c in covered.iter_mut().take(hi).skip(lo) {
                         *c = true;
@@ -153,7 +153,7 @@ pub fn measure(store: &Store, truncate_tokens: usize) -> Result<ReachReport> {
     lens.sort_unstable();
     if !lens.is_empty() {
         rep.p50_tokens = lens[lens.len() / 2];
-        rep.p90_tokens = lens[(lens.len() as f64 * 0.9) as usize % lens.len()];
+        rep.p90_tokens = lens[((lens.len() as f64 * 0.9) as usize).min(lens.len() - 1)];
         rep.max_tokens = *lens.last().unwrap();
     }
     Ok(rep)

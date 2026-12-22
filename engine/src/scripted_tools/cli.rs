@@ -64,8 +64,53 @@ fn load(src: &str, ctx: &Ctx) -> Result<Value, String> {
 }
 
 pub fn usage_summary(dir: &str) -> Value {
-    let path = PathBuf::from(dir).join("scripted-tools-usage.jsonl");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    const MAX_USAGE_LOG_BYTES: u64 = 32 * 1024 * 1024;
+    let dir_path = PathBuf::from(dir);
+    let path = dir_path.join("scripted-tools-usage.jsonl");
+    let text = (|| -> Option<String> {
+        let mut cursor = PathBuf::new();
+        for comp in dir_path.components() {
+            cursor.push(comp.as_os_str());
+            let cm = std::fs::symlink_metadata(&cursor).ok()?;
+            if cm.file_type().is_symlink() {
+                return None;
+            }
+        }
+        let dir_meta = std::fs::symlink_metadata(&dir_path).ok()?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&dir_path)
+                .ok()?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = opts.open(&path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.file_type().is_file() || meta.len() > MAX_USAGE_LOG_BYTES {
+            return None;
+        }
+        let mut s = String::new();
+        file.take(MAX_USAGE_LOG_BYTES.saturating_add(1))
+            .read_to_string(&mut s)
+            .ok()?;
+        if s.len() as u64 > MAX_USAGE_LOG_BYTES {
+            return None;
+        }
+        Some(s)
+    })()
+    .unwrap_or_default();
     let mut by: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>> =
         Default::default();
     let (mut total, mut first, mut last) = (0u64, u64::MAX, 0u64);
@@ -73,13 +118,38 @@ pub fn usage_summary(dir: &str) -> Value {
         let Ok(v) = serde_json::from_str::<Value>(l) else {
             continue;
         };
+        let Some(obj) = v.as_object() else {
+            continue;
+        };
+        let Some(at) = obj.get("at_unix_ms").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(op) = obj
+            .get("op")
+            .or_else(|| obj.get("tool"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(outcome) = obj
+            .get("outcome")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                obj.get("ok")
+                    .and_then(Value::as_bool)
+                    .map(|ok| if ok { "ok" } else { "error" })
+            })
+        else {
+            continue;
+        };
         total += 1;
-        let at = v["at_unix_ms"].as_u64().unwrap_or(0);
         first = first.min(at);
         last = last.max(at);
-        *by.entry(v["op"].as_str().unwrap_or("?").into())
+        *by.entry(op.into())
             .or_default()
-            .entry(v["outcome"].as_str().unwrap_or("?").into())
+            .entry(outcome.into())
             .or_default() += 1;
     }
     json!({"calls": total, "first_at_unix_ms": if total == 0 { Value::Null } else { json!(first) }, "last_at_unix_ms": if total == 0 { Value::Null } else { json!(last) }, "by_tool": by})

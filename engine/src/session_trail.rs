@@ -71,7 +71,10 @@ pub fn enabled() -> bool {
 
 impl Trails {
     fn live(&mut self, session: &str, now: i64, ttl: i64) -> Option<&mut Sess> {
-        let expired = self.map.get(session).is_some_and(|s| now - s.last > ttl);
+        let expired = self
+            .map
+            .get(session)
+            .is_some_and(|s| now.saturating_sub(s.last) > ttl);
         if expired {
             self.map.remove(session);
         }
@@ -80,7 +83,7 @@ impl Trails {
     fn add(&mut self, session: &str, ids: &[u64], at: i64, ttl: i64) -> (usize, i64) {
         if !self.map.contains_key(session) && self.map.len() >= MAX_SESSIONS {
             // evict expired first, then the least recently active
-            self.map.retain(|_, s| at - s.last <= ttl);
+            self.map.retain(|_, s| at.saturating_sub(s.last) <= ttl);
             if self.map.len() >= MAX_SESSIONS {
                 if let Some(k) = self
                     .map
@@ -105,7 +108,7 @@ impl Trails {
             }
         }
         s.last = s.last.max(at);
-        (s.set.len(), s.last + ttl)
+        (s.set.len(), s.last.saturating_add(ttl))
     }
 }
 
@@ -118,7 +121,7 @@ fn rebuild_once(store: &Arc<Mutex<Store>>, now: i64) {
         if let Ok(s) = store.lock() {
             let _ = s.for_each_raw(LEDGER, &mut |_k, v| {
                 if let Ok(d) = serde_json::from_slice::<Delivery>(v) {
-                    if d.session.is_some() && now - d.at <= ttl {
+                    if d.session.is_some() && now.saturating_sub(d.at) <= ttl {
                         rows.push(d);
                     }
                 }

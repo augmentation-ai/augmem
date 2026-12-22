@@ -81,10 +81,19 @@ fn proposed_title(p: &Parsed) -> String {
     }
 }
 
-/// Write a conflict note without ever overwriting anything.
+fn ensure_non_symlink_dir(dir: &Path) -> Result<(), String> {
+    crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false).map_err(|e| {
+        format!(
+            "refusing symlink or non-directory path {}: {e}",
+            dir.display()
+        )
+    })
+}
+
+/// Write a conflict note without ever overwriting anything or following symlinks.
 fn write_conflict_note(vault: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
     let dir = vault.join(CONFLICT_DIR);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    ensure_non_symlink_dir(&dir)?;
     let mut n = 0u32;
     loop {
         let f = if n == 0 {
@@ -92,14 +101,29 @@ fn write_conflict_note(vault: &Path, name: &str, text: &str) -> Result<PathBuf, 
         } else {
             dir.join(format!("{name}.conflict-{n}.md"))
         };
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&f)
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        match opts.open(&f) {
             Ok(mut fh) => {
                 use std::io::Write;
+                if !fh
+                    .metadata()
+                    .map_err(|e| e.to_string())?
+                    .file_type()
+                    .is_file()
+                {
+                    return Err(format!(
+                        "refusing non-regular conflict note {}",
+                        f.display()
+                    ));
+                }
                 fh.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+                fh.sync_all().map_err(|e| e.to_string())?;
                 return Ok(f);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
@@ -127,7 +151,7 @@ pub fn import(
 
     for f in walk_md(vault, &[CONFLICT_DIR]) {
         rep.files_scanned += 1;
-        let Ok(text) = std::fs::read_to_string(&f) else {
+        let Ok(text) = crate::vault_export::read_regular_utf8_nofollow(&f, 16 * 1024 * 1024) else {
             continue;
         };
         let p = parse(&text);
@@ -248,7 +272,12 @@ pub fn import(
         // the original text in the store.
         let redacted =
             p.fm.get("mx_redacted")
-                .and_then(|v| v.trim().parse::<u64>().ok())
+                .and_then(|v| {
+                    let t = v.trim_matches(|c| c == ' ' || c == '\t');
+                    (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| t.parse::<u64>().ok())
+                        .flatten()
+                })
                 .unwrap_or(0);
         if redacted > 0 {
             rep.redacted_edits += 1;
@@ -283,7 +312,7 @@ pub fn import(
 
     if let Some(d) = proposals_out.parent() {
         if !d.as_os_str().is_empty() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            ensure_non_symlink_dir(d)?;
         }
     }
     let mut buf = String::new();
@@ -291,8 +320,41 @@ pub fn import(
         buf.push_str(&v.to_string());
         buf.push('\n');
     }
-    std::fs::write(proposals_out, buf)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut f = opts
+        .open(proposals_out)
         .map_err(|e| format!("write {}: {e}", proposals_out.display()))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", proposals_out.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "refusing non-regular path {}",
+            proposals_out.display()
+        ));
+    }
+    use std::io::Write;
+    f.write_all(buf.as_bytes())
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("write {}: {e}", proposals_out.display()))?;
+    #[cfg(unix)]
+    if let Some(d) = proposals_out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(df) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(d)
+        {
+            let _ = df.sync_all();
+        }
+    }
     Ok(rep)
 }
 

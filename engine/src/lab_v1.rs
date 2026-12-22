@@ -588,37 +588,5 @@ fn gcd(a: usize, b: usize) -> usize {
 
 /// WIPE. First-class, not an afterthought.
 pub fn wipe(path: &Path) -> Result<()> {
-    // THE GUARD. The project rule is "delete nothing, ever -- disable, rename or move
-    // aside instead", which guards against accidental data loss. The
-    // laboratory is the deliberate exception, so the exception is fenced.
-    let s = path.to_string_lossy().to_string();
-    for forbidden in [
-        "live-data",
-        "prod-container",
-        "memory.db",
-        "resident",
-        "uos-data",
-        concat!("/var/lib/augmem/base/sub", "strate"),
-        "augmem-hookroot",
-    ] {
-        if s.contains(forbidden) {
-            return Err(StoreError::Backend(format!(
-                "REFUSING to wipe '{s}': the path contains '{forbidden}', which is a live-store \
-                 shape. The laboratory is the one place deletion is allowed and this is not it. \
-                 If this really is a lab store, move it somewhere that does not look like the \
-                 real one."
-            )));
-        }
-    }
-    if !s.contains(concat!("sub", "strate-data")) && !s.contains("lab") && !s.contains("tmp") {
-        return Err(StoreError::Backend(format!(
-            "REFUSING to wipe '{s}': a lab store path must contain 'lab' or \
-             'tmp'. This is a naming convention enforced in code rather than remembered, because \
-             the cost of getting it wrong once is the whole point of the rule."
-        )));
-    }
-    if path.exists() {
-        std::fs::remove_dir_all(path).map_err(|e| StoreError::Backend(e.to_string()))?;
-    }
-    Ok(())
+    crate::lab::safe_wipe_lab_dir(path)
 }

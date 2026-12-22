@@ -318,6 +318,18 @@ impl BiometricVerifier for LinuxPolkitFido2Adapter {
         }
         #[cfg(target_os = "linux")]
         {
+            let mut cursor = PathBuf::new();
+            for comp in self.helper_path.components() {
+                cursor.push(comp.as_os_str());
+                match std::fs::symlink_metadata(&cursor) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Err(VaultError::SymlinkRefused(cursor.display().to_string()));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(VaultError::Io(format!("stat helper path: {e}"))),
+                }
+            }
             if let Ok(meta) = std::fs::symlink_metadata(&self.helper_path) {
                 if meta.file_type().is_symlink() {
                     return Err(VaultError::SymlinkRefused(

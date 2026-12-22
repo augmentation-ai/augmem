@@ -21,7 +21,9 @@ pub fn parse_report(raw: &str) -> Vec<(String, f64)> {
                 if let Some(open) = line.find('(') {
                     if let Some(close) = line[open..].find('%') {
                         if let Ok(v) = line[open + 1..open + close].trim().parse::<f64>() {
-                            out.push((set.clone(), v));
+                            if v.is_finite() {
+                                out.push((set.clone(), v));
+                            }
                         }
                     }
                 }
@@ -92,8 +94,14 @@ impl ScriptedTool for Autopsy {
         let mut unmatched = vec![];
         for (set, av) in &a {
             if let Some(bv) = bmap.get(set) {
-                report += &format!("  {:<40} {:6.1} {:6.1} {:+7.1}pp\n", set, av, bv, bv - av);
-                rows.push(json!({"set": set, "base": av, "arm": bv, "delta_pp": bv - av}));
+                let delta = bv - av;
+                if !av.is_finite() || !bv.is_finite() || !delta.is_finite() {
+                    return Err(ToolError::Input(format!(
+                        "non-finite score or delta in autopsy set `{set}`"
+                    )));
+                }
+                report += &format!("  {:<40} {:6.1} {:6.1} {:+7.1}pp\n", set, av, bv, delta);
+                rows.push(json!({"set": set, "base": av, "arm": bv, "delta_pp": delta}));
                 ta += av;
                 tb += bv;
                 n += 1.0;
@@ -103,14 +111,16 @@ impl ScriptedTool for Autopsy {
         }
         let mut mean = Value::Null;
         if n > 0.0 {
-            report += &format!(
-                "  {:<40} {:6.1} {:6.1} {:+7.1}pp\n",
-                "MEAN",
-                ta / n,
-                tb / n,
-                (tb - ta) / n
-            );
-            mean = json!({"base": ta / n, "arm": tb / n, "delta_pp": (tb - ta) / n});
+            let ma = ta / n;
+            let mb = tb / n;
+            let md = (tb - ta) / n;
+            if !ma.is_finite() || !mb.is_finite() || !md.is_finite() {
+                return Err(ToolError::Input(
+                    "autopsy mean overflows finite f64 range for given inputs".into(),
+                ));
+            }
+            report += &format!("  {:<40} {:6.1} {:6.1} {:+7.1}pp\n", "MEAN", ma, mb, md);
+            mean = json!({"base": ma, "arm": mb, "delta_pp": md});
         } else if strict && ctx.guards.on(Guard::Pairing) {
             return Err(ToolError::Input(
                 "no set names in common between a and b".into(),

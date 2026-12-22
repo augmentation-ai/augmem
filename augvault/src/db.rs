@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -446,17 +446,64 @@ fn aead_decrypt(
     Ok(Zeroizing::new(pt))
 }
 
-/// Ensure parent directory exists, is NOT a symlink, and has strict `0700` permissions.
+/// Ensure parent directory exists, has no symlinked ancestor/self components, and has strict `0700` permissions.
 pub fn ensure_parent_dir_0700(file_path: &Path) -> Result<(), VaultError> {
     let parent = file_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| VaultError::InvalidInput("path has no parent directory".to_string()))?;
-    if parent.symlink_metadata().is_err() {
-        fs::create_dir_all(parent).map_err(|e| VaultError::Io(format!("create vault dir: {e}")))?;
+    reject_symlink_ancestors(parent)?;
+    // Inspect the nearest existing ancestor first so creating missing leaves never traverses a symlink.
+    let mut probe = parent.to_path_buf();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    while probe.symlink_metadata().is_err() {
+        let Some(name) = probe.file_name() else {
+            break;
+        };
+        missing.push(name.to_os_string());
+        let Some(up) = probe.parent() else {
+            break;
+        };
+        if up.as_os_str().is_empty() {
+            break;
+        }
+        probe = up.to_path_buf();
+    }
+    if !probe.as_os_str().is_empty() {
+        let ameta = fs::symlink_metadata(&probe)
+            .map_err(|e| VaultError::Io(format!("stat dir {}: {e}", probe.display())))?;
+        if ameta.file_type().is_symlink() {
+            return Err(VaultError::SymlinkRefused(probe.display().to_string()));
+        }
+        if !ameta.file_type().is_dir() {
+            return Err(VaultError::InvalidInput(format!(
+                "expected directory: {}",
+                probe.display()
+            )));
+        }
         #[cfg(unix)]
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+        {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&probe)
+                .map_err(|e| VaultError::Io(format!("open dir {}: {e}", probe.display())))?;
+        }
+    }
+    for name in missing.into_iter().rev() {
+        probe.push(name);
+        let mut db = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            db.mode(0o700);
+        }
+        db.create(&probe)
+            .map_err(|e| VaultError::Io(format!("create vault dir {}: {e}", probe.display())))?;
+        #[cfg(unix)]
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o700))
             .map_err(|e| VaultError::Io(format!("chmod 0700 vault dir: {e}")))?;
+        verify_dir_0700(&probe)?;
     }
     verify_dir_0700(parent)
 }
@@ -470,8 +517,30 @@ pub fn verify_parent_dir_0700(file_path: &Path) -> Result<(), VaultError> {
     verify_dir_0700(parent)
 }
 
-/// Verify directory is NOT a symlink and has zero group/other permission bits (`mode & 0o077 == 0`).
+fn reject_symlink_ancestors(dir: &Path) -> Result<(), VaultError> {
+    let mut cursor = PathBuf::new();
+    for comp in dir.components() {
+        cursor.push(comp.as_os_str());
+        match fs::symlink_metadata(&cursor) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(VaultError::SymlinkRefused(cursor.display().to_string()));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err(VaultError::Io(format!(
+                    "stat dir {}: {e}",
+                    cursor.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify directory is NOT a symlink (`O_DIRECTORY | O_NOFOLLOW`) and has zero group/other permission bits (`mode & 0o077 == 0`).
 pub fn verify_dir_0700(dir: &Path) -> Result<(), VaultError> {
+    reject_symlink_ancestors(dir)?;
     let meta = fs::symlink_metadata(dir)
         .map_err(|e| VaultError::Io(format!("stat dir {}: {e}", dir.display())))?;
     if meta.file_type().is_symlink() {
@@ -484,8 +553,16 @@ pub fn verify_dir_0700(dir: &Path) -> Result<(), VaultError> {
         )));
     }
     #[cfg(unix)]
+    let fd_meta = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(|e| VaultError::Io(format!("open dir {}: {e}", dir.display())))?
+        .metadata()
+        .map_err(|e| VaultError::Io(format!("fstat dir {}: {e}", dir.display())))?;
+    #[cfg(unix)]
     {
-        let mode = meta.mode() & 0o777;
+        let mode = fd_meta.mode() & 0o777;
         if (mode & 0o077) != 0 {
             return Err(VaultError::InsecurePermissions {
                 path: dir.display().to_string(),
@@ -506,16 +583,19 @@ pub fn refuse_if_symlink(path: &Path) -> Result<(), VaultError> {
     Ok(())
 }
 
-/// Open a regular file with `O_NOFOLLOW`, verify `S_ISREG` and `(mode & 0o077) == 0`, and read bytes.
+/// Open a regular file with `O_NOFOLLOW | O_NONBLOCK`, verify `S_ISREG`, `(mode & 0o077) == 0`,
+/// and bounded size (<=16 MiB), and read bytes.
 pub fn read_regular_0600_nofollow(path: &Path) -> Result<Vec<u8>, VaultError> {
+    const MAX_REGULAR_READ_BYTES: u64 = 16 * 1024 * 1024;
+    reject_symlink_ancestors(path)?;
     refuse_if_symlink(path)?;
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut file = opts.open(path).map_err(|e| {
+    let file = opts.open(path).map_err(|e| {
         #[cfg(unix)]
         if e.raw_os_error() == Some(libc::ELOOP) {
             return VaultError::SymlinkRefused(path.display().to_string());
@@ -541,9 +621,22 @@ pub fn read_regular_0600_nofollow(path: &Path) -> Result<Vec<u8>, VaultError> {
             });
         }
     }
+    if meta.len() > MAX_REGULAR_READ_BYTES {
+        return Err(VaultError::InvalidInput(format!(
+            "file exceeds {MAX_REGULAR_READ_BYTES} byte limit: {}",
+            path.display()
+        )));
+    }
     let mut buf = Vec::new();
-    file.read_to_end(&mut buf)
+    file.take(MAX_REGULAR_READ_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
         .map_err(|e| VaultError::Io(format!("read {}: {e}", path.display())))?;
+    if buf.len() as u64 > MAX_REGULAR_READ_BYTES {
+        return Err(VaultError::InvalidInput(format!(
+            "file exceeds {MAX_REGULAR_READ_BYTES} byte limit: {}",
+            path.display()
+        )));
+    }
     Ok(buf)
 }
 
@@ -589,7 +682,11 @@ pub fn atomic_write_0600(path: &Path, data: &[u8]) -> Result<(), VaultError> {
         VaultError::Io(format!("atomic rename to {}: {e}", path.display()))
     })?;
 
-    if let Ok(dir_fd) = File::open(parent) {
+    let mut dir_opts = OpenOptions::new();
+    dir_opts.read(true);
+    #[cfg(unix)]
+    dir_opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    if let Ok(dir_fd) = dir_opts.open(parent) {
         let _ = dir_fd.sync_all();
     }
     Ok(())

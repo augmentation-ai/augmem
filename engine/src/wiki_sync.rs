@@ -177,9 +177,10 @@ pub fn validate_remote_https_url(url: &str) -> Result<String, String> {
     if authority.is_empty()
         || authority.contains('@')
         || authority.contains('\\')
+        || authority.contains('%')
         || authority.contains("..")
     {
-        return Err("remote URL host must not contain credentials or traversal".into());
+        return Err("remote URL host must not contain credentials, escapes, or traversal".into());
     }
     let (host_raw, port_opt, is_bracketed) = if let Some(after_open) = authority.strip_prefix('[') {
         let Some(close_idx) = after_open.find(']') else {
@@ -239,12 +240,17 @@ pub fn validate_remote_https_url(url: &str) -> Result<String, String> {
             return Err("remote URL refuses loopback or private network hosts".into());
         }
     } else {
-        // Also reject numeric shorthand IPv4 literals (e.g. `2130706433` or `0x7f000001`).
-        if host_lc.bytes().all(|b| b.is_ascii_digit())
-            || host_lc.starts_with("0x")
-            || host_lc.starts_with("0X")
-        {
-            return Err("remote URL refuses numeric IP shorthand".into());
+        // Also reject numeric shorthand IPv4 literals (e.g. `2130706433`, `0x7f000001`, `127.1`, `0177.0.0.1`, `0x7f.0.0.1`).
+        let all_numeric_labels = !host_lc.is_empty()
+            && host_lc.split('.').all(|seg| {
+                !seg.is_empty()
+                    && (seg.bytes().all(|b| b.is_ascii_digit())
+                        || seg.strip_prefix("0x").is_some_and(|hex| {
+                            !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        }))
+            });
+        if all_numeric_labels {
+            return Err("remote URL refuses non-canonical numeric IP shorthand".into());
         }
         // Best-effort DNS resolution check: if the hostname resolves in this environment
         // and ANY returned address is non-public, refuse immediately.
@@ -556,6 +562,15 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
         tmp_dir
     } else {
         let p = PathBuf::from(src);
+        let mut cursor = PathBuf::new();
+        for comp in p.components() {
+            cursor.push(comp.as_os_str());
+            let anc_meta = fs::symlink_metadata(&cursor)
+                .map_err(|e| format!("cannot inspect source path {}: {e}", cursor.display()))?;
+            if anc_meta.file_type().is_symlink() {
+                return Err("source path must not traverse symlink directories".into());
+            }
+        }
         let meta = fs::symlink_metadata(&p)
             .map_err(|e| format!("cannot inspect source path {}: {e}", p.display()))?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -674,11 +689,14 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            open_opts.custom_flags(libc::O_NOFOLLOW);
+            open_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let Ok(mut f) = open_opts.open(&full) else {
-            skipped_non_regular += 1;
-            continue;
+        let mut f = match open_opts.open(&full) {
+            Ok(fh) => fh,
+            Err(_) => {
+                skipped_non_regular += 1;
+                continue;
+            }
         };
         let Ok(meta) = f.metadata() else {
             skipped_non_regular += 1;
@@ -689,7 +707,11 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
             continue;
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        if std::io::Read::read_to_end(&mut f, &mut bytes).is_err()
+        if std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut f, MAX_FILE_BYTES.saturating_add(1)),
+            &mut bytes,
+        )
+        .is_err()
             || bytes.len() as u64 > MAX_FILE_BYTES
         {
             skipped_non_regular += 1;
@@ -708,7 +730,11 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|_| "unknown".to_owned());
 
-        let blob_short = &blob[..blob.len().min(10)];
+        let mut blob_end = blob.len().min(10);
+        while blob_end > 0 && !blob.is_char_boundary(blob_end) {
+            blob_end -= 1;
+        }
+        let blob_short = &blob[..blob_end];
         let link_part = remote_web
             .as_ref()
             .map(|w| format!(", {w}/blob/{head}/{rel}"))
@@ -861,9 +887,13 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
                     .push(format!("- {sha}: {subj}"));
             }
             for (day, commits) in by_day {
+                let mut head_end = head.len().min(10);
+                while head_end > 0 && !head.is_char_boundary(head_end) {
+                    head_end -= 1;
+                }
                 let content = format!(
                     "{slug} git commit digest ({day}, head {}):\n{}",
-                    &head[..head.len().min(10)],
+                    &head[..head_end],
                     commits.join("\n")
                 );
                 if detect_inline_secret(&content).is_some() {

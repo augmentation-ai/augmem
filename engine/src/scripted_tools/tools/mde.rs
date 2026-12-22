@@ -56,15 +56,25 @@ impl ScriptedTool for Mde {
         let za = norm_inv_cdf(if two { 1.0 - alpha / 2.0 } else { 1.0 - alpha });
         let zb = norm_inv_cdf(power);
         let mde = (za + zb) * sd / (n as f64).sqrt();
+        if !mde.is_finite() {
+            return Err(ToolError::Input(
+                "mde overflows finite range for given inputs".into(),
+            ));
+        }
         let mut o = json!({
             "ok": true, "tool": "mde", "n": n, "sd": sd, "alpha": alpha, "power": power, "two_sided": two,
             "z_alpha": za, "z_power": zb, "mde": mde
         });
         if let Some(e) = args.get("effect").and_then(Value::as_f64) {
-            if e <= 0.0 && ctx.guards.on(Guard::Range) {
-                return Err(ToolError::Input("effect must be > 0".into()));
+            if (!e.is_finite() || e <= 0.0) && ctx.guards.on(Guard::Range) {
+                return Err(ToolError::Input("effect must be finite and > 0".into()));
             }
             let req = ((za + zb) * sd / e).powi(2).ceil();
+            if !req.is_finite() || req < 0.0 || req > u64::MAX as f64 {
+                return Err(ToolError::Input(
+                    "n_required overflows integer range for given effect".into(),
+                ));
+            }
             o["effect"] = json!(e);
             o["n_required"] = json!(req as u64);
         }

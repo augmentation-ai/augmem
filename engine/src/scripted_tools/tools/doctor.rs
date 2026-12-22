@@ -91,10 +91,74 @@ pub fn check_vector(reg: &Registry, ctx: &Ctx, line: &Value) -> Result<Class, St
     Err(format!("{}: vector has no expectation", id))
 }
 
+fn verify_vdir_no_symlink(vdir: &Path) -> bool {
+    let mut cursor = std::path::PathBuf::new();
+    for comp in vdir.components() {
+        cursor.push(comp.as_os_str());
+        let Ok(m) = std::fs::symlink_metadata(&cursor) else {
+            return false;
+        };
+        if m.file_type().is_symlink() {
+            return false;
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(vdir) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(vdir)
+            .is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Replay the vectors found in `vdir` (the override used by tests); `doctor_embedded` replays the ones built into the binary.
 pub fn doctor(vdir: &Path) -> Value {
+    const MAX_DOCTOR_VEC_BYTES: u64 = 16 * 1024 * 1024;
+    let vdir_ok = verify_vdir_no_symlink(vdir);
     doctor_with(&|name| {
-        std::fs::read_to_string(vdir.join(format!("{}.jsonl", name))).unwrap_or_default()
+        if !vdir_ok {
+            return String::new();
+        }
+        use std::io::Read;
+        let path = vdir.join(format!("{}.jsonl", name));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let Ok(file) = opts.open(&path) else {
+            return String::new();
+        };
+        let Ok(meta) = file.metadata() else {
+            return String::new();
+        };
+        if !meta.file_type().is_file() || meta.len() > MAX_DOCTOR_VEC_BYTES {
+            return String::new();
+        }
+        let mut s = String::new();
+        if file
+            .take(MAX_DOCTOR_VEC_BYTES.saturating_add(1))
+            .read_to_string(&mut s)
+            .is_err()
+            || s.len() as u64 > MAX_DOCTOR_VEC_BYTES
+        {
+            return String::new();
+        }
+        s
     })
 }
 pub fn doctor_embedded() -> Value {

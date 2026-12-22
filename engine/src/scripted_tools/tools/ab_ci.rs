@@ -50,8 +50,13 @@ impl ScriptedTool for AbCi {
                 .ok_or_else(|| ToolError::Input(format!("{} must be an array", k)))?
                 .iter()
                 .map(|x| {
-                    x.as_f64()
-                        .ok_or_else(|| ToolError::Input(format!("{} has a non-number", k)))
+                    let v = x
+                        .as_f64()
+                        .ok_or_else(|| ToolError::Input(format!("{} has a non-number", k)))?;
+                    if !v.is_finite() {
+                        return Err(ToolError::Input(format!("{} has a non-finite number", k)));
+                    }
+                    Ok(v)
                 })
                 .collect()
         };
@@ -74,6 +79,9 @@ impl ScriptedTool for AbCi {
                 a.len(),
                 b.len()
             )));
+        }
+        if bn == 0 || a.is_empty() || b.is_empty() {
+            return Err(ToolError::Input("B and arms must be non-empty".into()));
         }
         let mut rng = Mt19937::from_python_seed(seed);
         let mut vals: Vec<f64> = Vec::with_capacity(bn);
@@ -108,9 +116,27 @@ impl ScriptedTool for AbCi {
             }
             (mean(&b) - mean(&a), f64::NAN)
         };
-        vals.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-        let lo = vals[(0.025 * bn as f64) as usize];
-        let hi = vals[(0.975 * bn as f64) as usize];
+        vals.sort_by(|x, y| match (x.is_finite(), y.is_finite()) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => std::cmp::Ordering::Equal,
+            (true, true) => x.total_cmp(y),
+        });
+        let mean_a = mean(&a);
+        let mean_b = mean(&b);
+        let lo = vals[((0.025 * bn as f64) as usize).min(bn - 1)];
+        let hi = vals[((0.975 * bn as f64) as usize).min(bn - 1)];
+        if !mean_a.is_finite()
+            || !mean_b.is_finite()
+            || !delta.is_finite()
+            || !lo.is_finite()
+            || !hi.is_finite()
+            || (paired && !sd.is_finite())
+        {
+            return Err(ToolError::Input(
+                "ab_ci statistics overflow finite f64 range for given inputs".into(),
+            ));
+        }
         Ok(json!({
             "ok": true,
             "tool": "ab_ci",
@@ -119,8 +145,8 @@ impl ScriptedTool for AbCi {
             "n_b": b.len(),
             "B": bn,
             "seed": seed,
-            "mean_a": mean(&a),
-            "mean_b": mean(&b),
+            "mean_a": mean_a,
+            "mean_b": mean_b,
             "delta": delta,
             "sd_diff": if sd.is_nan() { Value::Null } else { json!(sd) },
             "ci_lo": lo,

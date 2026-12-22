@@ -346,12 +346,28 @@ pub fn shuffled(states: &PriorStates) -> PriorStates {
 /// File layout, little-endian: MAGIC, u32 version, u64 n, then n × (u64 node
 /// id, f64 S, f64 D, i64 last_review_at) in node-id order.
 fn write_sidecar(path: &Path, states: &[(u64, f64, f64, i64)]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false)
             .map_err(|e| crate::store::StoreError::Backend(format!("prior sidecar: {e}")))?;
     }
-    let f = std::fs::File::create(path)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let f = opts
+        .open(path)
         .map_err(|e| crate::store::StoreError::Backend(format!("prior sidecar: {e}")))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| crate::store::StoreError::Backend(format!("prior sidecar: {e}")))?;
+    if !meta.file_type().is_file() {
+        return Err(crate::store::StoreError::Backend(
+            "prior sidecar: not a regular file".into(),
+        ));
+    }
     let mut w = BufWriter::new(f);
     let be = |e: std::io::Error| crate::store::StoreError::Backend(format!("prior sidecar: {e}"));
     w.write_all(MAGIC).map_err(be)?;
@@ -370,10 +386,27 @@ fn write_sidecar(path: &Path, states: &[(u64, f64, f64, i64)]) -> Result<()> {
 
 /// Load the sidecar. Refuses a bad magic or version loudly.
 pub fn load_states(path: &Path) -> Result<PriorStates> {
-    let f = std::fs::File::open(path)
+    crate::augmemdb::refuse_symlink_ancestors(path)
         .map_err(|e| crate::store::StoreError::Backend(format!("prior sidecar: {e}")))?;
-    let mut r = BufReader::new(f);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts
+        .open(path)
+        .map_err(|e| crate::store::StoreError::Backend(format!("prior sidecar: {e}")))?;
     let be = |e: std::io::Error| crate::store::StoreError::Backend(format!("prior sidecar: {e}"));
+    let meta = f.metadata().map_err(be)?;
+    if !meta.file_type().is_file() {
+        return Err(crate::store::StoreError::Backend(
+            "prior sidecar: not a regular file".into(),
+        ));
+    }
+    let file_len = meta.len();
+    let mut r = BufReader::new(f);
     let mut magic = [0u8; 8];
     r.read_exact(&mut magic).map_err(be)?;
     if &magic != MAGIC {
@@ -391,7 +424,18 @@ pub fn load_states(path: &Path) -> Result<PriorStates> {
     }
     let mut u64b = [0u8; 8];
     r.read_exact(&mut u64b).map_err(be)?;
-    let n = u64::from_le_bytes(u64b) as usize;
+    let n_u64 = u64::from_le_bytes(u64b);
+    let min_total = n_u64
+        .checked_mul(32)
+        .and_then(|v| v.checked_add(20))
+        .ok_or_else(|| crate::store::StoreError::Backend("prior sidecar: count overflow".into()))?;
+    if file_len < min_total {
+        return Err(crate::store::StoreError::Backend(format!(
+            "prior sidecar truncated: len={file_len} < min={min_total}"
+        )));
+    }
+    let n = usize::try_from(n_u64)
+        .map_err(|_| crate::store::StoreError::Backend("prior sidecar: count overflow".into()))?;
     let mut f64b = [0u8; 8];
     let mut states = Vec::with_capacity(n);
     for _ in 0..n {
@@ -401,6 +445,11 @@ pub fn load_states(path: &Path) -> Result<PriorStates> {
         let s = f64::from_le_bytes(f64b);
         r.read_exact(&mut f64b).map_err(be)?;
         let d = f64::from_le_bytes(f64b);
+        if !s.is_finite() || !d.is_finite() {
+            return Err(crate::store::StoreError::Backend(
+                "prior sidecar: non-finite float value".into(),
+            ));
+        }
         r.read_exact(&mut u64b).map_err(be)?;
         let last = i64::from_le_bytes(u64b);
         states.push((nid, s, d, last));

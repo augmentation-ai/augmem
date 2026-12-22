@@ -145,7 +145,12 @@ impl<'a> Gate<'a> {
 /// Stage budget from SUBSTRATE_RM3_STAGE_MS (1..=MAX_STAGE_MS ms; unset or bad = DEFAULT_STAGE_MS).
 pub fn stage_budget(v: Option<&str>) -> Duration {
     let ms = v
-        .and_then(|s| s.trim().parse::<u64>().ok())
+        .and_then(|s| {
+            let t = s.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<u64>().ok())
+                .flatten()
+        })
         .filter(|m| *m >= 1)
         .map(|m| m.min(MAX_STAGE_MS))
         .unwrap_or(DEFAULT_STAGE_MS);

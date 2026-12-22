@@ -186,8 +186,8 @@ pub fn why_of(art: &Value, stall_gap: i64) -> Vec<Why> {
     let timed: Vec<&D> = ds.iter().filter(|d| d.at.is_some()).collect();
     if let Some(w) = timed
         .windows(2)
-        .filter(|w| w[1].at.unwrap() - w[0].at.unwrap() >= stall_gap)
-        .max_by_key(|w| w[1].at.unwrap() - w[0].at.unwrap())
+        .filter(|w| w[1].at.unwrap_or(0).saturating_sub(w[0].at.unwrap_or(0)) >= stall_gap)
+        .max_by_key(|w| w[1].at.unwrap_or(0).saturating_sub(w[0].at.unwrap_or(0)))
     {
         out.push(Why {
             rule: "stall",
@@ -195,7 +195,7 @@ pub fn why_of(art: &Value, stall_gap: i64) -> Vec<Why> {
             evidence: vec![format!("seq:{}", w[0].seq), format!("seq:{}", w[1].seq)],
             detail: format!(
                 "{} s with no delta between seq {} and {}",
-                w[1].at.unwrap() - w[0].at.unwrap(),
+                w[1].at.unwrap_or(0).saturating_sub(w[0].at.unwrap_or(0)),
                 w[0].seq,
                 w[1].seq
             ),
@@ -326,9 +326,9 @@ fn diff_map(a: &Value, b: &Value, maxn: usize, code: bool) -> Value {
         if changed.len() < maxn {
             changed.push(if code {
                 let ((ha, ba), (hb, bb)) = (code_hash(va), code_hash(vb));
-                json!({"path": clip(k, 100), "sha_a": clip(&ha, 12), "sha_b": clip(&hb, 12), "bytes_delta": ba.zip(bb).map(|(x, y)| y - x)})
+                json!({"path": clip(k, 100), "sha_a": clip(&ha, 12), "sha_b": clip(&hb, 12), "bytes_delta": ba.zip(bb).and_then(|(x, y)| y.checked_sub(x))})
             } else {
-                json!({"name": clip(k, 60), "from": prev(va, 40), "to": prev(vb, 40), "delta": vb.as_f64().zip(va.as_f64()).map(|(y, x)| r6(y - x))})
+                json!({"name": clip(k, 60), "from": prev(va, 40), "to": prev(vb, 40), "delta": vb.as_f64().zip(va.as_f64()).map(|(y, x)| y - x).filter(|d| d.is_finite()).map(r6)})
             });
         }
     }
@@ -522,9 +522,9 @@ pub fn op_replay(a: &Value) -> Result<Value, OpErr> {
         return Err(inp("fixture.task_id does not match task_id"));
     }
     let c = StuckCfg {
-        repeat_fail: u(&a["stuck"], "repeat_fail", 3) as u32,
-        no_delta: u(&a["stuck"], "no_delta", 6) as u32,
-        timeouts: u(&a["stuck"], "timeouts", 3) as u32,
+        repeat_fail: u(&a["stuck"], "repeat_fail", 3).min(u32::MAX as u64) as u32,
+        no_delta: u(&a["stuck"], "no_delta", 6).min(u32::MAX as u64) as u32,
+        timeouts: u(&a["stuck"], "timeouts", 3).min(u32::MAX as u64) as u32,
     };
     let mut det = StuckDetector::new(c);
     let (mut calls, mut results, mut fails, mut tmo, mut trans) = (0u64, 0u64, 0u64, 0u64, 0u64);
@@ -611,12 +611,28 @@ fn add(
     new
 }
 pub fn op_diagnose(a: &Value) -> Result<Value, OpErr> {
-    let has_art = a.get("artifact").is_some();
+    if let Some(art) = a.get("artifact") {
+        if !art.is_object() {
+            return Err(inp("artifact must be an object"));
+        }
+    }
+    if let Some(ea) = a.get("era_a") {
+        if !ea.is_object() {
+            return Err(inp("era_a must be an object"));
+        }
+    }
+    if let Some(eb) = a.get("era_b") {
+        if !eb.is_object() {
+            return Err(inp("era_b must be an object"));
+        }
+    }
+    let has_art = a.get("artifact").is_some_and(Value::is_object);
     let sigs: Vec<&Value> = a["signals"]
         .as_array()
         .map(|v| v.iter().collect())
         .unwrap_or_default();
-    let has_era = a.get("era_a").is_some() && a.get("era_b").is_some();
+    let has_era = a.get("era_a").is_some_and(Value::is_object)
+        && a.get("era_b").is_some_and(Value::is_object);
     if a.get("era_a").is_some() != a.get("era_b").is_some() {
         return Err(inp("give both era_a and era_b"));
     }
@@ -625,7 +641,11 @@ pub fn op_diagnose(a: &Value) -> Result<Value, OpErr> {
             "nothing to diagnose: give artifact, signals or an era pair",
         ));
     }
-    let max_rounds = u(a, "max_rounds", 4) as usize;
+    let max_rounds_u = u(a, "max_rounds", 4);
+    if max_rounds_u == 0 || max_rounds_u > 64 {
+        return Err(inp("max_rounds must be in 1..=64"));
+    }
+    let max_rounds = max_rounds_u as usize;
     let mut h: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
     let mut rounds: Vec<Value> = Vec::new();
     let mut stopped = "max_rounds";

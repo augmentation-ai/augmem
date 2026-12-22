@@ -651,7 +651,7 @@ fn v3_companion_block(
     let (when, recorded) = match event {
         Some(e) if e > 0 => (
             e,
-            if (e - node.created_at).abs() > 86_400 {
+            if e.saturating_sub(node.created_at).unsigned_abs() > 86_400 {
                 Some(iso_day(node.created_at))
             } else {
                 None
@@ -745,7 +745,7 @@ pub fn v3_companion_hit(
     let (when, recorded) = match event {
         Some(e) if e > 0 => (
             e,
-            if (e - node.created_at).abs() > 86_400 {
+            if e.saturating_sub(node.created_at).unsigned_abs() > 86_400 {
                 Some(iso_day(node.created_at))
             } else {
                 None
@@ -1533,7 +1533,12 @@ pub const V3_LOOKUP_K: usize = 5;
 /// Lab flag (default off): SUBSTRATE_V3_LOOKUP_K=<n> overrides the lookup-question hit cap (V3_LOOKUP_K) so V3 can show as many
 /// hits as V2's k. Unset/invalid/0 -> V3_LOOKUP_K. Clamped to 1..=V3_OPEN_K+2; the byte budget (V3_BUDGET_BYTES) still applies.
 pub fn v3_lookup_k_from(raw: Option<&str>) -> usize {
-    match raw.and_then(|v| v.trim().parse::<usize>().ok()) {
+    match raw.and_then(|v| {
+        let t = v.trim_matches(|c| c == ' ' || c == '\t');
+        (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| t.parse::<usize>().ok())
+            .flatten()
+    }) {
         Some(n) if n >= 1 => n.min(V3_K_MAX),
         _ => V3_LOOKUP_K,
     }
@@ -1546,10 +1551,12 @@ pub const V3_OPEN_K: usize = 6;
 pub const V3_K_MAX: usize = 24;
 /// Lab flag (default off): SUBSTRATE_V3_OPEN_K=<n> overrides the open-question cap. Unset/invalid/0 -> V3_OPEN_K.
 pub fn v3_open_k() -> usize {
-    match std::env::var("SUBSTRATE_V3_OPEN_K")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-    {
+    match std::env::var("SUBSTRATE_V3_OPEN_K").ok().and_then(|v| {
+        let t = v.trim_matches(|c| c == ' ' || c == '\t');
+        (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| t.parse::<usize>().ok())
+            .flatten()
+    }) {
         Some(n) if n >= 1 => n.min(V3_K_MAX),
         _ => V3_OPEN_K,
     }
@@ -1558,8 +1565,12 @@ pub fn v3_open_k() -> usize {
 pub fn v3_budget_bytes() -> usize {
     match std::env::var("SUBSTRATE_V3_BUDGET_BYTES")
         .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-    {
+        .and_then(|v| {
+            let t = v.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<usize>().ok())
+                .flatten()
+        }) {
         Some(n) if n >= 1 => n.clamp(1024, 24_000),
         _ => V3_BUDGET_BYTES,
     }
@@ -1577,7 +1588,12 @@ pub fn v3_answer_friendly() -> bool {
 /// document budget (SUBSTRATE_V3_BUDGET_BYTES) still applies.
 pub fn v3_excerpt_cap_from(raw: Option<&str>, pos: usize) -> usize {
     let base = V3_EXCERPT_CAPS[pos.min(V3_EXCERPT_CAPS.len() - 1)];
-    match raw.and_then(|v| v.trim().parse::<usize>().ok()) {
+    match raw.and_then(|v| {
+        let t = v.trim_matches(|c| c == ' ' || c == '\t');
+        (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| t.parse::<usize>().ok())
+            .flatten()
+    }) {
         Some(n) if n >= 1 => base.max(n.clamp(200, 8000)),
         _ => base,
     }
@@ -2272,7 +2288,7 @@ pub fn build_v3_input_with_k(
         let (when, rec) = match event {
             Some(e) if e > 0 => (
                 e,
-                if (e - n.created_at).abs() > 86400 {
+                if e.saturating_sub(n.created_at).unsigned_abs() > 86400 {
                     Some(iso_day(n.created_at))
                 } else {
                     None
@@ -2292,7 +2308,7 @@ pub fn build_v3_input_with_k(
             }
         }
         let mut hit = json!({"id": n.id, "tag": tag, "ns": v3_ns(&n.namespace), "date": iso_day(when),
-            "age": age_label((c.now - when).div_euclid(86400))});
+            "age": age_label(c.now.saturating_sub(when).div_euclid(86400))});
         if n.conversation.is_some() || n.event_at.is_some() || n.source_local_time.is_some() {
             // Position and event time come from writer metadata, not body/title
             // parsing. Only primary V3 hits receive this attribution; V2 is unchanged.

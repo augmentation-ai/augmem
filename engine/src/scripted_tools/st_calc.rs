@@ -75,7 +75,7 @@ pub fn sch_stats() -> Value {
     )
 }
 pub fn op_stats(a: &Value) -> Result<Value, OpErr> {
-    let k = u(a, "k", 6) as u32;
+    let k = u(a, "k", 6).min(u32::MAX as u64) as u32;
     let rows: Vec<Row> = match (
         a.get("tsv").and_then(Value::as_str),
         a.get("ranks").and_then(Value::as_array),
@@ -86,7 +86,7 @@ pub fn op_stats(a: &Value) -> Result<Value, OpErr> {
             .map(|x| Row {
                 set: "-".into(),
                 item: "-".into(),
-                rank: x.as_u64().unwrap_or(0) as u32,
+                rank: x.as_u64().unwrap_or(0).min(u32::MAX as u64) as u32,
                 arm: "ranks".into(),
             })
             .collect(),
@@ -172,7 +172,7 @@ pub fn sch_delta() -> Value {
     )
 }
 pub fn op_delta(args: &Value) -> Result<Value, OpErr> {
-    let k = u(args, "k", 6) as u32;
+    let k = u(args, "k", 6).min(u32::MAX as u64) as u32;
     let ma = keyed(parse_outcomes(args["a"].as_str().unwrap_or(""))?, "a")?;
     let mb = keyed(parse_outcomes(args["b"].as_str().unwrap_or(""))?, "b")?;
     let only_a = ma.keys().filter(|k| !mb.contains_key(*k)).count();
@@ -206,7 +206,11 @@ pub fn op_delta(args: &Value) -> Result<Value, OpErr> {
         }
     }
     shifts.sort_unstable();
-    movers.sort_by(|x, y| y.0.abs().cmp(&x.0.abs()).then(x.1.cmp(y.1)));
+    movers.sort_by(|x, y| {
+        y.0.unsigned_abs()
+            .cmp(&x.0.unsigned_abs())
+            .then(x.1.cmp(y.1))
+    });
     let n = ma.len() as f64;
     Ok(
         json!({"k": k, "pairs": ma.len(), "improved": imp, "worsened": wor, "same": same, "gained_hit_at_k": gained, "lost_hit_at_k": lost,
@@ -250,6 +254,15 @@ pub fn norm_cdf(x: f64) -> f64 {
 }
 /// Inverse normal CDF by bisection on `norm_cdf` (deterministic, ~1e-12).
 pub fn norm_ppf(p: f64) -> f64 {
+    if p.is_nan() || !(0.0..=1.0).contains(&p) {
+        return f64::NAN;
+    }
+    if p == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if p == 1.0 {
+        return f64::INFINITY;
+    }
     let (mut lo, mut hi) = (-9.0f64, 9.0f64);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
@@ -271,7 +284,13 @@ pub fn sch_judgecal() -> Value {
 }
 pub fn op_judgecal(a: &Value) -> Result<Value, OpErr> {
     let bins = u(a, "bins", 10) as usize;
+    if bins < 2 {
+        return Err(inp("bins must be >= 2"));
+    }
     let tol = f(a, "tolerance", 0.05);
+    if !tol.is_finite() || !(0.0..=1.0).contains(&tol) {
+        return Err(inp("tolerance must be finite in [0, 1]"));
+    }
     let mut ps: Vec<(f64, bool)> = Vec::new();
     for (i, p) in a["pairs"].as_array().into_iter().flatten().enumerate() {
         let (pr, y) = (
@@ -323,7 +342,7 @@ pub fn op_judgecal(a: &Value) -> Result<Value, OpErr> {
     let nneg = n - npos;
     let auc = if npos > 0 && nneg > 0 {
         let mut idx: Vec<usize> = (0..n).collect();
-        idx.sort_by(|&x, &y| ps[x].0.partial_cmp(&ps[y].0).unwrap());
+        idx.sort_by(|&x, &y| ps[x].0.total_cmp(&ps[y].0).then_with(|| x.cmp(&y)));
         let (mut rank_sum, mut i) = (0.0f64, 0usize);
         while i < n {
             let mut j = i;
@@ -366,11 +385,28 @@ pub fn sch_armplan() -> Value {
     )
 }
 pub fn op_armplan(a: &Value) -> Result<Value, OpErr> {
-    let n = u(a, "n_items", 2) as f64;
+    let n_u = u(a, "n_items", 2);
+    if n_u < 2 {
+        return Err(inp("n_items must be >= 2"));
+    }
+    let n = n_u as f64;
     let d = f(a, "discordant_rate", 0.2);
     let alpha = f(a, "alpha", 0.05);
     let power = f(a, "power", 0.8);
-    let arms = u(a, "arms", 2) as f64;
+    let arms_u = u(a, "arms", 2);
+    if arms_u < 2 {
+        return Err(inp("arms must be >= 2"));
+    }
+    if !d.is_finite() || d <= 0.0 || d > 1.0 {
+        return Err(inp("discordant_rate must be finite in (0, 1]"));
+    }
+    if !alpha.is_finite() || alpha <= 0.0 || alpha > 0.5 {
+        return Err(inp("alpha must be finite in (0, 0.5]"));
+    }
+    if !power.is_finite() || power <= 0.0 || power >= 1.0 {
+        return Err(inp("power must be finite in (0, 1)"));
+    }
+    let arms = arms_u as f64;
     let alpha_adj = alpha / (arms - 1.0);
     let (za, zb) = (norm_ppf(1.0 - alpha_adj / 2.0), norm_ppf(power));
     let mde = (za + zb) * (d / n).sqrt() * 100.0;
@@ -378,9 +414,18 @@ pub fn op_armplan(a: &Value) -> Result<Value, OpErr> {
         "z_alpha": r6(za), "z_power": r6(zb), "mde_pp": r6(mde),
         "note": "normal approximation to paired McNemar: MDE = (z_a + z_b) * sqrt(d/n); arms>2 is Bonferroni against ONE control; a planning aid, not a test"});
     if let Some(e) = a.get("effect_pp").and_then(Value::as_f64) {
+        if !e.is_finite() || e <= 0.0 {
+            return Err(inp("effect_pp must be finite and > 0"));
+        }
         let delta = e / 100.0;
+        let req = ((za + zb).powi(2) * d / (delta * delta)).ceil();
+        if !req.is_finite() || req < 0.0 || req > u64::MAX as f64 {
+            return Err(inp(
+                "n_required overflows integer range for given effect_pp",
+            ));
+        }
         out["effect_pp"] = json!(e);
-        out["n_required"] = json!(((za + zb).powi(2) * d / (delta * delta)).ceil() as u64);
+        out["n_required"] = json!(req as u64);
     }
     Ok(out)
 }
@@ -446,7 +491,7 @@ pub fn op_reach(a: &Value) -> Result<Value, OpErr> {
                 let lo = toks.partition_point(|(ts, _)| ts < x);
                 let mut hi = toks.partition_point(|(_, te)| te <= y);
                 if trunc > 0 {
-                    hi = hi.min(lo + trunc);
+                    hi = hi.min(lo.saturating_add(trunc));
                 }
                 for cv in covered.iter_mut().take(hi).skip(lo) {
                     *cv = true;
@@ -467,7 +512,7 @@ pub fn op_reach(a: &Value) -> Result<Value, OpErr> {
     } else {
         (
             lens[lens.len() / 2],
-            lens[(lens.len() as f64 * 0.9) as usize % lens.len()],
+            lens[((lens.len() as f64 * 0.9) as usize).min(lens.len() - 1)],
             *lens.last().unwrap(),
         )
     };
@@ -539,6 +584,9 @@ fn parse_knobs(text: &str, ranged: bool) -> Result<Vec<Knob>, OpErr> {
                 clip(t[1], 20)
             ))
         })?;
+        if !value.is_finite() {
+            return Err(inp(format!("line {}: value must be finite", i + 1)));
+        }
         let (min, max) = if ranged {
             let b = t[2]
                 .strip_prefix('[')
@@ -547,16 +595,19 @@ fn parse_knobs(text: &str, ranged: bool) -> Result<Vec<Knob>, OpErr> {
             let (lo, hi) = b
                 .split_once("..")
                 .ok_or_else(|| inp(format!("line {}: range must look like [min..max]", i + 1)))?;
-            (
-                Some(
-                    lo.parse::<f64>()
-                        .map_err(|_| inp(format!("line {}: bad min", i + 1)))?,
-                ),
-                Some(
-                    hi.parse::<f64>()
-                        .map_err(|_| inp(format!("line {}: bad max", i + 1)))?,
-                ),
-            )
+            let lo_v = lo
+                .parse::<f64>()
+                .map_err(|_| inp(format!("line {}: bad min", i + 1)))?;
+            let hi_v = hi
+                .parse::<f64>()
+                .map_err(|_| inp(format!("line {}: bad max", i + 1)))?;
+            if !lo_v.is_finite() || !hi_v.is_finite() {
+                return Err(inp(format!("line {}: range bounds must be finite", i + 1)));
+            }
+            if lo_v > hi_v {
+                return Err(inp(format!("line {}: range min > max", i + 1)));
+            }
+            (Some(lo_v), Some(hi_v))
         } else {
             (None, None)
         };
@@ -586,13 +637,46 @@ fn rows_knobs(v: &Value) -> Result<Vec<Knob>, OpErr> {
     for (i, r) in v.as_array().into_iter().flatten().enumerate() {
         let p = prov_norm(r["provenance"].as_str().unwrap_or(""))
             .ok_or_else(|| inp(format!("row {i}: unknown provenance")))?;
+        let value = r["value"]
+            .as_f64()
+            .ok_or_else(|| inp(format!("row {i}: value is not a number")))?;
+        if !value.is_finite() {
+            return Err(inp(format!("row {i}: value must be finite")));
+        }
+        let min = match r.get("min") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let m = v
+                    .as_f64()
+                    .ok_or_else(|| inp(format!("row {i}: min is not a number")))?;
+                if !m.is_finite() {
+                    return Err(inp(format!("row {i}: min must be finite")));
+                }
+                Some(m)
+            }
+        };
+        let max = match r.get("max") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let m = v
+                    .as_f64()
+                    .ok_or_else(|| inp(format!("row {i}: max is not a number")))?;
+                if !m.is_finite() {
+                    return Err(inp(format!("row {i}: max must be finite")));
+                }
+                Some(m)
+            }
+        };
+        if let (Some(lo), Some(hi)) = (min, max) {
+            if lo > hi {
+                return Err(inp(format!("row {i}: range min > max")));
+            }
+        }
         out.push(Knob {
             name: clip(r["name"].as_str().unwrap_or("?"), 60),
-            value: r["value"]
-                .as_f64()
-                .ok_or_else(|| inp(format!("row {i}: value is not a number")))?,
-            min: r["min"].as_f64(),
-            max: r["max"].as_f64(),
+            value,
+            min,
+            max,
             prov: p.into(),
             note: clip(r["note"].as_str().unwrap_or(""), 200),
         });
@@ -788,9 +872,10 @@ pub fn op_srs_due(a: &Value) -> Result<Value, OpErr> {
     for x in a["nodes"].as_array().into_iter().flatten() {
         n += 1;
         let s = x["stability"].as_f64().unwrap_or(1.0);
-        let t = (now - x["last_review_unix"].as_i64().unwrap_or(now)) as f64 / SECS_PER_DAY;
+        let t =
+            now.saturating_sub(x["last_review_unix"].as_i64().unwrap_or(now)) as f64 / SECS_PER_DAY;
         let r = retrievability(s, t);
-        if r <= target + 1e-12 {
+        if r.is_finite() && r <= target + 1e-12 {
             let iv = interval_days(s, target);
             due.push((
                 r,
@@ -800,7 +885,12 @@ pub fn op_srs_due(a: &Value) -> Result<Value, OpErr> {
             ));
         }
     }
-    due.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap().then(p.1.cmp(&q.1)));
+    due.sort_by(|p, q| match (p.0.is_finite(), q.0.is_finite()) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => p.1.cmp(&q.1),
+        (true, true) => p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)),
+    });
     Ok(
         json!({"nodes": n, "target_retention": target, "due_count": due.len(), "listed": due.len().min(limit),
         "due": due.iter().take(limit).map(|(r, id, iv, over)| json!({"id": id, "retrievability": r6(*r), "interval_days": r6(*iv), "overdue_days": r6(*over)})).collect::<Vec<_>>(),

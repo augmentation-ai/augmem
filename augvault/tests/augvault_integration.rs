@@ -590,7 +590,29 @@ fn biometric_policies_and_mobile_phone_link_adapter_work_deterministically() {
 fn live_unix_socket_ipc_ephemeral_drop_uid_mismatch_and_mcp_jsonrpc_bridge() {
     let dir = TempVaultDir::new("ipc");
     let db_path = dir.path().join("augvault.dbf");
-    let sock_path = dir.path().join("augvault.sock");
+    let sock_dir = {
+        let mut r = [0u8; 4];
+        getrandom::fill(&mut r).expect("getrandom");
+        let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let leaf = format!("av-it-{hex}");
+        let cand = std::env::temp_dir().join(&leaf);
+        let sd = if cand.join("a.sock").as_os_str().len() <= 102 {
+            cand
+        } else {
+            PathBuf::from("/tmp").join(&leaf)
+        };
+        fs::create_dir_all(&sd).expect("mkdir short ipc");
+        fs::set_permissions(&sd, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        sd
+    };
+    struct RmDirOnDrop(PathBuf);
+    impl Drop for RmDirOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _sock_guard = RmDirOnDrop(sock_dir.clone());
+    let sock_path = sock_dir.join("a.sock");
     let drop_dir = dir.path().join("drops");
     fs::create_dir_all(&drop_dir).expect("create drop dir");
     fs::set_permissions(&drop_dir, fs::Permissions::from_mode(0o700)).expect("chmod drop dir");

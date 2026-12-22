@@ -1,11 +1,11 @@
 # augmem
 
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.1)
+[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.2)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.1)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.2)
 [![Companion: VPQN v0.2.0](https://img.shields.io/badge/companion-VPQN%20v0.2.0-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.2.0)
 [![M8ven score: B](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem)
 [![GitHub stars](https://img.shields.io/github/stars/augmentation-ai/augmem?style=social)](https://github.com/augmentation-ai/augmem/stargazers)
@@ -14,9 +14,9 @@
 
 > If `augmem` helps your agents remember across sessions, please [drop us a star on GitHub](https://github.com/augmentation-ai/augmem) — it helps more developers find the project.
 
-## What's new in v0.5.1
+## What's new in v0.5.2
 
-See the [upgrade notes](RELEASE-NOTES-v0.5.1.md) for vector migration, encrypted restore verification, automatic skills and [client hooks](plugins/README.md).
+See the [upgrade notes](RELEASE-NOTES-v0.5.2.md) for Track 4 IPC/release hardening, digest-pinned container builds, vector migration, encrypted restore verification, automatic skills and [client hooks](plugins/README.md).
 
 - **Bundled Custom LoRA Adapter, Production Ranking & Auto-Learning Loop:** Ships `adapters/augmem-t11-adapter.safetensors` (`2.3 MiB`, SHA-256 `f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e`) right in the repository and release bundle with automatic discovery (`AUGMEM_NO_ADAPTER=1` to disable). Pass `--profile production` (`AUGMEM_PROFILE=production`) to activate full multi-lane retrieval (`BM25 k1=0.8/b=0.5`, temporal lanes, window filter, `RECALL_V2` correction/diversity/abstention, namespace family cap + MMR, live FSRS recall feedback, evidence checks & receipts, and KaLM rerank support), plus reversible result ratings (`augmem rate` / MCP `memory_rate` — `rate|inspect|undo|reset`).
 - **Git & GitHub Wiki-in-Memory + Auto-Triggering Skills (`augmem sync-repo` / MCP `memory_sync_repo`):** Indexes any local Git repo or public `https://` GitHub repository section-by-section with heading breadcrumbs (`File.md § H1 > H2 > H3`) into `wiki/<slug>`, each `SKILL.md` playbook verbatim into its own `skills/<skill-slug>` namespace (exposed natively as MCP `prompts/list` prompts with automatic `A skill applies:` trigger hints on matching queries), and recent `git log` digests into `git/<slug>` — zero LLM calls, content-hash idempotent, with inline secret refusal. Agents can also author or upgrade new `skills/<slug>` playbooks directly in memory via `memory_save`.
@@ -35,7 +35,7 @@ augmem sync-repo . --store ~/.augmem/memory.store
 
 # 2. Record conflict-guarded decisions & send cross-agent DMs/handoffs
 augmem decide "Ship local-first AGPL-3.0 memory with bundled LoRA adapter." --store ~/.augmem/memory.store
-augmem dm send --to codex --from claude --text "v0.5.1 ready for verification" --store ~/.augmem/memory.store
+augmem dm send --to codex --from claude --text "v0.5.2 ready for verification" --store ~/.augmem/memory.store
 
 # 3. Prime any new agent session & run full zero-LLM self-maintenance (upkeep + blind restore drill + 7-invariant board)
 augmem bootstrap --store ~/.augmem/memory.store
@@ -54,12 +54,12 @@ augmem tools doctor
 
 ### Option A — Prebuilt release for Linux x86_64
 
-Use Bash, curl, GNU coreutils, tar and Python 3.9+ on a glibc system. Download the latest verified release archive and `SHA256SUMS` from the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases) (or compile `v0.5.1` locally via [Option B](#option-b--build-from-source)).
+Use Bash, curl, GNU coreutils, tar and Python 3.9+ on a glibc system. Download the latest verified release archive and `SHA256SUMS` from the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases) (or compile `v0.5.2` locally via [Option B](#option-b--build-from-source)).
 
 ```bash
 mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
-base=https://github.com/augmentation-ai/augmem/releases/download/v0.5.1 &&
-archive=augmem-v0.5.1-x86_64-unknown-linux-gnu.tar.gz &&
+base=https://github.com/augmentation-ai/augmem/releases/download/v0.5.2 &&
+archive=augmem-v0.5.2-x86_64-unknown-linux-gnu.tar.gz &&
 curl -fsSLO "$base/SHA256SUMS" &&
 curl -fsSLO "$base/$archive" &&
 grep -F "  $archive" SHA256SUMS | sha256sum -c - &&
@@ -77,10 +77,10 @@ The example saves three notes in a temporary store. Look for a beagle, Tuesday a
 
 ### Check the evidence
 
-The v0.5.1 source includes the benchmark evidence. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of the release tag and runs the verifier locally.
+The v0.5.2 source includes the benchmark evidence. With Git and Python installed, run this once in a directory where `augmem-proof` does not yet exist. It downloads a shallow copy of the release tag and runs the verifier locally.
 
 ```bash
-git clone --depth 1 --branch v0.5.1 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
+git clone --depth 1 --branch v0.5.2 https://github.com/augmentation-ai/augmem.git augmem-proof && python3 augmem-proof/bench/longmemeval-s-20261212/verify.py
 ```
 
 Expect `Overall 490/500 98.00%`. The [proof files](bench/longmemeval-s-20261212/README.md) include [verify.py](bench/longmemeval-s-20261212/verify.py) for offline verification and [regrade.py](bench/longmemeval-s-20261212/regrade.py) for optional paid grading with the official evaluator. The offline check verifies the file hashes and recounts the saved labels.
@@ -160,7 +160,7 @@ Install [rustup](https://rustup.rs/) as your regular user, then build in a fresh
 The build needs Rust `1.100.1+` (`rust-toolchain.toml` pins `1.100.1`; `candle-core 0.11.1` does not compile on 1.89), Python 3.9+, and several GB of free disk space. Automated multi-platform archives for Linux, Windows (`x86_64-pc-windows-msvc`), and macOS (`arm64` / `x64`) are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
 
 ```bash
-git clone --depth 1 --branch v0.5.1 https://github.com/augmentation-ai/augmem.git && cd augmem
+git clone --depth 1 --branch v0.5.2 https://github.com/augmentation-ai/augmem.git && cd augmem
 scripts/build.sh                 # first build produces target/release/augmem
 export AUGMEM_BIN="$PWD/target/release/augmem"
 scripts/fetch-models.sh          # Linux/macOS (Windows PowerShell: .\scripts\fetch-models.ps1)
@@ -200,20 +200,20 @@ augmem --mcp --store ~/.augmem/memory.store
 
 ### Docker / OCI Container Persistence
 
-Always mount persistent storage at `/data` when running `ghcr.io/augmentation-ai/augmem` with `--rm`; without a volume or bind mount, the container's writable layer is discarded when it stops. The v0.5.1 MCP Registry manifest declares a named volume by default, bundles `adapters/augmem-t11-adapter.safetensors` alongside `/usr/local/bin/augmem`, includes `git` for `sync-repo`, and ships the 12 clean-room playbooks under `/usr/share/augmem/skills/`. For direct Docker runs, specify the mount explicitly.
+Always mount persistent storage at `/data` when running `ghcr.io/augmentation-ai/augmem` with `--rm`; without a volume or bind mount, the container's writable layer is discarded when it stops. The v0.5.2 MCP Registry manifest declares a named volume by default, bundles `adapters/augmem-t11-adapter.safetensors` alongside `/usr/local/bin/augmem`, includes `git` for `sync-repo`, and ships the 12 clean-room playbooks under `/usr/share/augmem/skills/`. For direct Docker runs, specify the mount explicitly.
 
 ```bash
 # Use the default named volume
 docker run -i --rm \
   --mount type=volume,src=augmem-data,dst=/data \
-  ghcr.io/augmentation-ai/augmem:0.5.1 --store /data/memory.store
+  ghcr.io/augmentation-ai/augmem:0.5.2 --store /data/memory.store
 
 # Linux host bind mount: match your host UID so uid 1000 does not hit EACCES against uid 10001
 mkdir -p ~/.augmem && chmod 700 ~/.augmem
 docker run -i --rm \
   --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$HOME/.augmem,dst=/data" \
-  ghcr.io/augmentation-ai/augmem:0.5.1 --store /data/memory.store
+  ghcr.io/augmentation-ai/augmem:0.5.2 --store /data/memory.store
 ```
 
 If you prefer keeping the default container user (`10001:10001`) with a host directory, point `--mount` at a dedicated `0700` folder recursively owned by `10001:10001` (`sudo chown -R 10001:10001 /path/to/augmem-data`, including existing `memory.store/store.mdbx`). Never run the container as `root` (`uid 0`).
@@ -330,7 +330,7 @@ scripts/build.sh
 scripts/test.sh
 ```
 
-Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), [v0.3.1](RELEASE-NOTES-v0.3.1.md), [v0.3.2](RELEASE-NOTES-v0.3.2.md), [v0.4.0](RELEASE-NOTES-v0.4.0.md), [v0.5.0](RELEASE-NOTES-v0.5.0.md), [v0.5.1](RELEASE-NOTES-v0.5.1.md) and [CHANGELOG.md](CHANGELOG.md).
+Contributions need a Developer Certificate of Origin sign-off on every commit (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Release notes: [v0.1.0](RELEASE-NOTES-v0.1.0.md), [v0.2.0](RELEASE-NOTES-v0.2.0.md), [v0.3.0](RELEASE-NOTES-v0.3.0.md), [v0.3.1](RELEASE-NOTES-v0.3.1.md), [v0.3.2](RELEASE-NOTES-v0.3.2.md), [v0.4.0](RELEASE-NOTES-v0.4.0.md), [v0.5.0](RELEASE-NOTES-v0.5.0.md), [v0.5.1](RELEASE-NOTES-v0.5.1.md), [v0.5.2](RELEASE-NOTES-v0.5.2.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Privacy
 

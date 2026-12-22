@@ -263,6 +263,10 @@ fn urlenc(s: &str) -> String {
 
 fn http_get(port: u16, path: &str, timeout_s: u64) -> Result<serde_json::Value, String> {
     use std::io::{Read, Write};
+    const MAX_TUNER_HTTP_BYTES: u64 = 16 * 1024 * 1024;
+    if !path.starts_with('/') || path.bytes().any(|b| b < 0x20 || b == 0x7f || b == b' ') {
+        return Err("invalid HTTP request path".to_string());
+    }
     let mut st = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     st.set_read_timeout(Some(std::time::Duration::from_secs(timeout_s)))
         .ok();
@@ -272,7 +276,12 @@ fn http_get(port: u16, path: &str, timeout_s: u64) -> Result<serde_json::Value, 
     )
     .map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
-    st.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    st.take(MAX_TUNER_HTTP_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_TUNER_HTTP_BYTES {
+        return Err("HTTP response exceeds 16 MiB limit".to_string());
+    }
     let i = buf
         .windows(4)
         .position(|w| w == b"\r\n\r\n")

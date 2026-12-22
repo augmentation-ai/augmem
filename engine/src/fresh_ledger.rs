@@ -212,7 +212,12 @@ pub(super) fn freshness_json(
 fn min_stamp_cap_ms() -> u64 {
     std::env::var("SUBSTRATE_MIN_STAMP_WAIT_MS")
         .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
+        .and_then(|v| {
+            let t = v.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<u64>().ok())
+                .flatten()
+        })
         .unwrap_or(1500)
         .min(30_000)
 }
@@ -332,7 +337,12 @@ pub(super) fn fresh_pump_ms() -> u64 {
     }
     std::env::var("SUBSTRATE_FRESH_SUPERVISOR_MS")
         .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
+        .and_then(|v| {
+            let t = v.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<u64>().ok())
+                .flatten()
+        })
         .map(|v| if v == 0 { 0 } else { v.clamp(100, 60_000) })
         .unwrap_or(1000)
 }
@@ -341,7 +351,12 @@ fn rebuild_min_interval() -> Duration {
     Duration::from_secs(
         std::env::var("SUBSTRATE_FRESH_REBUILD_MIN_S")
             .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
+            .and_then(|v| {
+                let t = v.trim_matches(|c| c == ' ' || c == '\t');
+                (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| t.parse::<u64>().ok())
+                    .flatten()
+            })
             .unwrap_or(60),
     )
 }
@@ -439,9 +454,15 @@ pub(super) fn freshness_route(
     let (mut min_stamp, mut wait_ms) = (None::<u64>, None::<u64>);
     for pair in raw.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or(("", ""));
+        let parse_strict_u64 = |s: &str| {
+            let t = s.trim_matches(|c| c == ' ' || c == '\t');
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<u64>().ok())
+                .flatten()
+        };
         match k {
-            "min_stamp" => min_stamp = v.trim().parse::<u64>().ok(),
-            "wait_ms" => wait_ms = v.trim().parse::<u64>().ok(),
+            "min_stamp" => min_stamp = parse_strict_u64(v),
+            "wait_ms" => wait_ms = parse_strict_u64(v),
             _ => {}
         }
     }

@@ -10,10 +10,18 @@ use serde_json::{json, Value};
 
 pub const STATS_VERSION: &str = "scripted-tools/1";
 
-fn stats_family(name: &str) -> &'static str {
+pub(crate) fn canonical_op_name(name: &str) -> &str {
     match name {
+        "wave_hardener" => "wave_guard",
+        _ => name,
+    }
+}
+
+fn stats_family(name: &str) -> &'static str {
+    match canonical_op_name(name) {
         "falsify" | "autopsy" | "paired_delta" | "ab_ci" | "mde" => "stats",
         "calibrated_verdict" => "judge",
+        "wave_guard" => "safety",
         _ => "curation",
     }
 }
@@ -92,6 +100,7 @@ pub fn run(name: &str, args: &Value, who: &Caller, ctx: &Ctx) -> Result<OpRun, O
     if ops::spec(name).is_some() {
         return ops::run(name, args, who);
     }
+    let name = canonical_op_name(name);
     let reg = Registry::standard();
     let tool = reg.get(name).ok_or_else(|| {
         OpErr::Unknown(format!(
@@ -139,8 +148,10 @@ pub fn run(name: &str, args: &Value, who: &Caller, ctx: &Ctx) -> Result<OpRun, O
 /// A one-word verdict for the tools that have one (the plugin saves it with the finding); None for pure measurements.
 pub fn verdict_of(op: &str, r: &Value) -> Option<String> {
     let s = |v: &Value| v.as_str().map(String::from);
-    match op {
-        "falsify" | "judgecal" | "calibrated_verdict" | "debug.replay" => s(&r["verdict"]),
+    match canonical_op_name(op) {
+        "falsify" | "judgecal" | "calibrated_verdict" | "debug.replay" | "wave_guard" => {
+            s(&r["verdict"])
+        }
         "debug.autopsy" => s(&r["primary_cause"]),
         "debug.diagnose" => s(&r["top_cause"]),
         "paired_delta" => Some(
@@ -174,7 +185,7 @@ mod tests {
     #[test]
     fn one_catalog_lists_every_tool_once() {
         let n = names();
-        assert_eq!(n.len(), 22, "{n:?}");
+        assert_eq!(n.len(), 23, "{n:?}");
         let set: std::collections::BTreeSet<&String> = n.iter().collect();
         assert_eq!(set.len(), n.len());
         for want in [
@@ -187,12 +198,13 @@ mod tests {
             "mde",
             "calibrated_verdict",
             "forge_suggest",
+            "wave_guard",
             "judgecal",
         ] {
             assert!(n.iter().any(|x| x == want), "{want}");
         }
-        assert_eq!(list().as_array().unwrap().len(), 22);
-        assert_eq!(describe().as_array().unwrap().len(), 22);
+        assert_eq!(list().as_array().unwrap().len(), 23);
+        assert_eq!(describe().as_array().unwrap().len(), 23);
         assert!(names().iter().all(|n| schema(n).is_some()));
     }
     #[test]
