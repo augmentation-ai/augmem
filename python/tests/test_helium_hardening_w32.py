@@ -91,11 +91,18 @@ class HeliumHardeningW32Tests(unittest.TestCase):
             real_bin.chmod(0o755)
             sym_bin = root / "sym_augmem"
             sym_bin.symlink_to(real_bin)
+            orig_exec_reg = client._is_executable_regular
             with mock.patch.object(client, "__file__", str(fake_file)):
-                with mock.patch.dict(os.environ, {}, clear=True):
-                    with mock.patch.object(client.shutil, "which", return_value=str(sym_bin)):
-                        with self.assertRaises(EngineError):
-                            client._find_binary()
+                with mock.patch.object(client.sys, "prefix", str(root / "no-venv")):
+                    with mock.patch.object(
+                        client,
+                        "_is_executable_regular",
+                        side_effect=lambda p: orig_exec_reg(p) if str(p).startswith(str(root)) else False,
+                    ):
+                        with mock.patch.dict(os.environ, {}, clear=True):
+                            with mock.patch.object(client.shutil, "which", return_value=str(sym_bin)):
+                                with self.assertRaises(EngineError):
+                                    client._find_binary()
 
     # AUGMEM-PY-W32-06: build-platform-wheel _ver_key validates tuple arity, types, and range.
     def test_w32_06_wheel_ver_key_validation(self) -> None:

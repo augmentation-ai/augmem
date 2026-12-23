@@ -89,12 +89,19 @@ class HeliumHardeningW4Tests(unittest.TestCase):
             root = Path(td)
             fake_dir = root / "target" / "release" / ("augmem.exe" if os.name == "nt" else "augmem")
             fake_dir.mkdir(parents=True)
+            orig_exec_reg = client._is_executable_regular
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("AUGMEM_BIN", None)
-                with mock.patch.object(client.shutil, "which", return_value=None):
-                    with mock.patch.object(client, "__file__", str(root / "src" / "augmem" / "client.py")):
-                        with self.assertRaises(EngineError):
-                            client._find_binary()
+                with mock.patch.object(client.sys, "prefix", str(root / "no-venv")):
+                    with mock.patch.object(
+                        client,
+                        "_is_executable_regular",
+                        side_effect=lambda p: orig_exec_reg(p) if str(p).startswith(str(root)) else False,
+                    ):
+                        with mock.patch.object(client.shutil, "which", return_value=None):
+                            with mock.patch.object(client, "__file__", str(root / "src" / "augmem" / "client.py")):
+                                with self.assertRaises(EngineError):
+                                    client._find_binary()
 
     # AUGMEM-PY-W4-04: Symlink meta directory rejected in Memory.__init__ & strict 0o700 enforced.
     def test_w4_04_memory_init_rejects_symlink_meta_dir(self) -> None:
