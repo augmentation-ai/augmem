@@ -1,4 +1,4 @@
-# Integrating `augmem` with MCP Clients (v0.5.2)
+# Integrating `augmem` with MCP Clients (v0.5.3)
 
 `augmem` speaks native Model Context Protocol (MCP) over `stdio` (`2025-06-18`) with a single local binary (`augmem --mcp --store ~/.augmem/memory.store`) and exposes 15 built-in tools: core memory (`memory_context`, `memory_query`, `memory_open`, `memory_save`), governance & session bootstrap (`memory_bootstrap`, `memory_decide`, `memory_pin`, `memory_board`, `memory_upkeep`, `memory_dm`, `memory_handoff`, `memory_rate`), repo wiki-in-memory (`memory_sync_repo`), and 22 deterministic (no model calls) scripted tools for statistics and debugging (`scripted_tools_list`, `scripted_tools_run`) — plus optional `vault_use` when `AUGVAULT_SOCKET` is configured. There is no background daemon, zero telemetry, and zero LLM calls mutating your stored records.
 
@@ -148,13 +148,13 @@ Add to Zed `settings.json` (`templates/zed.settings.json`):
 
 ## 9. Docker / OCI (MCP Registry)
 
-When running `ghcr.io/augmentation-ai/augmem` in MCP `stdio` mode, mount `/data` persistently so your memory store survives `--rm` container restarts. In v0.5.2, `server.json` declares `--mount type=volume,src={volume_name},dst=/data` (`volume_name` default `augmem-data`), the image initializes `/data` with mode `0700` for `10001:10001`, and the entrypoint refuses `uid 0` while checking `store.mdbx` permissions before launch.
+When running `ghcr.io/augmentation-ai/augmem` in MCP `stdio` mode, mount `/data` persistently so your memory store survives `--rm` container restarts. In v0.5.3, `server.json` declares `--mount type=volume,src={volume_name},dst=/data` (`volume_name` default `augmem-data`), the image initializes `/data` with mode `0700` for `10001:10001`, and the entrypoint refuses `uid 0` while checking `store.mdbx` permissions before launch.
 
 - **Named volume (recommended -- works cleanly with default `uid 10001`):**
   ```bash
   docker run -i --rm \
     --mount type=volume,src=augmem-data,dst=/data \
-    ghcr.io/augmentation-ai/augmem:0.5.2 --store /data/memory.store
+    ghcr.io/augmentation-ai/augmem:0.5.3 --store /data/memory.store
   ```
 - **Linux host bind mount (avoids `uid 1000` vs `uid 10001` `EACCES` without changing host home ownership):**
   ```bash
@@ -162,7 +162,7 @@ When running `ghcr.io/augmentation-ai/augmem` in MCP `stdio` mode, mount `/data`
   docker run -i --rm \
     --user "$(id -u):$(id -g)" \
     --mount "type=bind,src=$HOME/.augmem,dst=/data" \
-    ghcr.io/augmentation-ai/augmem:0.5.2 --store /data/memory.store
+    ghcr.io/augmentation-ai/augmem:0.5.3 --store /data/memory.store
   ```
   (Alternatively, use a dedicated directory recursively chowned with `sudo chown -R 10001:10001 /path/to/dir`.)
 

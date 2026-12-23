@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.3 - 2026-12-23
+
+Cross-platform release packaging and build fix atop the v0.5.2 hardening rollup (Waves 1-42 across `engine`, `augvault`, and `python`):
+
+- **Windows build fix (`engine/src/augmemdb.rs`):** Gate `let _ = OWNER_ONLY_DIR_MODE;` behind `#[cfg(unix)]` so `x86_64-pc-windows-msvc` compiles cleanly without undefined Unix mode constant errors.
+- **Release skill-count verification (`.github/workflows/release.yml`):** Update the release archive smoke check from 12 to 13 bundled skills to include `skills/augmem-wave-hardener/SKILL.md`.
+- **Container build diagnostics (`.github/workflows/publish-mcp.yml`):** Emit plain buildx diagnostics and structured annotations on failure while preserving digest-pinned `amd64` + `arm64` OCI builds.
+- **Includes full v0.5.2 hardening rollup:** All 42 waves of Rust + Python hardening (`57/57` Rust suites / `851,305` checks, `472/472` Python tests, `wave_guard` scripted tool, Track 4 IPC/release hardening).
+
 ## 0.5.2 - 2026-12-21
 
 ### Security and Release Hardening (Track 4)

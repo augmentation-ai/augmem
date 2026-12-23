@@ -181,7 +181,7 @@ USAGE:
   augmem init    --client claude|cursor|codex|windsurf|gemini|vscode [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]
                                                 configure MCP and rule files for supported CLI/IDE clients
 
-  v0.5.2 OPERATING LAYER (ZERO-LLM WIKI, GOVERNANCE, SELF-MAINTENANCE & TOOLS):
+  v0.5.3 OPERATING LAYER (ZERO-LLM WIKI, GOVERNANCE, SELF-MAINTENANCE & TOOLS):
   augmem sync-repo <DIR|HTTPS_URL> [--store PATH] [--project ID] [--name SLUG] [--core-only] [--git-log N] [--dry-run]
                                                 index Markdown docs (wiki/*), SKILL.md playbooks (skills/<slug>), and git log (git/*)
   augmem seed-skills [--store PATH] [--project ID]

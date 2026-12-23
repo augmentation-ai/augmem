@@ -81,6 +81,7 @@ const OWNER_ONLY_DIR_MODE: u32 = 0o700;
 /// Create a directory (and any missing parents) with owner-only `0o700`
 /// permissions on Unix. Existing directories are left untouched.
 pub(crate) fn create_dir_owner_only(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
     let _ = OWNER_ONLY_DIR_MODE;
     crate::http_auth::ensure_dir_created_0700_no_symlink_ancestors(path)
 }

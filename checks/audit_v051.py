@@ -71,7 +71,7 @@ class Release(unittest.TestCase):
     def test_install(self):
         out = subprocess.check_output(["sh", "scripts/install.sh", "--help"], text=True)
         self.assertNotIn("augnet", out)
-        self.assertIn("v0.5.2", Path("scripts/install.sh").read_text())
+        self.assertIn("v0.5.3", Path("scripts/install.sh").read_text())
         self.assertNotIn("v0.4.0-linux-x86_64.zip", Path("README.md").read_text())
 
     def test_era_board(self):
