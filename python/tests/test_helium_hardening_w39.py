@@ -151,10 +151,13 @@ class HeliumHardeningW39Tests(unittest.TestCase):
                 tf.addfile(ti, io.BytesIO(b"ok"))
 
             orig_lstat = tprm.os.lstat
+            swapped = False
 
             def _swap_after_lstat(path, *args, **kwargs):
+                nonlocal swapped
                 res = orig_lstat(path, *args, **kwargs)
-                if Path(path) == sdist and sdist.exists() and not sdist.is_symlink():
+                if not swapped and os.fspath(path) == os.fspath(sdist):
+                    swapped = True
                     sdist.unlink()
                     os.symlink(real_sdist, sdist)
                 return res

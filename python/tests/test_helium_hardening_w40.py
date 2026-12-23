@@ -176,10 +176,13 @@ class HeliumHardeningW40Tests(unittest.TestCase):
                 zf.writestr("augmem/__init__.py", "__version__ = '0.5.1'\n")
 
             orig_lstat = tprm.os.lstat
+            swapped = False
 
             def _swap_after_lstat(path, *args, **kwargs):
+                nonlocal swapped
                 res = orig_lstat(path, *args, **kwargs)
-                if Path(path) == whl and whl.exists() and not whl.is_symlink():
+                if not swapped and os.fspath(path) == os.fspath(whl):
+                    swapped = True
                     whl.unlink()
                     os.symlink(real_whl, whl)
                 return res
