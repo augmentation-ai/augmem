@@ -130,7 +130,10 @@ fn read_regular_bytes_nofollow(path: &str, what: &str, max_bytes: u64) -> Result
     for comp in std::path::Path::new(path).components() {
         cursor.push(comp.as_os_str());
         match std::fs::symlink_metadata(&cursor) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && !crate::augmemdb::is_macos_system_root_symlink(&cursor) =>
+            {
                 return Err(format!(
                     "{what} {path}: refuses symlink path component {}",
                     cursor.display()

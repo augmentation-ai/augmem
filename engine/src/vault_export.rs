@@ -1621,7 +1621,7 @@ fn ensure_non_symlink_dir_ro(dir: &Path) -> Result<(), String> {
     for comp in dir.components() {
         cursor.push(comp.as_os_str());
         let cm = std::fs::symlink_metadata(&cursor).map_err(|e| e.to_string())?;
-        if cm.file_type().is_symlink() {
+        if cm.file_type().is_symlink() && !crate::augmemdb::is_macos_system_root_symlink(&cursor) {
             return Err(format!("symlink ancestor component: {}", cursor.display()));
         }
     }

@@ -86,12 +86,43 @@ pub(crate) fn create_dir_owner_only(path: &Path) -> std::io::Result<()> {
     crate::http_auth::ensure_dir_created_0700_no_symlink_ancestors(path)
 }
 
+/// On macOS, Apple's APFS root volume defines read-only system symlinks at
+/// `/var` -> `private/var`, `/tmp` -> `private/tmp`, and `/etc` -> `private/etc`
+/// (and `$TMPDIR` lives under `/var/folders/...`). Allow only those exact
+/// top-level OS symlinks when `read_link` matches Apple's exact target; every
+/// other symlink component (including anything beneath `/var`, `/tmp`, or `/etc`)
+/// remains strictly refused.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_macos_system_root_symlink(path: &Path) -> bool {
+    const SYSTEM_LINKS: [(&str, &str, &str); 3] = [
+        ("/var", "private/var", "/private/var"),
+        ("/tmp", "private/tmp", "/private/tmp"),
+        ("/etc", "private/etc", "/private/etc"),
+    ];
+    for (link, rel_target, abs_target) in SYSTEM_LINKS {
+        if path == Path::new(link) {
+            return matches!(
+                std::fs::read_link(path).ok().as_deref(),
+                Some(target)
+                    if target == Path::new(rel_target) || target == Path::new(abs_target)
+            );
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub(crate) fn is_macos_system_root_symlink(_path: &Path) -> bool {
+    false
+}
+
 pub(crate) fn refuse_symlink_ancestors(path: &Path) -> std::io::Result<()> {
     let mut cursor = PathBuf::new();
     for comp in path.components() {
         cursor.push(comp.as_os_str());
         match std::fs::symlink_metadata(&cursor) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m) if m.file_type().is_symlink() && !is_macos_system_root_symlink(&cursor) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!(
@@ -4544,6 +4575,21 @@ mod owner_only_perm_tests {
             r3.is_err(),
             "overflow/past-i64-max extent must fail cleanly"
         );
+    }
+
+    #[test]
+    fn macos_system_root_symlink_helper_rejects_non_system_paths() {
+        assert!(!is_macos_system_root_symlink(Path::new("/var/folders/tmp")));
+        assert!(!is_macos_system_root_symlink(Path::new("/tmp/evil")));
+        assert!(!is_macos_system_root_symlink(Path::new("/etc/hosts")));
+        assert!(!is_macos_system_root_symlink(Path::new("var")));
+        assert!(!is_macos_system_root_symlink(Path::new("/Users/test")));
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(!is_macos_system_root_symlink(Path::new("/var")));
+            assert!(!is_macos_system_root_symlink(Path::new("/tmp")));
+            assert!(!is_macos_system_root_symlink(Path::new("/etc")));
+        }
     }
 }
 

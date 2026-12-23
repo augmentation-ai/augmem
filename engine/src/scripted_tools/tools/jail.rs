@@ -71,7 +71,7 @@ fn is_real_non_symlink_root(r: &Path) -> bool {
         let Ok(cm) = std::fs::symlink_metadata(&cursor) else {
             return false;
         };
-        if cm.file_type().is_symlink() {
+        if cm.file_type().is_symlink() && !crate::augmemdb::is_macos_system_root_symlink(&cursor) {
             return false;
         }
     }

@@ -1562,7 +1562,7 @@ fn verify_non_symlink_mcp_dir(p: &std::path::Path) -> Option<std::path::PathBuf>
     for comp in p.components() {
         cursor.push(comp.as_os_str());
         let cm = std::fs::symlink_metadata(&cursor).ok()?;
-        if cm.file_type().is_symlink() {
+        if cm.file_type().is_symlink() && !crate::augmemdb::is_macos_system_root_symlink(&cursor) {
             return None;
         }
     }

@@ -84,8 +84,8 @@ class SecT4HardeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             dist = Path(td) / "dist"
             dist.mkdir()
-            wheel = dist / "augmem-0.5.3-py3-none-any.whl"
-            sdist = dist / "augmem-0.5.3.tar.gz"
+            wheel = dist / "augmem-0.5.4-py3-none-any.whl"
+            sdist = dist / "augmem-0.5.4.tar.gz"
             wheel.write_bytes(b"fake-wheel-bytes")
             sdist.write_bytes(b"fake-sdist-bytes")
             good_w = _sha256_file(wheel)
@@ -94,7 +94,7 @@ class SecT4HardeningTests(unittest.TestCase):
             ok = subprocess.run(
                 ["bash", "-c", check_script],
                 cwd=td,
-                env={"PATH": os.environ["PATH"], "TAG": "v0.5.3", "WHEEL_SHA256": good_w, "SDIST_SHA256": good_s},
+                env={"PATH": os.environ["PATH"], "TAG": "v0.5.4", "WHEEL_SHA256": good_w, "SDIST_SHA256": good_s},
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -113,7 +113,7 @@ class SecT4HardeningTests(unittest.TestCase):
                 res = subprocess.run(
                     ["bash", "-c", check_script],
                     cwd=td,
-                    env={"PATH": os.environ["PATH"], "TAG": "v0.5.3", "WHEEL_SHA256": w_sha, "SDIST_SHA256": s_sha},
+                    env={"PATH": os.environ["PATH"], "TAG": "v0.5.4", "WHEEL_SHA256": w_sha, "SDIST_SHA256": s_sha},
                     capture_output=True,
                     text=True,
                     timeout=10,
@@ -272,7 +272,7 @@ class SecT4HardeningTests(unittest.TestCase):
 
         # publish job uses exact tag match, not startsWith().
         self.assertNotIn("startsWith(github.ref, 'refs/tags/v')", wf)
-        self.assertIn("if: github.ref == 'refs/tags/v0.5.3'", wf)
+        self.assertIn("if: github.ref == 'refs/tags/v0.5.4'", wf)
 
 
 if __name__ == "__main__":

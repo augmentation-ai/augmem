@@ -42,7 +42,10 @@ fn safe_lab_path(path: &Path, existing: bool) -> Result<PathBuf> {
     for part in path.components() {
         prefix.push(part.as_os_str());
         match fs::symlink_metadata(&prefix) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta)
+                if meta.file_type().is_symlink()
+                    && !crate::augmemdb::is_macos_system_root_symlink(&prefix) =>
+            {
                 return Err("symlink paths are refused".into())
             }
             Ok(_) => (),

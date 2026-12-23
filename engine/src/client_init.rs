@@ -101,6 +101,9 @@ fn ensure_path_no_symlink_ancestors(path: &Path) -> Result<(), String> {
     let mut cur = PathBuf::new();
     for comp in path.components() {
         cur.push(comp.as_os_str());
+        if crate::augmemdb::is_macos_system_root_symlink(&cur) {
+            continue;
+        }
         ensure_not_symlink(&cur)?;
     }
     Ok(())

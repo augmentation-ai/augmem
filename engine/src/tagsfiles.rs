@@ -313,7 +313,10 @@ pub fn ingest_file_manifest(store: &mut Store, path: &Path, now: i64) -> Result<
     for comp in path.components() {
         cursor.push(comp.as_os_str());
         match std::fs::symlink_metadata(&cursor) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && !crate::augmemdb::is_macos_system_root_symlink(&cursor) =>
+            {
                 return Err(format!(
                     "refusing symlink path component: {}",
                     cursor.display()

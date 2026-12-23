@@ -895,7 +895,10 @@ impl Store {
         for comp in dir.components() {
             cursor.push(comp.as_os_str());
             match std::fs::symlink_metadata(&cursor) {
-                Ok(m) if m.file_type().is_symlink() => {
+                Ok(m)
+                    if m.file_type().is_symlink()
+                        && !crate::augmemdb::is_macos_system_root_symlink(&cursor) =>
+                {
                     return Err(StoreError::Backend(format!(
                         "refusing symlink ancestor in store path: {}",
                         cursor.display()

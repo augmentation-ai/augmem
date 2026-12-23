@@ -2361,7 +2361,10 @@ pub(crate) fn safe_wipe_lab_dir(path: &Path) -> Result<()> {
         }
         prefix.push(comp.as_os_str());
         match std::fs::symlink_metadata(&prefix) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && !crate::augmemdb::is_macos_system_root_symlink(&prefix) =>
+            {
                 return Err(StoreError::Backend(format!(
                     "REFUSING to wipe '{s}': path traverses a symlink at '{}'",
                     prefix.display()

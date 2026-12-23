@@ -515,7 +515,10 @@ impl DeadManLock {
         for comp in device_key_path.components() {
             cursor.push(comp.as_os_str());
             match fs::symlink_metadata(&cursor) {
-                Ok(m) if m.file_type().is_symlink() => {
+                Ok(m)
+                    if m.file_type().is_symlink()
+                        && !crate::db::is_macos_system_root_symlink(&cursor) =>
+                {
                     return Err(VaultError::SymlinkRefused(cursor.display().to_string()));
                 }
                 Ok(_) => {}

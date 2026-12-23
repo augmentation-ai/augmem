@@ -405,7 +405,10 @@ pub fn load_sidecar_nofollow(path: &std::path::Path) -> Result<Sidecar, String> 
     for comp in path.components() {
         cursor.push(comp.as_os_str());
         match std::fs::symlink_metadata(&cursor) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && !crate::augmemdb::is_macos_system_root_symlink(&cursor) =>
+            {
                 return Err(format!(
                     "clause sidecar refuses symlink path component: {}",
                     cursor.display()

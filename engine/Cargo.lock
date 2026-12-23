@@ -68,7 +68,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "augmem"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "anyhow",
  "argon2",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "augvault"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "argon2",
  "blake3",

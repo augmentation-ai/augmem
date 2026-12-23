@@ -470,12 +470,19 @@ pub fn ensure_parent_dir_0700(file_path: &Path) -> Result<(), VaultError> {
         probe = up.to_path_buf();
     }
     if !probe.as_os_str().is_empty() {
+        let allow_sys_root = is_macos_system_root_symlink(&probe);
         let ameta = fs::symlink_metadata(&probe)
             .map_err(|e| VaultError::Io(format!("stat dir {}: {e}", probe.display())))?;
-        if ameta.file_type().is_symlink() {
+        if ameta.file_type().is_symlink() && !allow_sys_root {
             return Err(VaultError::SymlinkRefused(probe.display().to_string()));
         }
-        if !ameta.file_type().is_dir() {
+        let dir_meta = if allow_sys_root {
+            fs::metadata(&probe)
+                .map_err(|e| VaultError::Io(format!("stat dir {}: {e}", probe.display())))?
+        } else {
+            ameta
+        };
+        if !dir_meta.file_type().is_dir() {
             return Err(VaultError::InvalidInput(format!(
                 "expected directory: {}",
                 probe.display()
@@ -483,9 +490,14 @@ pub fn ensure_parent_dir_0700(file_path: &Path) -> Result<(), VaultError> {
         }
         #[cfg(unix)]
         {
+            let flags = if allow_sys_root {
+                libc::O_DIRECTORY
+            } else {
+                libc::O_DIRECTORY | libc::O_NOFOLLOW
+            };
             OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .custom_flags(flags)
                 .open(&probe)
                 .map_err(|e| VaultError::Io(format!("open dir {}: {e}", probe.display())))?;
         }
@@ -517,12 +529,43 @@ pub fn verify_parent_dir_0700(file_path: &Path) -> Result<(), VaultError> {
     verify_dir_0700(parent)
 }
 
+/// On macOS, Apple's APFS root volume defines read-only system symlinks at
+/// `/var` -> `private/var`, `/tmp` -> `private/tmp`, and `/etc` -> `private/etc`
+/// (and `$TMPDIR` lives under `/var/folders/...`). Allow only those exact
+/// top-level OS symlinks when `read_link` matches Apple's exact target; every
+/// other symlink component (including anything beneath `/var`, `/tmp`, or `/etc`)
+/// remains strictly refused.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_macos_system_root_symlink(path: &Path) -> bool {
+    const SYSTEM_LINKS: [(&str, &str, &str); 3] = [
+        ("/var", "private/var", "/private/var"),
+        ("/tmp", "private/tmp", "/private/tmp"),
+        ("/etc", "private/etc", "/private/etc"),
+    ];
+    for (link, rel_target, abs_target) in SYSTEM_LINKS {
+        if path == Path::new(link) {
+            return matches!(
+                std::fs::read_link(path).ok().as_deref(),
+                Some(target)
+                    if target == Path::new(rel_target) || target == Path::new(abs_target)
+            );
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub(crate) fn is_macos_system_root_symlink(_path: &Path) -> bool {
+    false
+}
+
 fn reject_symlink_ancestors(dir: &Path) -> Result<(), VaultError> {
     let mut cursor = PathBuf::new();
     for comp in dir.components() {
         cursor.push(comp.as_os_str());
         match fs::symlink_metadata(&cursor) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m) if m.file_type().is_symlink() && !is_macos_system_root_symlink(&cursor) => {
                 return Err(VaultError::SymlinkRefused(cursor.display().to_string()));
             }
             Ok(_) => {}

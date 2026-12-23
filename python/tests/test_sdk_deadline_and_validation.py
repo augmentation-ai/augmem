@@ -88,7 +88,7 @@ class TestStartupDeadlineAndSearchValidation(unittest.TestCase):
                 '    fh.write(f"{os.getpid()} {cmd}\\n")',
                 '    fh.flush()',
                 'if cmd == "--version":',
-                '    print("augmem 0.5.3")',
+                '    print("augmem 0.5.4")',
                 '    sys.exit(0)',
                 'if cmd == "nomic-profile":',
                 '    out = sys.argv[sys.argv.index("--out") + 1]',

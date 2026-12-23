@@ -217,7 +217,7 @@ class HeliumHardeningW21Tests(unittest.TestCase):
         s_ok = _parse(b"Metadata-Version: 2.1\nName: AugMem\nVersion: 0.5.1\n\n")
         self.assertEqual(trm._check_meta_identity_parity(w_ok, s_ok, "w.whl", "s.tar.gz"), [])
 
-        w_bad_ver = _parse(b"Metadata-Version: 2.1\nName: augmem\nVersion: 0.5.3\n\n")
+        w_bad_ver = _parse(b"Metadata-Version: 2.1\nName: augmem\nVersion: 0.5.4\n\n")
         self.assertTrue(trm._check_meta_identity_parity(w_bad_ver, s_ok, "w.whl", "s.tar.gz"))
 
         w_bad_name = _parse(b"Metadata-Version: 2.1\nName: other\nVersion: 0.5.1\n\n")

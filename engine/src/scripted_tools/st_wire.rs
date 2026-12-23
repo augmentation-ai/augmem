@@ -133,7 +133,9 @@ pub fn read_in_root(root: &Path, rel: &str) -> Result<String, String> {
     for comp in root.components() {
         root_cursor.push(comp.as_os_str());
         let rm = std::fs::symlink_metadata(&root_cursor).map_err(|e| format!("root: {e}"))?;
-        if rm.file_type().is_symlink() {
+        if rm.file_type().is_symlink()
+            && !crate::augmemdb::is_macos_system_root_symlink(&root_cursor)
+        {
             return Err("--root must not traverse symlink directories".into());
         }
     }
