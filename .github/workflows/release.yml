@@ -31,7 +31,7 @@ jobs:
       - name: Build and verify the release pair before any artifact upload
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.5.2 ]]
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.5.3 ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           if [[ ! "${WHEEL_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
             echo "error: WHEEL_SHA256 must be 64 lowercase hex characters" >&2
@@ -205,7 +205,7 @@ jobs:
           python3 scripts/smoke-release-bin.py --dir "${VERIFY}" --bin "${BIN_NAME}" --expect-version "${TAG}"
           printf '%s  %s\n' 'f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e' "${VERIFY}/adapters/augmem-t11-adapter.safetensors" | shasum -a 256 -c -
           skill_count="$(find "${VERIFY}/skills" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l | tr -d ' ')"
-          [ "${skill_count}" -eq 12 ] || { echo "expected 12 bundled skills, found ${skill_count}" >&2; exit 1; }
+          [ "${skill_count}" -eq 13 ] || { echo "expected 13 bundled skills, found ${skill_count}" >&2; exit 1; }
 
       - name: Check the glibc floor (Linux)
         if: runner.os == 'Linux'
@@ -240,7 +240,7 @@ jobs:
           $AdapterHash = (Get-FileHash -Algorithm SHA256 (Join-Path $Verify "adapters/augmem-t11-adapter.safetensors")).Hash.ToLower()
           if ($AdapterHash -ne "f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e") { throw "adapter hash mismatch: $AdapterHash" }
           $SkillCount = (Get-ChildItem -Path (Join-Path $Verify "skills") -Filter "SKILL.md" -Recurse).Count
-          if ($SkillCount -ne 12) { throw "expected 12 bundled skills, found $SkillCount" }
+          if ($SkillCount -ne 13) { throw "expected 13 bundled skills, found $SkillCount" }
 
       - name: Upload release artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -316,7 +316,7 @@ jobs:
   publish:
     name: Create GitHub Release
     needs: [build, sdk, smoke]
-    if: github.ref == 'refs/tags/v0.5.2'
+    if: github.ref == 'refs/tags/v0.5.3'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
