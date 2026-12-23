@@ -22,10 +22,13 @@ mod unix_tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "augvault-ipc-cli-harden-{tag}-{}-{id}",
-                std::process::id()
-            ));
+            let leaf = format!("av-c-{tag}-{}-{id}", std::process::id());
+            let cand = std::env::temp_dir().join(&leaf);
+            let path = if cand.join("augvault.sock").as_os_str().len() <= 102 {
+                cand
+            } else {
+                PathBuf::from("/tmp").join(&leaf)
+            };
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).expect("mkdir temp dir");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod 0700");

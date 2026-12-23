@@ -64,7 +64,8 @@ fn u64_key(id: u64) -> Vec<u8> {
 
 fn key_u64(b: &[u8]) -> u64 {
     let mut a = [0u8; 8];
-    a.copy_from_slice(&b[..8.min(b.len())]);
+    let n = 8.min(b.len());
+    a[..n].copy_from_slice(&b[..n]);
     u64::from_le_bytes(a)
 }
 
@@ -306,13 +307,52 @@ fn decode_tags(b: &[u8]) -> Vec<String> {
 /// path), and a path whose bytes changed moves its occurrence row to the new asset, leaving the old
 /// manifest honestly occurrence-free.
 pub fn ingest_file_manifest(store: &mut Store, path: &Path, now: i64) -> Result<u64, String> {
+    use std::io::Read;
+    const MAX_INGEST_FILE_BYTES: u64 = 64 * 1024 * 1024;
+    let mut cursor = std::path::PathBuf::new();
+    for comp in path.components() {
+        cursor.push(comp.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!(
+                    "refusing symlink path component: {}",
+                    cursor.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => return Err(format!("open: {e}")),
+        }
+    }
     store.ensure_table("files").map_err(|e| e.to_string())?;
     store.ensure_table(FILE_OCC).map_err(|e| e.to_string())?;
-    let meta = std::fs::metadata(path).map_err(|e| format!("stat: {e}"))?;
-    if !meta.is_file() {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| format!("open: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("stat: {e}"))?;
+    if !meta.file_type().is_file() {
         return Err(format!("not a file: {}", path.display()));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("read: {e}"))?;
+    if meta.len() > MAX_INGEST_FILE_BYTES {
+        return Err(format!(
+            "file exceeds {MAX_INGEST_FILE_BYTES} byte ingest cap: {}",
+            path.display()
+        ));
+    }
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(1024 * 1024));
+    file.take(MAX_INGEST_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read: {e}"))?;
+    if bytes.len() as u64 > MAX_INGEST_FILE_BYTES {
+        return Err(format!(
+            "file grew past {MAX_INGEST_FILE_BYTES} byte ingest cap: {}",
+            path.display()
+        ));
+    }
     // blake3 from the envelope module (one hasher for the whole engine)
     let mut hasher = blake3::Hasher::new();
     hasher.update(&bytes);
@@ -591,5 +631,12 @@ mod tests {
         std::fs::write(&p2, b"different bytes now").unwrap();
         let m3 = ingest_file_manifest(&mut st, &p2, now).unwrap();
         assert_ne!(m1, m3);
+    }
+
+    #[test]
+    fn hw14_01_key_u64_short_slice_does_not_panic() {
+        assert_eq!(key_u64(&[]), 0);
+        assert_eq!(key_u64(&[0x34, 0x12]), 0x1234);
+        assert_eq!(key_u64(&42u64.to_le_bytes()), 42);
     }
 }

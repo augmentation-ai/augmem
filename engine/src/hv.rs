@@ -525,25 +525,27 @@ pub fn grade_capacity(codebook: &[Hypervector], n_bundled: usize, trials: usize)
     let dim = codebook.first().map(|h| h.dim()).unwrap_or(0);
     let mut hits = 0usize;
     let mut total = 0usize;
-    for t in 0..trials {
-        let idx: Vec<usize> = (0..n_bundled)
-            .map(|k| (t * 7919 + k * 104_729) % cb.max(1))
-            .collect();
-        let refs: Vec<&Hypervector> = idx.iter().map(|&i| &codebook[i]).collect();
-        let bundled = Hypervector::bundle(&refs);
-        // Top-N by similarity against the whole codebook.
-        let mut scored: Vec<(usize, f64)> = codebook
-            .iter()
-            .enumerate()
-            .map(|(i, h)| (i, bundled.similarity(h)))
-            .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let top: Vec<usize> = scored.iter().take(n_bundled).map(|(i, _)| *i).collect();
-        for i in &idx {
-            if top.contains(i) {
-                hits += 1;
+    if cb > 0 && n_bundled > 0 {
+        for t in 0..trials {
+            let idx: Vec<usize> = (0..n_bundled)
+                .map(|k| (t * 7919 + k * 104_729) % cb)
+                .collect();
+            let refs: Vec<&Hypervector> = idx.iter().map(|&i| &codebook[i]).collect();
+            let bundled = Hypervector::bundle(&refs);
+            // Top-N by similarity against the whole codebook.
+            let mut scored: Vec<(usize, f64)> = codebook
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (i, bundled.similarity(h)))
+                .collect();
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            let top: Vec<usize> = scored.iter().take(n_bundled).map(|(i, _)| *i).collect();
+            for i in &idx {
+                if top.contains(i) {
+                    hits += 1;
+                }
+                total += 1;
             }
-            total += 1;
         }
     }
     CapacityReport {

@@ -14,6 +14,7 @@ pub mod paired_delta;
 pub mod rng;
 pub mod stats;
 pub mod tool;
+pub mod wave_guard;
 
 pub use tool::{Ctx, Guard, Guards, Registry, ScriptedTool, ToolError};
 
@@ -27,5 +28,6 @@ pub fn all_tools() -> Vec<Box<dyn ScriptedTool>> {
         Box::new(mde::Mde),
         Box::new(kev::CalibratedVerdict),
         Box::new(forge::ForgeSuggest),
+        Box::new(wave_guard::WaveGuard),
     ]
 }

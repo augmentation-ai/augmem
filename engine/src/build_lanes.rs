@@ -155,7 +155,12 @@ pub fn s1_resolve_th(inp: &S1Input, minhash_threshold: f64) -> S1Plan {
             scored.push((j, id.clone(), true));
         }
     }
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.sort_by(|a, b| match (a.0.is_finite(), b.0.is_finite()) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => a.1.cmp(&b.1),
+        (true, true) => b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)),
+    });
     // unique-best only: strictly better than the runner-up.
     if scored.len() == 1 {
         let s = scored.remove(0);
@@ -221,7 +226,7 @@ pub fn s3_screen(content: &str, deny: &[String], known_secrets: &[String]) -> S3
     }
     // 3. known-value fail-closed (ScreenUnavailable doctrine).
     for k in known_secrets {
-        if content.contains(k) {
+        if !k.is_empty() && content.contains(k) {
             return S3Verdict::Refuse("known secret value".to_string());
         }
     }

@@ -117,6 +117,46 @@ pub struct StoreGuard {
 /// Refuse unless nobody else holds `store.mdbx`. Returns the guard (shared
 /// flock kept for the scan's duration).
 pub fn preflight(store_dir: &Path) -> Result<(StoreGuard, PathBuf), CensusError> {
+    let mut cursor = PathBuf::new();
+    for comp in store_dir.components() {
+        cursor.push(comp.as_os_str());
+        let cm = std::fs::symlink_metadata(&cursor).map_err(|e| {
+            CensusError::Refused(format!("{} cannot inspect ancestor: {e}", cursor.display()))
+        })?;
+        if cm.file_type().is_symlink() {
+            return Err(CensusError::Refused(format!(
+                "{} traverses symlink component {}",
+                store_dir.display(),
+                cursor.display()
+            )));
+        }
+    }
+    let dir_meta = std::fs::symlink_metadata(store_dir).map_err(|e| {
+        CensusError::Refused(format!(
+            "{} is not a real store directory: {e}",
+            store_dir.display()
+        ))
+    })?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(CensusError::Refused(format!(
+            "{} is a symlink or not a directory",
+            store_dir.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(store_dir)
+            .map_err(|e| {
+                CensusError::Refused(format!(
+                    "{} could not be opened as non-symlink directory: {e}",
+                    store_dir.display()
+                ))
+            })?;
+    }
     let file_path = store_dir.join("store.mdbx");
     let meta = std::fs::symlink_metadata(&file_path).map_err(|e| {
         CensusError::Refused(format!(
@@ -124,9 +164,9 @@ pub fn preflight(store_dir: &Path) -> Result<(StoreGuard, PathBuf), CensusError>
             store_dir.display()
         ))
     })?;
-    if !meta.is_file() && !meta.file_type().is_symlink() {
+    if !meta.file_type().is_file() {
         return Err(CensusError::Refused(format!(
-            "{} is not a regular file",
+            "{} is not a regular non-symlink file",
             file_path.display()
         )));
     }
@@ -161,10 +201,25 @@ pub fn preflight(store_dir: &Path) -> Result<(StoreGuard, PathBuf), CensusError>
 
 /// Shared non-blocking flock on a read-only fd; refused if anyone holds it.
 fn try_shared_flock(canon: &Path) -> Result<std::fs::File, CensusError> {
-    let f = std::fs::OpenOptions::new()
-        .read(true)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts
         .open(canon)
         .map_err(|e| CensusError::Failed(format!("open {}: {e}", canon.display())))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| CensusError::Failed(format!("stat {}: {e}", canon.display())))?;
+    if !meta.file_type().is_file() {
+        return Err(CensusError::Refused(format!(
+            "refusing non-regular store path {}",
+            canon.display()
+        )));
+    }
     #[cfg(unix)]
     {
         // SAFETY: flock on a valid owned fd; no memory touched.
@@ -490,7 +545,20 @@ impl Sha256 {
 }
 
 fn file_sha256(path: &Path) -> std::io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut f = opts.open(path)?;
+    if !f.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -507,15 +575,23 @@ fn file_sha256(path: &Path) -> std::io::Result<String> {
 pub fn run(store_dir: &Path, opts: &Opts) -> Result<Value, CensusError> {
     let t0 = std::time::Instant::now();
     let (guard, canon) = preflight(store_dir)?;
-    let file_len = std::fs::metadata(&canon)
-        .map_err(|e| CensusError::Failed(e.to_string()))?
-        .len();
+    let meta0 = guard
+        ._file
+        .metadata()
+        .map_err(|e| CensusError::Failed(e.to_string()))?;
+    if !meta0.file_type().is_file() {
+        return Err(CensusError::Refused(format!(
+            "refusing non-regular store path {}",
+            canon.display()
+        )));
+    }
+    let file_len = meta0.len();
     let db = AugmemDb::open_readonly(&canon)
         .map_err(|e| CensusError::Refused(format!("read-only open of {}: {e}", canon.display())))?;
     let node_rows = db.count_of("nodes");
 
     let mut recs: Vec<Rec> = Vec::new();
-    recs.reserve_exact(node_rows.min(1 << 28) as usize);
+    recs.reserve_exact(node_rows.min(1 << 16) as usize);
     let mut visited = 0u64;
     let mut skipped_chunks = 0u64;
     let mut skipped_not_live = 0u64;
@@ -611,7 +687,11 @@ pub fn run(store_dir: &Path, opts: &Opts) -> Result<Value, CensusError> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // The file must not have grown while we scanned.
-    let file_len_after = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
+    let file_len_after = std::fs::symlink_metadata(&canon)
+        .ok()
+        .filter(|m| m.file_type().is_file())
+        .map(|m| m.len())
+        .unwrap_or(0);
 
     // --list-undecodable: attribute every skipped dir entry.
     // Runs AFTER the scan+hash so the probe never slows the census; decode

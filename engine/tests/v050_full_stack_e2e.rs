@@ -313,7 +313,7 @@ fn cli_full_stack_sync_repo_governance_board_compact_and_scripted_tools() {
         .unwrap();
     assert!(tools_list.status.success());
     let tools: Value = serde_json::from_slice(&tools_list.stdout).unwrap();
-    assert_eq!(tools.as_array().unwrap().len(), 22);
+    assert_eq!(tools.as_array().unwrap().len(), 23);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -489,7 +489,7 @@ fn mcp_full_stack_tools_governance_wiki_and_scripted_tools_roundtrip() {
             .as_array()
             .unwrap()
             .len(),
-        22
+        23
     );
 
     let a_tsv: String = (0..10)

@@ -61,7 +61,7 @@ pub fn headline(op: &str, r: &Value) -> (&'static str, String, Vec<String>) {
             .take(MAX_REFS)
             .collect()
     };
-    match op {
+    match crate::scripted_tools::registry::canonical_op_name(op) {
         "stats" => ("info", format!("stats: arm {} n={} hit@k={} mrr={} misses={}", r["arms"][0]["arm"].as_str().unwrap_or("?"), r["arms"][0]["n"], num(&r["arms"][0]["hit_at_k"]), num(&r["arms"][0]["mrr"]), r["arms"][0]["misses"]), vec![]),
         "delta" => (if r["lost_hit_at_k"].as_u64() > r["gained_hit_at_k"].as_u64() { "warning" } else { "info" }, format!("delta: hit@k +{}/-{} ({} pp), improved {} worsened {} of {} pairs", r["gained_hit_at_k"], r["lost_hit_at_k"], num(&r["delta_hit_at_k_pp"]), r["improved"], r["worsened"], r["pairs"]), vec![]),
         "judgecal" => (if r["verdict"] == "uncalibrated" { "warning" } else { "info" }, format!("judgecal: {} (ece {}, brier {}, auc {}, n={})", r["verdict"].as_str().unwrap_or("?"), num(&r["ece"]), num(&r["brier"]), num(&r["auc"]), r["n"]), vec![]),
@@ -87,6 +87,7 @@ pub fn headline(op: &str, r: &Value) -> (&'static str, String, Vec<String>) {
         "mde" => ("info", format!("mde: {} at n={} sd={} (alpha {}, power {})", num(&r["mde"]), r["n"], num(&r["sd"]), num(&r["alpha"]), num(&r["power"])), vec![]),
         "calibrated_verdict" => ("info", format!("calibrated_verdict: {} (p={})", r["verdict"].as_str().unwrap_or("?"), if r["p"].is_null() { "null".to_string() } else { num(&r["p"]) }), vec![]),
         "forge_suggest" => (if r["candidates"].as_array().map_or(false, |a| !a.is_empty()) { "notice" } else { "info" }, format!("forge_suggest: {} command shape(s) repeated {}+ times among {} lines (suggestions only)", r["candidates"].as_array().map_or(0, Vec::len), r["min_repeats"], r["lines_considered"]), vec![]),
+        "wave_guard" => (if r["verdict"] == "BLOCKED" || r["verdict"] == "REJECT" { "warning" } else { "info" }, format!("wave_guard {}: {}", r["op"].as_str().unwrap_or("?"), r["verdict"].as_str().unwrap_or("?")), vec![]),
         _ => ("info", format!("{op}: done"), vec![]),
     }
 }
@@ -127,9 +128,14 @@ pub struct NodeDraft {
 }
 /// Only `system/findings/scripted-tools...` is writable from here. Never a locked prefix, never a user namespace.
 pub fn ns_allowed(ns: &str) -> bool {
-    ns.starts_with(NAMESPACE_BASE)
+    (ns == NAMESPACE_BASE
+        || ns
+            .strip_prefix(NAMESPACE_BASE)
+            .is_some_and(|rest| rest.starts_with('/')))
         && ns.len() <= 200
-        && !ns.contains("..")
+        && !ns
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
         && ns
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
@@ -302,7 +308,11 @@ pub fn room_name_ok(r: &str) -> bool {
 }
 fn h8(v: &Value) -> &str {
     let s = v.as_str().unwrap_or("");
-    &s[..s.len().min(8)]
+    let mut end = s.len().min(8);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 /// A POINTER, not a dump: finding id, op, severity, node id + trust state, the one-line summary, <=6 refs, 8-hex hashes.
 /// Warning/critical findings address `@primary` (wake-worthy); info/notice are transcript only. Only critical asks for a wake on ack.

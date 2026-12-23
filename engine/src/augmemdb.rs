@@ -81,27 +81,101 @@ const OWNER_ONLY_DIR_MODE: u32 = 0o700;
 /// Create a directory (and any missing parents) with owner-only `0o700`
 /// permissions on Unix. Existing directories are left untouched.
 pub(crate) fn create_dir_owner_only(path: &Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
+    let _ = OWNER_ONLY_DIR_MODE;
+    crate::http_auth::ensure_dir_created_0700_no_symlink_ancestors(path)
+}
+
+pub(crate) fn refuse_symlink_ancestors(path: &Path) -> std::io::Result<()> {
+    let mut cursor = PathBuf::new();
+    for comp in path.components() {
+        cursor.push(comp.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "augmemdb refuses symlink path component: {}",
+                        cursor.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Open a regular non-symlink file read-only without blocking on FIFOs/devices.
+fn open_regular_nofollow_ro(path: &Path) -> std::io::Result<File> {
+    refuse_symlink_ancestors(path)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(OWNER_ONLY_DIR_MODE);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    b.create(path)
+    let file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("augmemdb refuses symlink file: {}", path.display()),
+            );
+        }
+        e
+    })?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("augmemdb refuses non-regular file: {}", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// Fsync a directory without following symlinks on Unix.
+fn fsync_dir_nofollow(dir: &Path) -> std::io::Result<()> {
+    refuse_symlink_ancestors(dir)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    opts.open(dir)?.sync_all()
 }
 
 /// Open (creating if absent) a database file read-write with owner-only
 /// `0o600` mode at creation time on Unix so there is no window where a newly
 /// created store or compaction temp file is group- or world-readable.
 fn open_db_file_owner_only(path: &Path) -> std::io::Result<File> {
+    refuse_symlink_ancestors(path)?;
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         opts.mode(OWNER_ONLY_FILE_MODE);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    opts.open(path)
+    let file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("augmemdb refuses symlink file: {}", path.display()),
+            );
+        }
+        e
+    })?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("augmemdb refuses non-regular file: {}", path.display()),
+        ));
+    }
+    Ok(file)
 }
 
 /// Enforce `mode` directly on an already-open file descriptor (`fchmod`).
@@ -218,16 +292,19 @@ impl Record {
             return None;
         }
         let tl = u32::from_le_bytes(buf[0..4].try_into().ok()?) as usize;
-        if buf.len() < 8 + tl {
+        let kl_off = 4usize.checked_add(tl)?;
+        let kl_end = kl_off.checked_add(4)?;
+        if buf.len() < kl_end {
             return None;
         }
-        let table = String::from_utf8(buf[4..4 + tl].to_vec()).ok()?;
-        let kl = u32::from_le_bytes(buf[4 + tl..8 + tl].try_into().ok()?) as usize;
-        if buf.len() < 8 + tl + kl {
+        let table = String::from_utf8(buf[4..kl_off].to_vec()).ok()?;
+        let kl = u32::from_le_bytes(buf[kl_off..kl_end].try_into().ok()?) as usize;
+        let val_off = kl_end.checked_add(kl)?;
+        if buf.len() < val_off {
             return None;
         }
-        let key = buf[8 + tl..8 + tl + kl].to_vec();
-        let value = buf[8 + tl + kl..].to_vec();
+        let key = buf[kl_end..val_off].to_vec();
+        let value = buf[val_off..].to_vec();
         Some(Record { table, key, value })
     }
 }
@@ -318,18 +395,21 @@ fn entry_at_with_mode(
     cur: usize,
     encrypted: bool,
 ) -> Option<(String, Vec<u8>, DirEnt, usize)> {
-    if cur + 4 > payload.len() {
+    let head_end = cur.checked_add(4)?;
+    if head_end > payload.len() {
         return None;
     }
     let tl = u16::from_le_bytes(payload[cur..cur + 2].try_into().ok()?) as usize;
-    let kl = u16::from_le_bytes(payload[cur + 2..cur + 4].try_into().ok()?) as usize;
-    let body = cur + 4 + tl + kl;
+    let kl = u16::from_le_bytes(payload[cur + 2..head_end].try_into().ok()?) as usize;
+    let t_end = head_end.checked_add(tl)?;
+    let body = t_end.checked_add(kl)?;
     let trailer = if encrypted { 18 } else { 10 };
-    if body + trailer > payload.len() {
+    let entry_end = body.checked_add(trailer)?;
+    if entry_end > payload.len() {
         return None; // torn entry (cannot happen in a CRC/AEAD-valid page we wrote)
     }
-    let table = String::from_utf8(payload[cur + 4..cur + 4 + tl].to_vec()).ok()?;
-    let key = payload[cur + 4 + tl..cur + 4 + tl + kl].to_vec();
+    let table = String::from_utf8(payload[head_end..t_end].to_vec()).ok()?;
+    let key = payload[t_end..body].to_vec();
     let page = u32::from_le_bytes(payload[body..body + 4].try_into().ok()?);
     let nfrags = u16::from_le_bytes(payload[body + 4..body + 6].try_into().ok()?);
     let seq = u32::from_le_bytes(payload[body + 6..body + 10].try_into().ok()?);
@@ -338,7 +418,7 @@ fn entry_at_with_mode(
     } else {
         0
     };
-    let consumed = 4 + tl + kl + trailer;
+    let consumed = entry_end - cur;
     Some((
         table,
         key,
@@ -358,9 +438,21 @@ fn entry_at_with_mode(
 /// the record's LATEST write (staged or committed; compact snapshots it).
 /// Overwrites replace the map entry in memory; the old record's pages stay
 /// on disk as dead weight until compact().
+struct FlockGuard(File);
+
+impl Drop for FlockGuard {
+    fn drop(&mut self) {
+        // Explicitly release the open-file-description flock before closing
+        // the fd so any sibling thread's forked child waiting to execve()
+        // cannot hold the exclusive lock past drop().
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct AugmemDb {
     path: PathBuf,
     file: File,
+    lock_guard: Option<FlockGuard>,
     /// live (table,key) -> where its pages are
     dir: HashMap<(String, Vec<u8>), DirEnt>,
     next_seq: u64,
@@ -449,7 +541,7 @@ impl AugmemDb {
     /// The low-level open/recovery algorithm and valid v0/v1 bytes are unchanged.
     /// v0.2.0: also accepts valid encrypted `augmem.dbf v2` (`MST2`) superblocks.
     pub fn check_operational_header(path: &Path) -> std::io::Result<()> {
-        let mut file = File::open(path)?;
+        let mut file = open_regular_nofollow_ro(path)?;
         let mut page = vec![0; PAGE_LEN];
         if let Err(e) = file.read_exact(&mut page) {
             if e.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -505,11 +597,14 @@ impl AugmemDb {
         // Recovery may truncate an uncommitted tail. Exclude every other
         // cooperating writer before inspecting or changing the file.
         file.try_lock().map_err(std::io::Error::from)?;
+        let lock_guard = FlockGuard(file.try_clone()?);
         if file.metadata()?.len() == 0 {
             // Also tighten an empty placeholder file if it pre-existed with wider perms.
             enforce_owner_only_fd(&file)?;
         }
-        Self::open_locked_with_key(path, file, key)
+        let mut db = Self::open_locked_with_key(path, file, key)?;
+        db.lock_guard = Some(lock_guard);
+        Ok(db)
     }
 
     fn open_locked(path: &Path, file: File) -> std::io::Result<AugmemDb> {
@@ -532,6 +627,7 @@ impl AugmemDb {
                 return Ok(AugmemDb {
                     path: path.to_path_buf(),
                     file,
+                    lock_guard: None,
                     dir: HashMap::new(),
                     next_seq: 1,
                     commit_end: PAGE_LEN as u64,
@@ -559,6 +655,7 @@ impl AugmemDb {
             return Ok(AugmemDb {
                 path: path.to_path_buf(),
                 file,
+                lock_guard: None,
                 dir: HashMap::new(),
                 next_seq: 1,
                 commit_end: PAGE_LEN as u64,
@@ -679,6 +776,7 @@ impl AugmemDb {
             return Ok(AugmemDb {
                 path: path.to_path_buf(),
                 file,
+                lock_guard: None,
                 dir: HashMap::new(),
                 next_seq: sb.next_seq.max(1),
                 commit_end: PAGE_LEN as u64,
@@ -745,7 +843,7 @@ impl AugmemDb {
         key: Option<&KeySource>,
         cipher: Option<Arc<PageCipher>>,
     ) -> std::io::Result<AugmemDb> {
-        let mut file = OpenOptions::new().read(true).open(path)?;
+        let mut file = open_regular_nofollow_ro(path)?;
         let len = file.metadata()?.len();
         let mut buf = vec![0u8; PAGE_LEN];
         file.seek(SeekFrom::Start(0))?;
@@ -794,6 +892,7 @@ impl AugmemDb {
             return Ok(AugmemDb {
                 path: path.to_path_buf(),
                 file,
+                lock_guard: None,
                 dir: HashMap::new(),
                 next_seq: 1,
                 commit_end: PAGE_LEN as u64,
@@ -884,6 +983,7 @@ impl AugmemDb {
         Ok(AugmemDb {
             path: path.to_path_buf(),
             file,
+            lock_guard: None,
             dir,
             next_seq,
             commit_end: end,
@@ -1027,6 +1127,7 @@ impl AugmemDb {
         Ok(AugmemDb {
             path: path.to_path_buf(),
             file,
+            lock_guard: None,
             dir,
             next_seq,
             commit_end,
@@ -1102,8 +1203,13 @@ impl AugmemDb {
         let mut blob: Vec<u8> = Vec::new();
         let usable = self.usable_payload();
         for i in 0..e.nfrags.max(1) as u64 {
-            let page_id = e.page as u64 + i;
-            f.seek(SeekFrom::Start(page_id * PAGE_LEN as u64))?;
+            let page_id = (e.page as u64)
+                .checked_add(i)
+                .ok_or_else(|| corrupt("record page id overflow"))?;
+            let off = page_id
+                .checked_mul(PAGE_LEN as u64)
+                .ok_or_else(|| corrupt("record page offset overflow"))?;
+            f.seek(SeekFrom::Start(off))?;
             f.read_exact(&mut buf)
                 .map_err(|_| corrupt("record page is short"))?;
             let (ptype, seq, payload) = if let Some(ref c) = self.cipher {
@@ -1225,7 +1331,12 @@ impl AugmemDb {
         } else {
             DIR_ENTRY_OVERHEAD
         };
-        if table.len() + key.len() + dir_overhead > usable {
+        if table
+            .len()
+            .saturating_add(key.len())
+            .saturating_add(dir_overhead)
+            > usable
+        {
             return Err(corrupt("v1: table+key too large for a directory entry"));
         }
         if self.next_seq > u32::MAX as u64 {
@@ -1238,11 +1349,15 @@ impl AugmemDb {
         };
         let blob = rec.encode();
         let seq = self.next_seq;
-        self.next_seq += 1;
         // stage at the current end of the valid region (append-only)
-        let page_idx = (self.tail / PAGE_LEN as u64) as u32;
+        let page_idx = u32::try_from(self.tail / PAGE_LEN as u64)
+            .map_err(|_| corrupt("v1: page index space exhausted (compact or shard)"))?;
         let nfrags = u16::try_from(blob.len().div_ceil(usable).max(1))
             .map_err(|_| corrupt("v1: record too large for a u16 fragment count"))?;
+        self.next_seq = self
+            .next_seq
+            .checked_add(1)
+            .ok_or_else(|| corrupt("v1: seq space exhausted (compact to reset)"))?;
         // L15: a failed write must not leave a torn record at the staging tail:
         // rewind so the next put overwrites it (a partial record followed by a
         // later COMMIT replays as a truncated value).
@@ -1860,7 +1975,10 @@ impl AugmemDb {
             let blob = rec.encode();
             let nfrags = u16::try_from(blob.len().div_ceil(usable).max(1))
                 .map_err(|_| corrupt("v1: record too large for a u16 fragment count"))?;
-            let page_idx = next_page as u32;
+            let page_idx = u32::try_from(next_page)
+                .map_err(|_| corrupt("v1: compact page index space exhausted"))?;
+            let seq_u32 =
+                u32::try_from(seq).map_err(|_| corrupt("v1: compact seq space exhausted"))?;
             for chunk in blob.chunks(usable) {
                 let p = Self::encode_page_at(
                     new_cipher.as_deref(),
@@ -1880,7 +1998,7 @@ impl AugmemDb {
                 DirEnt {
                     page: page_idx,
                     nfrags,
-                    seq: seq as u32,
+                    seq: seq_u32,
                     page_gen: compact_gen,
                 },
             );
@@ -1935,9 +2053,7 @@ impl AugmemDb {
         // Keep the replacement inode locked across rename and adoption.
         // best-effort: make the rename itself durable
         if let Some(parent) = new_path.parent() {
-            if let Ok(d) = File::open(parent) {
-                let _ = d.sync_all();
-            }
+            let _ = fsync_dir_nofollow(parent);
         }
 
         let old_bytes = self.tail.max(self.file.metadata()?.len());
@@ -1955,7 +2071,9 @@ impl AugmemDb {
         std::fs::rename(new_path, &self.path)?;
 
         // Adopt the already locked replacement without an unlocked reopen gap.
+        let new_guard = FlockGuard(nf.try_clone()?);
         self.file = nf;
+        self.lock_guard = Some(new_guard);
         self.dir = new_dir;
         self.next_seq = seq + 1;
         self.commit_end = new_end;
@@ -1971,7 +2089,7 @@ impl AugmemDb {
             self.delta_gen = 0;
         }
         if let Some(parent) = self.path.parent() {
-            File::open(parent)?.sync_all()?;
+            fsync_dir_nofollow(parent)?;
         }
 
         Ok(CompactReport {
@@ -2166,6 +2284,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("store.mdbx")
+    }
+
+    #[test]
+    fn hw2_superblock_bounds_and_checked_decode() {
+        let mut v1 = b"augmem.dbf v1".to_vec();
+        for v in [8192u64, 4096, 1, 1] {
+            v1.extend_from_slice(&v.to_le_bytes());
+        }
+        assert!(parse_super(&v1).is_none());
+
+        let mut v2 = SUPER_V2_MAGIC.to_vec();
+        for v in [4096u64, 8192, 1, 1, 12288, 8192] {
+            v2.extend_from_slice(&v.to_le_bytes());
+        }
+        assert!(parse_super(&v2).is_none());
+
+        let sb = SuperBlock {
+            base_start: 4096,
+            base_end: 65536,
+            next_seq: 2,
+            commits: 1,
+            delta: Some((4096, 8192)),
+            archive: None,
+        };
+        assert_eq!(sb.end(), 65536);
+
+        let mut bad_rec = u32::MAX.to_le_bytes().to_vec();
+        bad_rec.extend_from_slice(&[0u8; 8]);
+        assert!(Record::decode(&bad_rec).is_none());
+        assert!(entry_at_with_mode(&[0u8; 32], usize::MAX - 1, false).is_none());
     }
 
     #[test]
@@ -3036,7 +3184,7 @@ impl SuperBlock {
     /// One past the last committed byte (the valid region's end).
     pub(crate) fn end(&self) -> u64 {
         match self.delta {
-            Some((_, de)) => de,
+            Some((_, de)) => self.base_end.max(de),
             None => self.base_end,
         }
     }
@@ -3052,6 +3200,9 @@ pub(crate) fn parse_super(payload: &[u8]) -> Option<SuperBlock> {
     let u = |o: usize| u64::from_le_bytes(payload[o..o + 8].try_into().unwrap());
     if payload.len() >= V1_SUPER_LEN && &payload[..13] == b"augmem.dbf v1" {
         let (ds, de, ns, c) = super_fields(payload);
+        if de < ds {
+            return None;
+        }
         return Some(SuperBlock {
             base_start: ds,
             base_end: de,
@@ -3062,6 +3213,13 @@ pub(crate) fn parse_super(payload: &[u8]) -> Option<SuperBlock> {
         });
     }
     if payload.len() >= V2_SUPER_LEN && &payload[..13] == SUPER_V2_MAGIC {
+        let bs = u(13);
+        let be = u(21);
+        let xs = u(45);
+        let xe = u(53);
+        if be < bs || xe < xs {
+            return None;
+        }
         // S13 v1.2: payloads of >= 77 bytes carry the archive extension.
         let archive = if payload.len() >= V12_SUPER_LEN {
             Some((u(61), u(69)))
@@ -3069,11 +3227,11 @@ pub(crate) fn parse_super(payload: &[u8]) -> Option<SuperBlock> {
             None
         };
         return Some(SuperBlock {
-            base_start: u(13),
-            base_end: u(21),
+            base_start: bs,
+            base_end: be,
             next_seq: u(29),
             commits: u(37),
-            delta: Some((u(45), u(53))),
+            delta: Some((xs, xe)),
             archive,
         });
     }
@@ -3129,6 +3287,12 @@ pub(crate) fn read_dir_chain_with_cipher(
     if start == 0 {
         return Ok(());
     }
+    if start < PAGE_LEN as u64 || !start.is_multiple_of(PAGE_LEN as u64) {
+        return Err(corrupt("directory extent is not page-aligned"));
+    }
+    if end < start {
+        return Err(corrupt("directory extent end precedes start"));
+    }
     let mut buf = vec![0u8; PAGE_LEN];
     let mut off = start;
     while off < end {
@@ -3154,7 +3318,9 @@ pub(crate) fn read_dir_chain_with_cipher(
             cur += consumed;
             f(table, key, e);
         }
-        off += PAGE_LEN as u64;
+        off = off
+            .checked_add(PAGE_LEN as u64)
+            .ok_or_else(|| corrupt("directory extent offset overflow"))?;
     }
     Ok(())
 }
@@ -3170,7 +3336,7 @@ impl AugmemDb {
     pub fn encrypt_store(path: &Path, key: &KeySource) -> std::io::Result<EncryptReport> {
         // Quick header check before open() so already-encrypted stores report a clear error.
         {
-            let mut probe = File::open(path)?;
+            let mut probe = open_regular_nofollow_ro(path)?;
             let mut hdr = [0u8; 4];
             if probe.read_exact(&mut hdr).is_ok() && hdr == MAGIC_AEAD {
                 return Err(std::io::Error::new(
@@ -3205,7 +3371,10 @@ impl AugmemDb {
                 let blob = Zeroizing::new(rec.encode());
                 let nfrags = u16::try_from(blob.len().div_ceil(USABLE_ENC).max(1))
                     .map_err(|_| corrupt("v2: record too large for a u16 fragment count"))?;
-                let page_idx = next_page as u32;
+                let page_idx = u32::try_from(next_page)
+                    .map_err(|_| corrupt("v2: encrypt page index space exhausted"))?;
+                let seq_u32 =
+                    u32::try_from(seq).map_err(|_| corrupt("v2: encrypt seq space exhausted"))?;
                 for chunk in blob.chunks(USABLE_ENC) {
                     let p = cipher.seal_page(next_page, gen, T_DATA, seq, 0, chunk)?;
                     nf.write_all(&p)?;
@@ -3216,7 +3385,7 @@ impl AugmemDb {
                     DirEnt {
                         page: page_idx,
                         nfrags,
-                        seq: seq as u32,
+                        seq: seq_u32,
                         page_gen: gen,
                     },
                 );
@@ -3286,7 +3455,7 @@ impl AugmemDb {
     /// `augmem rekey --from-plaintext --generate-new-key` so bad targets leave
     /// no stray key file).
     pub fn verify_plaintext_source(path: &Path) -> std::io::Result<()> {
-        let mut probe = File::open(path)?;
+        let mut probe = open_regular_nofollow_ro(path)?;
         probe.try_lock_shared().map_err(std::io::Error::from)?;
         let mut hdr = [0u8; 4];
         if probe.read_exact(&mut hdr).is_ok() && hdr == MAGIC_AEAD {
@@ -3302,7 +3471,7 @@ impl AugmemDb {
     /// and `old_key` authenticates page 0 (used before generating a new key file
     /// in `augmem rekey --generate-new-key` so bad credentials leave no stray key).
     pub fn verify_rekey_source(path: &Path, old_key: &KeySource) -> std::io::Result<()> {
-        let mut probe = File::open(path)?;
+        let mut probe = open_regular_nofollow_ro(path)?;
         probe.try_lock_shared().map_err(std::io::Error::from)?;
         let mut page0 = [0u8; PAGE_LEN];
         probe.read_exact(&mut page0).map_err(|_| {
@@ -3335,7 +3504,7 @@ impl AugmemDb {
         new_key: &KeySource,
     ) -> std::io::Result<RekeyReport> {
         {
-            let mut probe = File::open(path)?;
+            let mut probe = open_regular_nofollow_ro(path)?;
             let mut hdr = [0u8; 4];
             if probe.read_exact(&mut hdr).is_err() || hdr != MAGIC_AEAD {
                 return Err(std::io::Error::new(
@@ -3379,7 +3548,10 @@ impl AugmemDb {
                 let blob = Zeroizing::new(rec.encode());
                 let nfrags = u16::try_from(blob.len().div_ceil(USABLE_ENC).max(1))
                     .map_err(|_| corrupt("v2: record too large for a u16 fragment count"))?;
-                let page_idx = next_page as u32;
+                let page_idx = u32::try_from(next_page)
+                    .map_err(|_| corrupt("v2: encrypt page index space exhausted"))?;
+                let seq_u32 =
+                    u32::try_from(seq).map_err(|_| corrupt("v2: encrypt seq space exhausted"))?;
                 for chunk in blob.chunks(USABLE_ENC) {
                     let p = cipher.seal_page(next_page, gen, T_DATA, seq, 0, chunk)?;
                     nf.write_all(&p)?;
@@ -3390,7 +3562,7 @@ impl AugmemDb {
                     DirEnt {
                         page: page_idx,
                         nfrags,
-                        seq: seq as u32,
+                        seq: seq_u32,
                         page_gen: gen,
                     },
                 );
@@ -3467,7 +3639,7 @@ impl AugmemDb {
     /// - On any failure prior to rename, removes the temp file and leaves `path` byte-identical.
     pub fn decrypt_store(path: &Path, old_key: &KeySource) -> std::io::Result<DecryptReport> {
         {
-            let mut probe = File::open(path)?;
+            let mut probe = open_regular_nofollow_ro(path)?;
             let mut hdr = [0u8; 4];
             if probe.read_exact(&mut hdr).is_err() || hdr != MAGIC_AEAD {
                 return Err(std::io::Error::new(
@@ -3509,7 +3681,10 @@ impl AugmemDb {
                 let blob = Zeroizing::new(rec.encode());
                 let nfrags = u16::try_from(blob.len().div_ceil(usable).max(1))
                     .map_err(|_| corrupt("v1: record too large for a u16 fragment count"))?;
-                let page_idx = next_page as u32;
+                let page_idx = u32::try_from(next_page)
+                    .map_err(|_| corrupt("v1: decrypt page index space exhausted"))?;
+                let seq_u32 =
+                    u32::try_from(seq).map_err(|_| corrupt("v1: decrypt seq space exhausted"))?;
                 for chunk in blob.chunks(usable) {
                     let p =
                         Self::encode_page_at(None, next_page, 0, T_DATA, seq, 0, nfrags, chunk)?;
@@ -3521,7 +3696,7 @@ impl AugmemDb {
                     DirEnt {
                         page: page_idx,
                         nfrags,
-                        seq: seq as u32,
+                        seq: seq_u32,
                         page_gen: 0,
                     },
                 );
@@ -3780,7 +3955,7 @@ impl AugmemDb {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            File::open(parent)?.sync_all()
+            fsync_dir_nofollow(parent)
         }
     }
 
@@ -4311,6 +4486,63 @@ mod owner_only_perm_tests {
 
         drop(reopened);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hw11_drop_unlocks_ofd_even_with_cloned_fd() {
+        let root = std::env::temp_dir().join(format!(
+            "augmem-hw11-ofd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let p = root.join("store.mdbx");
+        let mut db = AugmemDb::open(&p).unwrap();
+        db.put("nodes", b"k1", b"v1").unwrap();
+        db.commit().unwrap();
+        // Simulate a sibling thread's forked child holding a duplicate FD to the
+        // same open file description across drop(db) before execve() runs.
+        let leaked = db.file.try_clone().unwrap();
+        drop(db);
+        let reopened = AugmemDb::open(&p);
+        drop(leaked);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            reopened.is_ok(),
+            "AUGMEM-W11-01: Drop must explicitly unlock OFD flock even with live dup FD, got: {:?}",
+            reopened.err()
+        );
+    }
+
+    #[test]
+    fn hw11_read_dir_chain_rejects_misaligned_and_overflow() {
+        let root = std::env::temp_dir().join(format!(
+            "augmem-hw11-dirchain-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let p = root.join("empty.mdbx");
+        let mut f = File::create(&p).unwrap();
+        f.write_all(&vec![0u8; PAGE_LEN * 2]).unwrap();
+        drop(f);
+        let mut f = File::open(&p).unwrap();
+        let r1 = read_dir_chain(&mut f, 1, PAGE_LEN as u64, &mut |_, _, _| {});
+        let r2 = read_dir_chain(&mut f, PAGE_LEN as u64, 0, &mut |_, _, _| {});
+        let r3 = read_dir_chain(&mut f, u64::MAX - 4095, u64::MAX, &mut |_, _, _| {});
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(r1.is_err() && r1.unwrap_err().to_string().contains("aligned"));
+        assert!(r2.is_err() && r2.unwrap_err().to_string().contains("extent"));
+        assert!(
+            r3.is_err(),
+            "overflow/past-i64-max extent must fail cleanly"
+        );
     }
 }
 

@@ -63,6 +63,9 @@ fn merged_rows(now: i64) -> Result<Vec<(i64, f64, i64)>, String> {
         let (Ok(id), Ok(sc)) = (id_s.trim().parse::<i64>(), sc_s.trim().parse::<f64>()) else {
             continue;
         };
+        if !sc.is_finite() {
+            continue;
+        }
         let at = it.next().unwrap_or("").trim().parse::<i64>().unwrap_or(now);
         rows.push((id, sc, at));
     }
@@ -80,6 +83,9 @@ fn merged_rows(now: i64) -> Result<Vec<(i64, f64, i64)>, String> {
             ) else {
                 continue;
             };
+            if !sc.is_finite() {
+                continue;
+            }
             rows.push((id, sc, at));
         }
     }
@@ -137,7 +143,7 @@ pub fn due(
         .map(|(id, m)| (id, m.retrievability(now)))
         .filter(|(_, r)| *r < target)
         .collect();
-    due.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    due.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
     due.truncate(limit);
     Ok(due)
 }

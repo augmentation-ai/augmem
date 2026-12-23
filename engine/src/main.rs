@@ -181,7 +181,7 @@ USAGE:
   augmem init    --client claude|cursor|codex|windsurf|gemini|vscode [--root DIR] [--bin PATH] [--store PATH] [--vault-socket PATH] [--dry-run]
                                                 configure MCP and rule files for supported CLI/IDE clients
 
-  v0.5.1 OPERATING LAYER (ZERO-LLM WIKI, GOVERNANCE, SELF-MAINTENANCE & TOOLS):
+  v0.5.2 OPERATING LAYER (ZERO-LLM WIKI, GOVERNANCE, SELF-MAINTENANCE & TOOLS):
   augmem sync-repo <DIR|HTTPS_URL> [--store PATH] [--project ID] [--name SLUG] [--core-only] [--git-log N] [--dry-run]
                                                 index Markdown docs (wiki/*), SKILL.md playbooks (skills/<slug>), and git log (git/*)
   augmem seed-skills [--store PATH] [--project ID]
@@ -297,6 +297,124 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         }
     }
     None
+}
+
+const MAX_CLI_IO_BYTES: u64 = 128 * 1024 * 1024;
+
+fn cli_ensure_non_symlink_parent(parent: &Path) -> std::io::Result<()> {
+    if parent.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match std::fs::symlink_metadata(parent) {
+        Ok(m) => {
+            if m.file_type().is_symlink() || !m.file_type().is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "refusing symlink or non-directory parent: {}",
+                        parent.display()
+                    ),
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(parent)?;
+        }
+        Err(e) => return Err(e),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(parent)?;
+    }
+    Ok(())
+}
+
+fn cli_read_regular_bytes_nofollow(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing non-regular file: {}", path.display()),
+        ));
+    }
+    if meta.len() > MAX_CLI_IO_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("file exceeds {MAX_CLI_IO_BYTES} bytes: {}", path.display()),
+        ));
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(1024 * 1024));
+    file.take(MAX_CLI_IO_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_CLI_IO_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("file exceeds {MAX_CLI_IO_BYTES} bytes: {}", path.display()),
+        ));
+    }
+    Ok(buf)
+}
+
+fn cli_read_regular_utf8_nofollow(path: &Path) -> std::io::Result<String> {
+    let bytes = cli_read_regular_bytes_nofollow(path)?;
+    String::from_utf8(bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+}
+
+fn cli_write_regular_nofollow(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        if m.file_type().is_symlink() || !m.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing symlink or non-regular output: {}", path.display()),
+            ));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        cli_ensure_non_symlink_parent(parent)?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut f = opts.open(path)?;
+    if !f.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing non-regular output: {}", path.display()),
+        ));
+    }
+    f.write_all(data)?;
+    f.sync_all()?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(d) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(parent)
+        {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 fn arg_value_strict(args: &[String], flag: &str) -> Result<Option<String>, String> {
@@ -527,20 +645,19 @@ fn encode_cli(args: &[String], st: &mut store::Store, report: bool) {
     // measuring documents while the index holds chunks -- a different
     // population wearing the same name.
     if let Some(p) = arg_value(args, "--dump-units") {
-        use std::io::Write as _;
-        let f = std::fs::File::create(&p).unwrap_or_else(|e| {
+        let mut buf = String::new();
+        for (id, t) in &units {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                buf,
+                "{id}\t{}",
+                t.replace('\\', "\\\\").replace('\n', "\\n")
+            );
+        }
+        cli_write_regular_nofollow(Path::new(&p), buf.as_bytes()).unwrap_or_else(|e| {
             eprintln!("{p}: {e}");
             std::process::exit(1)
         });
-        let mut w = std::io::BufWriter::new(f);
-        for (id, t) in &units {
-            writeln!(w, "{id}\t{}", t.replace('\\', "\\\\").replace('\n', "\\n")).unwrap_or_else(
-                |e| {
-                    eprintln!("write: {e}");
-                    std::process::exit(1)
-                },
-            );
-        }
         println!("{{\"units\":{},\"path\":\"{p}\"}}", units.len());
         return;
     }
@@ -1580,10 +1697,11 @@ fn main() {
                 .or_else(|| std::env::var("AUGMEM_CLASSES").ok())
                 .unwrap_or_else(|| "config/classes.conf".into());
             let dry = args.iter().any(|a| a == "--dry-run");
-            let conf_src = std::fs::read_to_string(&conf_path).unwrap_or_else(|e| {
-                eprintln!("cannot read {conf_path}: {e}");
-                std::process::exit(1);
-            });
+            let conf_src =
+                cli_read_regular_utf8_nofollow(Path::new(&conf_path)).unwrap_or_else(|e| {
+                    eprintln!("cannot read {conf_path}: {e}");
+                    std::process::exit(1);
+                });
             let table = ingest::ClassTable::parse(&conf_src).unwrap_or_else(|e| {
                 eprintln!("{e}");
                 std::process::exit(1);
@@ -1749,7 +1867,7 @@ fn main() {
             let registry_seed: Option<
                 std::collections::BTreeMap<String, organize_backfill::RegistryEntry>,
             > = match arg_value(&args, "--registry-seed") {
-                Some(f) => match std::fs::read_to_string(&f) {
+                Some(f) => match cli_read_regular_utf8_nofollow(Path::new(&f)) {
                     Ok(t) => {
                         // parse both shapes: rich objects or legacy flat strings
                         let v: serde_json::Value = match serde_json::from_str(&t) {
@@ -2293,15 +2411,30 @@ fn main() {
                     let copy = tmpdir.join("store.mdbx");
                     let out = tmpdir.join("compact-tmp").join("store.mdbx");
                     let _ = crate::augmemdb::create_dir_owner_only(out.parent().unwrap());
-                    if std::fs::copy(store_path.join("store.mdbx"), &copy).is_ok() {
-                        if let Ok(f) = std::fs::File::open(&copy) {
-                            let _ = crate::augmemdb::enforce_owner_only_fd(&f);
+                    if let Ok(src_bytes) =
+                        cli_read_regular_bytes_nofollow(&store_path.join("store.mdbx"))
+                    {
+                        let mut co = std::fs::OpenOptions::new();
+                        co.write(true).create_new(true);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::OpenOptionsExt;
+                            co.mode(0o600)
+                                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
                         }
-                        if let Ok(mut db) = crate::augmemdb::AugmemDb::open(&copy) {
-                            if let Ok(rep) = db.compact(&out) {
-                                if rep.old_bytes > 0 {
-                                    dead_ratio_estimate =
-                                        Some(1.0 - rep.new_bytes as f64 / rep.old_bytes as f64);
+                        let ok = co.open(&copy).and_then(|mut df| {
+                            use std::io::Write as _;
+                            df.write_all(&src_bytes)?;
+                            df.sync_all()?;
+                            crate::augmemdb::enforce_owner_only_fd(&df)
+                        });
+                        if ok.is_ok() {
+                            if let Ok(mut db) = crate::augmemdb::AugmemDb::open(&copy) {
+                                if let Ok(rep) = db.compact(&out) {
+                                    if rep.old_bytes > 0 {
+                                        dead_ratio_estimate =
+                                            Some(1.0 - rep.new_bytes as f64 / rep.old_bytes as f64);
+                                    }
                                 }
                             }
                         }
@@ -2673,6 +2806,7 @@ fn main() {
             if args.iter().any(|a| a == "--due") {
                 let target = arg_value(&args, "--target")
                     .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
                     .unwrap_or(0.9);
                 let limit = arg_value(&args, "--limit")
                     .and_then(|v| v.parse::<usize>().ok())
@@ -3263,15 +3397,16 @@ fn main() {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(500);
 
-            let conf_src = std::fs::read_to_string(&conf_path).unwrap_or_else(|e| {
-                eprintln!("cannot read {conf_path}: {e}");
-                std::process::exit(1)
-            });
+            let conf_src =
+                cli_read_regular_utf8_nofollow(Path::new(&conf_path)).unwrap_or_else(|e| {
+                    eprintln!("cannot read {conf_path}: {e}");
+                    std::process::exit(1)
+                });
             let table = ingest::ClassTable::parse(&conf_src).unwrap_or_else(|e| {
                 eprintln!("{e}");
                 std::process::exit(1)
             });
-            let jsonl = std::fs::read_to_string(&from).unwrap_or_else(|e| {
+            let jsonl = cli_read_regular_utf8_nofollow(Path::new(&from)).unwrap_or_else(|e| {
                 eprintln!("cannot read {from}: {e}");
                 std::process::exit(1)
             });
@@ -3366,7 +3501,7 @@ fn main() {
             let k: usize = arg_value(&args, "--k")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(6);
-            let qs = std::fs::read_to_string(&qfile).unwrap_or_else(|e| {
+            let qs = cli_read_regular_utf8_nofollow(Path::new(&qfile)).unwrap_or_else(|e| {
                 eprintln!("cannot read {qfile}: {e}");
                 std::process::exit(1)
             });
@@ -3463,7 +3598,8 @@ fn main() {
                 Ok(v) => {
                     let text = serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into());
                     if let Some(out) = arg_value(&args, "--out") {
-                        if let Err(e) = std::fs::write(&out, &text) {
+                        if let Err(e) = cli_write_regular_nofollow(Path::new(&out), text.as_bytes())
+                        {
                             eprintln!("twincensus: cannot write {out}: {e}");
                             std::process::exit(1);
                         }
@@ -3533,7 +3669,7 @@ fn main() {
         "resolve" => {
             let mut st = open_or_die(&store_path);
             if let Some(batch) = arg_value(&args, "--batch") {
-                let src = std::fs::read_to_string(&batch).unwrap_or_else(|e| {
+                let src = cli_read_regular_utf8_nofollow(Path::new(&batch)).unwrap_or_else(|e| {
                     eprintln!("cannot read {batch}: {e}");
                     std::process::exit(1);
                 });
@@ -3869,7 +4005,7 @@ fn main() {
             // arm, 1.0 for a bit-identical lane-off control). Boost-only: the application point
             // clamps to >= 1.0.
             if let Some(v) = arg_value(&args, "--class-prior").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 1.0 {
+                if !v.is_finite() || v < 1.0 {
                     eprintln!(
                         "--class-prior V must be >= 1.0 (boost-only; < 1.0 is vote displacement)"
                     );
@@ -3882,8 +4018,8 @@ fn main() {
             // index, and the boost-only fusion applied in rank(). W = 0 (the default, and any arm
             // not passing the flag) is bit-identical to a pre-lane binary. VOTE-NEVER-DISPLACE: the
             // fusion can only ever multiply a score by a factor >= 1.
-            if let Some(v) = arg_value(&args, "--kuramoto").and_then(|v| v.parse().ok()) {
-                if v < 0.0 {
+            if let Some(v) = arg_value(&args, "--kuramoto").and_then(|v| v.parse::<f64>().ok()) {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!(
                         "--kuramoto W must be >= 0 (boost-only; negative W is vote displacement)"
                     );
@@ -3894,8 +4030,8 @@ fn main() {
             // THE PPR LANE FLAG. . W > 0 turns the lane ON: lexical-kNN personalised PageRank over
             // the top-100 BM25 pool, boost-only fusion (`score *= 1 + W * mass`, factor >= 1). W =
             // 0 (the default) is bit-identical to a pre-lane binary.
-            if let Some(v) = arg_value(&args, "--ppr").and_then(|v| v.parse().ok()) {
-                if v < 0.0 {
+            if let Some(v) = arg_value(&args, "--ppr").and_then(|v| v.parse::<f64>().ok()) {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--ppr W must be >= 0 (boost-only; negative W is vote displacement)");
                     std::process::exit(1);
                 }
@@ -3936,7 +4072,7 @@ fn main() {
             }
             // A2 EXPANSION
             if let Some(v) = arg_value(&args, "--ppr-expand").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--ppr-expand F must be >= 0");
                     std::process::exit(1);
                 }
@@ -3981,8 +4117,8 @@ fn main() {
                     }
                 })
                 .map(std::path::PathBuf::from);
-            if let Some(v) = arg_value(&args, "--prior").and_then(|v| v.parse().ok()) {
-                if v < 0.0 {
+            if let Some(v) = arg_value(&args, "--prior").and_then(|v| v.parse::<f64>().ok()) {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!(
                         "--prior L must be >= 0 (boost-only; negative L is vote displacement)"
                     );
@@ -3994,7 +4130,7 @@ fn main() {
             // (score *= 1 + V*t, 90d linear horizon). V = 0/absent = bit-identical. Negative V
             // REFUSED (vote displacement). TAGPRIOR
             if let Some(v) = arg_value(&args, "--tagprior").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--tagprior F must be >= 0");
                     std::process::exit(1);
                 }
@@ -4002,7 +4138,7 @@ fn main() {
                 eprintln!("grade arm: TAGPRIOR ON (multiplier x2 record / x0.5 other-generic)");
             }
             if let Some(v) = arg_value(&args, "--temporal").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!(
                         "--temporal V must be >= 0 (boost-only; negative V is vote displacement)"
                     );
@@ -4012,7 +4148,7 @@ fn main() {
             }
             // SUPERSESSION BRIDGE FLAG:
             if let Some(v) = arg_value(&args, "--sbridge").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!(
                         "--sbridge W must be >= 0 (boost-only; negative W is vote displacement)"
                     );
@@ -4024,7 +4160,7 @@ fn main() {
             // = bit-identical.
             // --sibbridge-shuffle is the registered falsifier.
             if let Some(v) = arg_value(&args, "--sibbridge").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!(
                         "--sibbridge W must be >= 0 (boost-only; negative W is vote displacement)"
                     );
@@ -4038,7 +4174,7 @@ fn main() {
                 eprintln!("sibbridge: SHUFFLE CONTROL -- offsets permuted 2..=8 same-ns (fixed seed 0xABD)");
             }
             if let Some(v) = arg_value(&args, "--daybridge").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--daybridge W must be >= 0 (boost-only)");
                     std::process::exit(1);
                 }
@@ -4053,7 +4189,7 @@ fn main() {
             let mut dn_table: Option<std::path::PathBuf> = None;
             let mut dn_shuffle = false;
             if let Some(v) = arg_value(&args, "--datenorm").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!(
                         "--datenorm W must be >= 0 (boost-only; negative W is vote displacement)"
                     );
@@ -4099,7 +4235,7 @@ fn main() {
             }
             // in-process judge rerank lane.
             if let Some(v) = arg_value(&args, "--judge-lane").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!(
                         "--judge-lane W must be >= 0 (boost-only; negative W is vote displacement)"
                     );
@@ -4141,7 +4277,7 @@ fn main() {
             // GRAPH ARMS: bench honours the same PPR/relations/expansion knobs as grade so A/B arms
             // run through the LME suite without a separate harness.
             if let Some(v) = arg_value(&args, "--ppr").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--ppr W must be >= 0");
                     std::process::exit(1);
                 }
@@ -4163,7 +4299,7 @@ fn main() {
                 );
             }
             if let Some(v) = arg_value(&args, "--ppr-expand").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--ppr-expand F must be >= 0");
                     std::process::exit(1);
                 }
@@ -4172,7 +4308,7 @@ fn main() {
             }
             // SIBFAM TAGPRIOR
             if let Some(v) = arg_value(&args, "--tagprior").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--tagprior F must be >= 0");
                     std::process::exit(1);
                 }
@@ -4180,7 +4316,7 @@ fn main() {
                 eprintln!("bench arm: TAGPRIOR ON (multiplier x2 record / x0.5 other-generic)");
             }
             if let Some(v) = arg_value(&args, "--sibfam").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--sibfam CAP must be >= 0");
                     std::process::exit(1);
                 }
@@ -4931,11 +5067,13 @@ fn main() {
             if args.iter().any(|a| a == "--mmr") {
                 w.mmr = true;
             }
-            if let Some(v) = arg_value(&args, "--b").and_then(|v| v.parse().ok()) {
-                w.b = v;
+            if let Some(v) = arg_value(&args, "--b").and_then(|v| v.parse::<f64>().ok()) {
+                if v.is_finite() {
+                    w.b = v;
+                }
             }
-            if let Some(v) = arg_value(&args, "--prior").and_then(|v| v.parse().ok()) {
-                if v < 0.0 {
+            if let Some(v) = arg_value(&args, "--prior").and_then(|v| v.parse::<f64>().ok()) {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--prior L must be >= 0 (boost-only)");
                     std::process::exit(1);
                 }
@@ -4947,7 +5085,7 @@ fn main() {
             // ppr_relations_min_cos). Mirrors the grade arm's semantics at the --ppr site above
             // (A0/A1 pairing).
             if let Some(v) = arg_value(&args, "--ppr").and_then(|v| v.parse::<f64>().ok()) {
-                if v < 0.0 {
+                if !v.is_finite() || v < 0.0 {
                     eprintln!("--ppr W must be >= 0 (boost-only; negative W is vote displacement)");
                     std::process::exit(1);
                 }
@@ -5535,7 +5673,10 @@ fn main() {
             match governance::run_board(&st, Some(&store_path), project_id.as_deref()) {
                 Ok(rep) => {
                     if let Some(out_path) = arg_value(&args, "--out") {
-                        if let Err(e) = std::fs::write(&out_path, &rep.markdown) {
+                        if let Err(e) = cli_write_regular_nofollow(
+                            Path::new(&out_path),
+                            rep.markdown.as_bytes(),
+                        ) {
                             eprintln!("augmem board: failed writing {out_path}: {e}");
                             std::process::exit(1);
                         }
@@ -7265,7 +7406,9 @@ fn ship_cli(args: &[String]) {
                 serde_json::json!({"header": b.header, "frame_bytes": bytes.len(), "elapsed_ms": t0.elapsed().as_millis()})
             );
             match arg_value(args, "--out") {
-                Some(out) => std::fs::write(&out, &bytes).unwrap_or_else(|e| die(&e)),
+                Some(out) => {
+                    cli_write_regular_nofollow(Path::new(&out), &bytes).unwrap_or_else(|e| die(&e))
+                }
                 None => std::io::Write::write_all(&mut std::io::stdout().lock(), &bytes)
                     .unwrap_or_else(|e| die(&e)),
             }
@@ -7293,7 +7436,9 @@ fn ship_cli(args: &[String]) {
         }
         "apply" => {
             let bytes = match arg_value(args, "--in") {
-                Some(f) => std::fs::read(&f).unwrap_or_else(|e| die(&e)),
+                Some(f) => {
+                    cli_read_regular_bytes_nofollow(Path::new(&f)).unwrap_or_else(|e| die(&e))
+                }
                 None => stdin_all(),
             };
             let batch = ship::decode(&bytes).unwrap_or_else(|e| die(&e));
@@ -7311,7 +7456,8 @@ fn ship_cli(args: &[String]) {
             let p = ship::parity(&st).unwrap_or_else(|e| die(&e));
             let text = serde_json::to_string_pretty(&p).unwrap();
             if let Some(out) = arg_value(args, "--out") {
-                std::fs::write(&out, &text).unwrap_or_else(|e| die(&e));
+                cli_write_regular_nofollow(Path::new(&out), text.as_bytes())
+                    .unwrap_or_else(|e| die(&e));
             }
             println!("{text}");
         }

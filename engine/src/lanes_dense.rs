@@ -140,13 +140,17 @@ pub fn shortlist_ppr(
     let set: std::collections::HashSet<u64> = shortlist.iter().copied().collect();
     let mut adj: HashMap<u64, Vec<(u64, f64)>> = HashMap::new();
     for (&(a, b), &w) in edges {
+        let w = w as f64;
+        if !w.is_finite() || w <= 0.0 {
+            continue;
+        }
         let (u, v) = if set.contains(&a) && set.contains(&b) {
             (a, b)
         } else {
             continue;
         };
-        adj.entry(u).or_default().push((v, w as f64));
-        adj.entry(v).or_default().push((u, w as f64));
+        adj.entry(u).or_default().push((v, w));
+        adj.entry(v).or_default().push((u, w));
     }
     for _ in 0..hops {
         let mut next: HashMap<u64, f64> = HashMap::new();
@@ -230,11 +234,7 @@ pub fn fuse_dense(
         let t = terms[i].iter().sum::<f64>();
         fused.push((shortlist[i], t + alpha * rank_prior[i], i));
     }
-    fused.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.2.cmp(&b.2))
-    });
+    fused.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
     fused.truncate(topn.min(n));
     fused.into_iter().map(|(id, _, _)| id).collect()
 }

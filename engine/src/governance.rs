@@ -188,6 +188,26 @@ pub fn decide(store: &mut Store, req: &DecideRequest) -> Result<DecideOutcome, S
     if trimmed.is_empty() {
         return Err("decision content must be non-empty".into());
     }
+    if let Some(rest) = trimmed
+        .to_ascii_lowercase()
+        .strip_prefix("supersedes ")
+        .and_then(|r| r.split_once(':'))
+    {
+        let (head, body) = rest;
+        if head
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | ',' | '#'))
+        {
+            for tok in head.split(|c: char| !c.is_ascii_digit()) {
+                if !tok.is_empty() && tok.parse::<u64>().is_err() {
+                    return Err(format!("invalid decision ID in Supersedes header: {tok}"));
+                }
+            }
+            if body.trim().is_empty() {
+                return Err("decision content after Supersedes header must be non-empty".into());
+            }
+        }
+    }
     if let Some(kind) = detect_inline_secret(trimmed) {
         return Err(format!(
             "refused decision containing secret pattern: {kind}"
@@ -253,8 +273,7 @@ pub fn decide(store: &mut Store, req: &DecideRequest) -> Result<DecideOutcome, S
     }
     conflicts.sort_by(|a, b| {
         b.overlap
-            .partial_cmp(&a.overlap)
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .total_cmp(&a.overlap)
             .then_with(|| a.id.cmp(&b.id))
     });
 
@@ -961,12 +980,59 @@ fn resolve_path_for_overlap(p: &Path) -> Result<PathBuf, String> {
     }
 }
 
+fn ensure_non_symlink_dir_nofollow(dir: &Path, label: &str) -> Result<(), String> {
+    crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false)
+        .map_err(|e| format!("failed preparing {label} dir {}: {e}", dir.display()))
+}
+
 /// Losslessly compact a rolling `NOW.md` file under `max_bytes` (hard cap 4095 bytes)
 /// while archiving displaced blocks and mechanically verifying 100% receipt token conservation.
+fn read_regular_utf8_bounded(path: &Path, max_bytes: u64, label: &str) -> Result<String, String> {
+    use std::io::Read;
+    crate::augmemdb::refuse_symlink_ancestors(path)
+        .map_err(|e| format!("failed opening {label} {}: {e}", path.display()))?;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("failed opening {label} {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed inspecting {label} {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{label} must be a regular non-symlink file"));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "{label} exceeds max allowed size ({max_bytes} bytes)"
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("failed reading {label} {}: {e}", path.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "{label} exceeds max allowed size ({max_bytes} bytes)"
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| format!("invalid UTF-8 in {label} {}: {e}", path.display()))
+}
+
 pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String> {
     if opts.max_bytes < 512 || opts.max_bytes > 4095 {
         return Err("max_bytes must be within 512..=4095".into());
     }
+    crate::augmemdb::refuse_symlink_ancestors(&opts.file)
+        .map_err(|e| format!("cannot inspect {}: {e}", opts.file.display()))?;
+    crate::augmemdb::refuse_symlink_ancestors(&opts.archive)
+        .map_err(|e| format!("cannot inspect {}: {e}", opts.archive.display()))?;
     let meta = fs::symlink_metadata(&opts.file)
         .map_err(|e| format!("cannot inspect {}: {e}", opts.file.display()))?;
     if !meta.file_type().is_file() {
@@ -992,8 +1058,8 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
             }
         }
     }
-    let input = fs::read_to_string(&opts.file)
-        .map_err(|e| format!("failed reading {}: {e}", opts.file.display()))?;
+    const MAX_COMPACT_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+    let input = read_regular_utf8_bounded(&opts.file, MAX_COMPACT_INPUT_BYTES, "NOW.md")?;
     if let Some(kind) = detect_inline_secret(&input) {
         return Err(format!(
             "refused compacting NOW.md containing secret pattern: {kind}"
@@ -1141,13 +1207,9 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
     }
 
     // Mechanically verify 100% Receipt Token Conservation across (compacted U existing_archive U archive_addition).
+    const MAX_COMPACT_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
     let existing_archive = if opts.archive.exists() {
-        fs::read_to_string(&opts.archive).map_err(|e| {
-            format!(
-                "failed reading existing archive {}: {e}",
-                opts.archive.display()
-            )
-        })?
+        read_regular_utf8_bounded(&opts.archive, MAX_COMPACT_ARCHIVE_BYTES, "archive")?
     } else {
         String::new()
     };
@@ -1183,6 +1245,7 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
+        ensure_non_symlink_dir_nofollow(file_parent, "--file")?;
         let mut reserved: Option<(PathBuf, fs::File)> = None;
         for attempt in 0u32..64 {
             let nanos = std::time::SystemTime::now()
@@ -1193,11 +1256,16 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
                 ".augmem-now-{}-{nanos}-{attempt}.tmp",
                 std::process::id()
             ));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
+            let mut tmp_opts = OpenOptions::new();
+            tmp_opts.write(true).create_new(true);
+            #[cfg(unix)]
             {
+                use std::os::unix::fs::OpenOptionsExt;
+                tmp_opts
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            match tmp_opts.open(&candidate) {
                 Ok(f) => {
                     reserved = Some((candidate, f));
                     break;
@@ -1237,8 +1305,7 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         // Step 3: Append displaced blocks to archive (with live fd inode checks before any write).
         if let Some(parent) = opts.archive.parent() {
             if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("failed creating archive dir: {e}"))?;
+                ensure_non_symlink_dir_nofollow(parent, "--archive")?;
             }
         }
         if let Ok(ameta) = fs::symlink_metadata(&opts.archive) {
@@ -1264,7 +1331,9 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                archive_opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+                archive_opts
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
             }
             let mut af = archive_opts
                 .open(&opts.archive)
@@ -1290,7 +1359,7 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
         }
 
         // Step 4: Post-write on-disk readback verification BEFORE atomic rename.
-        let on_disk_tmp = fs::read_to_string(&tmp_guard.path)
+        let on_disk_tmp = read_regular_utf8_bounded(&tmp_guard.path, 4096, "temp NOW.md")
             .map_err(|e| format!("post-write readback failed on temp NOW.md: {e}"))?;
         if on_disk_tmp != compacted
             || on_disk_tmp.len() > opts.max_bytes
@@ -1299,8 +1368,7 @@ pub fn compact_now(opts: &CompactNowOptions) -> Result<CompactNowReport, String>
             return Err("fail-closed: post-write temp NOW.md verification failed".into());
         }
         let on_disk_archive = if opts.archive.exists() {
-            fs::read_to_string(&opts.archive)
-                .map_err(|e| format!("post-write readback failed on archive: {e}"))?
+            read_regular_utf8_bounded(&opts.archive, MAX_COMPACT_ARCHIVE_BYTES, "archive")?
         } else {
             String::new()
         };
@@ -1512,6 +1580,118 @@ fn store_content_digest(store: &Store) -> Result<(usize, String), String> {
     Ok((rows.len(), format!("{:x}", h.finalize())))
 }
 
+fn write_regular_nofollow_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    if let Ok(m) = fs::symlink_metadata(path) {
+        if m.file_type().is_symlink() || !m.file_type().is_file() {
+            return Err(format!(
+                "refusing symlink or non-regular output path: {}",
+                path.display()
+            ));
+        }
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    ensure_non_symlink_dir_nofollow(parent, "--board-out")?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid output path: {}", path.display()))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}-{nanos}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating temp output {}: {e}", tmp.display()))?;
+    if !f
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", tmp.display()))?
+        .file_type()
+        .is_file()
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "temp path is not a regular file: {}",
+            tmp.display()
+        ));
+    }
+    if let Err(e) = f.write_all(data).and_then(|()| f.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing temp output {}: {e}", tmp.display()));
+    }
+    drop(f);
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("failed publishing output {}: {e}", path.display())
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(d) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(parent)
+        {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
+fn copy_regular_nofollow(src: &Path, dst: &Path) -> Result<(), String> {
+    crate::augmemdb::refuse_symlink_ancestors(src)
+        .map_err(|e| format!("open {} failed: {e}", src.display()))?;
+    if let Some(parent) = dst.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_non_symlink_dir_nofollow(parent, "copy destination")?;
+    }
+    let mut ro = OpenOptions::new();
+    ro.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        ro.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut sf = ro
+        .open(src)
+        .map_err(|e| format!("open {} failed: {e}", src.display()))?;
+    if !sf
+        .metadata()
+        .map_err(|e| format!("stat {} failed: {e}", src.display()))?
+        .file_type()
+        .is_file()
+    {
+        return Err(format!(
+            "copy source is not a regular file: {}",
+            src.display()
+        ));
+    }
+    let mut wo = OpenOptions::new();
+    wo.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        wo.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut df = wo
+        .open(dst)
+        .map_err(|e| format!("create {} failed: {e}", dst.display()))?;
+    std::io::copy(&mut sf, &mut df)
+        .and_then(|_| df.sync_all())
+        .map_err(|e| format!("copy {} failed: {e}", src.display()))
+}
+
 fn copy_dir_non_symlink(src: &Path, dst: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(src)
         .map_err(|e| format!("cannot inspect store path {}: {e}", src.display()))?;
@@ -1519,13 +1699,9 @@ fn copy_dir_non_symlink(src: &Path, dst: &Path) -> Result<(), String> {
         return Err("store path must not be a symlink".into());
     }
     if meta.is_file() {
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
-        }
-        fs::copy(src, dst).map_err(|e| format!("copy {} failed: {e}", src.display()))?;
-        return Ok(());
+        return copy_regular_nofollow(src, dst);
     }
-    fs::create_dir_all(dst).map_err(|e| format!("mkdir {} failed: {e}", dst.display()))?;
+    ensure_non_symlink_dir_nofollow(dst, "copy dir")?;
     for entry in fs::read_dir(src).map_err(|e| format!("read_dir failed: {e}"))? {
         let entry = entry.map_err(|e| format!("read_dir entry failed: {e}"))?;
         let name = entry.file_name();
@@ -1543,7 +1719,7 @@ fn copy_dir_non_symlink(src: &Path, dst: &Path) -> Result<(), String> {
         if emeta.is_dir() {
             copy_dir_non_symlink(&sp, &dp)?;
         } else if emeta.is_file() {
-            fs::copy(&sp, &dp).map_err(|e| format!("copy {} failed: {e}", sp.display()))?;
+            copy_regular_nofollow(&sp, &dp)?;
         }
     }
     Ok(())
@@ -1558,6 +1734,16 @@ pub fn backup_restore_drill(
     store_path: &Path,
     key: Option<&crate::crypto::KeySource>,
 ) -> Result<DrillReport, String> {
+    crate::augmemdb::refuse_symlink_ancestors(store_path)
+        .map_err(|e| format!("cannot inspect store path {}: {e}", store_path.display()))?;
+    let sp_meta = fs::symlink_metadata(store_path)
+        .map_err(|e| format!("failed inspecting store path {}: {e}", store_path.display()))?;
+    if sp_meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlink store path in drill: {}",
+            store_path.display()
+        ));
+    }
     let (live_nodes, live_digest) = store_content_digest(store)?;
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
@@ -1572,10 +1758,29 @@ pub fn backup_restore_drill(
     dir.create(&tmp_root)
         .map_err(|e| format!("creating drill directory: {e}"))?;
     let restored_path = tmp_root.join("store.mdbx");
-    let source = if store_path.is_dir() {
+    let source = if sp_meta.file_type().is_dir() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(store_path)
+                .map_err(|e| {
+                    format!(
+                        "failed opening store directory {}: {e}",
+                        store_path.display()
+                    )
+                })?;
+        }
         store_path.join("store.mdbx")
-    } else {
+    } else if sp_meta.file_type().is_file() {
         store_path.to_owned()
+    } else {
+        return Err(format!(
+            "store path must be a regular non-symlink file or directory: {}",
+            store_path.display()
+        ));
     };
     let copy_res = copy_dir_non_symlink(&source, &restored_path);
     if let Err(e) = copy_res {
@@ -1684,7 +1889,7 @@ pub fn maintain_with_key(
     let board = run_board(store, Some(&opts.store_path), opts.project_id.as_deref())?;
     if let Some(out) = &opts.board_out {
         if !opts.dry_run {
-            fs::write(out, &board.markdown)
+            write_regular_nofollow_atomic(out, board.markdown.as_bytes())
                 .map_err(|e| format!("failed writing board to {}: {e}", out.display()))?;
         }
     }

@@ -100,7 +100,7 @@ fn eligible(n: &Node, now: i64) -> bool {
         && n.mem_type.is_fast()
         && n.reach == Reach::Ambient
         && n.memory.is_none()
-        && n.created_at <= now - RECENCY_GUARD_SECS
+        && n.created_at <= now.saturating_sub(RECENCY_GUARD_SECS)
         && n.dual_class.as_deref() != Some("00")
         && !n.is_phi_motif
 }

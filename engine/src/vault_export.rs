@@ -1349,6 +1349,9 @@ pub fn export(st: &Store, out: &Path, opts: &ExportOpts) -> Result<ExportReport,
     }
     lock_ns.sort();
     rep.locked_ns = lock_ns.clone();
+    if !opts.dry_run {
+        ensure_non_symlink_dir(out)?;
+    }
     let mut manifest: Vec<u8> = Vec::new();
     let mut made_dirs: HashSet<PathBuf> = HashSet::new();
     let mut write_file = |rel: &Path, text: &str, rep: &mut ExportReport| -> Result<(), String> {
@@ -1360,10 +1363,10 @@ pub fn export(st: &Store, out: &Path, opts: &ExportOpts) -> Result<ExportReport,
         let full = out.join(rel);
         if let Some(d) = full.parent() {
             if made_dirs.insert(d.to_path_buf()) {
-                std::fs::create_dir_all(d).map_err(|e| format!("mkdir {}: {e}", d.display()))?;
+                ensure_non_symlink_dir_under(out, d)?;
             }
         }
-        std::fs::write(&full, text).map_err(|e| format!("write {}: {e}", full.display()))
+        write_regular_nofollow(&full, text.as_bytes())
     };
 
     // pass 2: notes
@@ -1470,30 +1473,108 @@ pub fn export(st: &Store, out: &Path, opts: &ExportOpts) -> Result<ExportReport,
 
     if !opts.dry_run {
         let mdir = out.join(MANIFEST_DIR);
-        std::fs::create_dir_all(&mdir).map_err(|e| e.to_string())?;
-        std::fs::write(mdir.join(MANIFEST_FILE), &manifest).map_err(|e| e.to_string())?;
+        ensure_non_symlink_dir_under(out, &mdir)?;
+        write_regular_nofollow(&mdir.join(MANIFEST_FILE), &manifest)?;
         let ob = out.join(".obsidian");
-        if !ob.exists() {
-            std::fs::create_dir_all(&ob).map_err(|e| e.to_string())?;
-            std::fs::write(
-                ob.join("app.json"),
+        ensure_non_symlink_dir_under(out, &ob)?;
+        let app_json = ob.join("app.json");
+        if std::fs::symlink_metadata(&app_json).is_err() {
+            write_regular_nofollow(
+                &app_json,
                 b"{\"alwaysUpdateLinks\":true,\"newLinkFormat\":\"shortest\"}\n",
-            )
-            .map_err(|e| e.to_string())?;
+            )?;
         }
     }
     rep.elapsed_s = t0.elapsed().as_secs_f64();
     if !opts.dry_run {
-        let mut f = std::fs::File::create(out.join(MANIFEST_DIR).join("export.json"))
-            .map_err(|e| e.to_string())?;
-        let _ = f.write_all(serde_json::to_string_pretty(&rep).unwrap().as_bytes());
+        let body = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+        write_regular_nofollow(&out.join(MANIFEST_DIR).join("export.json"), body.as_bytes())?;
     }
     Ok(rep)
 }
 
+fn ensure_non_symlink_dir(dir: &Path) -> Result<(), String> {
+    crate::http_auth::ensure_dir_no_symlink_ancestors(dir, false)
+        .map_err(|e| format!("vault_export refuses {}: {e}", dir.display()))
+}
+
+fn ensure_non_symlink_dir_under(root: &Path, dir: &Path) -> Result<(), String> {
+    ensure_non_symlink_dir(root)?;
+    let Ok(rel) = dir.strip_prefix(root) else {
+        return ensure_non_symlink_dir(dir);
+    };
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp.as_os_str());
+        ensure_non_symlink_dir(&cur)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn read_regular_utf8_nofollow(path: &Path, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read;
+    crate::augmemdb::refuse_symlink_ancestors(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "file exceeds {max_bytes} bytes: {}",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "file exceeds {max_bytes} bytes: {}",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("utf8 {}: {e}", path.display()))
+}
+
+fn write_regular_nofollow(path: &Path, data: &[u8]) -> Result<(), String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f = opts
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
+    f.write_all(data)
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 pub fn load_manifest(vault: &Path) -> Result<Vec<ManifestEntry>, String> {
+    const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
     let p = vault.join(MANIFEST_DIR).join(MANIFEST_FILE);
-    let t = std::fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+    let t = read_regular_utf8_nofollow(&p, MAX_MANIFEST_BYTES)?;
     t.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).map_err(|e| e.to_string()))
@@ -1503,8 +1584,14 @@ pub fn load_manifest(vault: &Path) -> Result<Vec<ManifestEntry>, String> {
 /// Every `.md` under `root`, skipping dot-dirs (`.obsidian`, `.mx`, `.git`).
 pub fn walk_md(root: &Path, skip_dirs: &[&str]) -> Vec<PathBuf> {
     let mut out = Vec::new();
+    if ensure_non_symlink_dir_ro(root).is_err() {
+        return out;
+    }
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
+        if ensure_non_symlink_dir_ro(&d).is_err() {
+            continue;
+        }
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
         };
@@ -1512,6 +1599,9 @@ pub fn walk_md(root: &Path, skip_dirs: &[&str]) -> Vec<PathBuf> {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
             let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
             if ft.is_dir() {
                 if name.starts_with('.') || skip_dirs.contains(&name.as_str()) {
                     continue;
@@ -1524,6 +1614,31 @@ pub fn walk_md(root: &Path, skip_dirs: &[&str]) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+fn ensure_non_symlink_dir_ro(dir: &Path) -> Result<(), String> {
+    let mut cursor = PathBuf::new();
+    for comp in dir.components() {
+        cursor.push(comp.as_os_str());
+        let cm = std::fs::symlink_metadata(&cursor).map_err(|e| e.to_string())?;
+        if cm.file_type().is_symlink() {
+            return Err(format!("symlink ancestor component: {}", cursor.display()));
+        }
+    }
+    let m = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if m.file_type().is_symlink() || !m.file_type().is_dir() {
+        return Err(format!("not a non-symlink directory: {}", dir.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(dir)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1553,7 +1668,7 @@ pub fn check_links(root: &Path) -> LinkCheck {
     };
     c.duplicate_basenames = names.values().filter(|v| **v > 1).count() as u64;
     for f in &files {
-        let Ok(t) = std::fs::read_to_string(f) else {
+        let Ok(t) = read_regular_utf8_nofollow(f, 16 * 1024 * 1024) else {
             continue;
         };
         let mut rest = t.as_str();

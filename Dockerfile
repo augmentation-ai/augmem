@@ -2,7 +2,22 @@
 # Multi-stage clean-room build for augmem MCP stdio server (Glama / OCI compatible).
 # Loopback/stdio-only, non-root runtime, zero telemetry, zero bundled model weights.
 
-FROM rust:bookworm AS builder
+# Supply-chain pin policy (SEC-T4-007): all FROM base images must be pinned by @sha256:<64-hex> digest.
+# Replace the RUST_BUILDER_IMAGE offline placeholder with the verified registry digest before building.
+# DEBIAN_RUNTIME_IMAGE reuses the verified Debian 12 digest already pinned in .github/workflows/release.yml.
+ARG RUST_BUILDER_IMAGE=rust:bookworm@sha256:REPLACE_WITH_VERIFIED_RUST_BOOKWORM_DIGEST
+ARG DEBIAN_RUNTIME_IMAGE=debian@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+
+FROM ${RUST_BUILDER_IMAGE} AS builder
+ARG RUST_BUILDER_IMAGE
+RUN case "$RUST_BUILDER_IMAGE" in \
+        *[[:space:]]*) echo "error: RUST_BUILDER_IMAGE must not contain whitespace" >&2; exit 1 ;; \
+        *@sha256:0000000000000000000000000000000000000000000000000000000000000000) \
+          echo "error: RUST_BUILDER_IMAGE must not use an all-zero placeholder digest" >&2; exit 1 ;; \
+        *@sha256:*) \
+          printf '%s\n' "$RUST_BUILDER_IMAGE" | grep -Eq '^[^[:space:]]+@sha256:[0-9a-f]{64}$' || { echo "error: RUST_BUILDER_IMAGE must be pinned by @sha256:<64-hex>" >&2; exit 1; } ;; \
+        *) echo "error: RUST_BUILDER_IMAGE must be pinned by @sha256:<64-hex>" >&2; exit 1 ;; \
+      esac
 ARG TARGETARCH
 RUN case "$TARGETARCH" in amd64|arm64) ;; *) exit 1 ;; esac
 WORKDIR /src
@@ -31,7 +46,16 @@ ENV RUSTFLAGS="--remap-path-prefix=/src=/build -C strip=symbols"
 RUN cargo build --locked --release --features v3-monolith --bin augmem \
     && /src/target/release/augmem --help >/dev/null
 
-FROM debian:bookworm-slim AS runtime
+FROM ${DEBIAN_RUNTIME_IMAGE} AS runtime
+ARG DEBIAN_RUNTIME_IMAGE
+RUN case "$DEBIAN_RUNTIME_IMAGE" in \
+        *[[:space:]]*) echo "error: DEBIAN_RUNTIME_IMAGE must not contain whitespace" >&2; exit 1 ;; \
+        *@sha256:0000000000000000000000000000000000000000000000000000000000000000) \
+          echo "error: DEBIAN_RUNTIME_IMAGE must not use an all-zero placeholder digest" >&2; exit 1 ;; \
+        *@sha256:*) \
+          printf '%s\n' "$DEBIAN_RUNTIME_IMAGE" | grep -Eq '^[^[:space:]]+@sha256:[0-9a-f]{64}$' || { echo "error: DEBIAN_RUNTIME_IMAGE must be pinned by @sha256:<64-hex>" >&2; exit 1; } ;; \
+        *) echo "error: DEBIAN_RUNTIME_IMAGE must be pinned by @sha256:<64-hex>" >&2; exit 1 ;; \
+      esac
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates git libgcc-s1 \
     && rm -rf /var/lib/apt/lists/* \

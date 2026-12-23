@@ -122,6 +122,50 @@ fn budget_check(doc: &Doc, limit_chars: usize) -> Result<usize, (usize, usize)> 
 // ---------------------------------------------------------------- sources
 
 /// Parsed builder configuration (a JSON file named by SUBSTRATE_BLOCK_SOURCES).
+const MAX_BLOCK_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_regular_bytes_nofollow(path: &str, what: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut cursor = std::path::PathBuf::new();
+    for comp in std::path::Path::new(path).components() {
+        cursor.push(comp.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!(
+                    "{what} {path}: refuses symlink path component {}",
+                    cursor.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(format!("{what} {path}: {e}")),
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| format!("{what} {path}: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("{what} {path}: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{what} {path}: not a regular file"));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!("{what} {path}: exceeds {max_bytes} byte cap"));
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{what} {path}: {e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("{what} {path}: grew past {max_bytes} byte cap"));
+    }
+    Ok(buf)
+}
+
 #[derive(Clone, Debug)]
 pub struct Sources {
     pub cfg: Value,
@@ -133,7 +177,7 @@ impl Sources {
         Self::load(&p).ok()
     }
     pub fn load(path: &str) -> Result<Self, String> {
-        let b = std::fs::read(path).map_err(|e| format!("sources {path}: {e}"))?;
+        let b = read_regular_bytes_nofollow(path, "sources", MAX_BLOCK_INPUT_BYTES)?;
         let cfg: Value = serde_json::from_slice(&b).map_err(|e| format!("sources {path}: {e}"))?;
         Ok(Sources { cfg })
     }
@@ -184,7 +228,7 @@ fn read_json(p: &Option<String>, what: &str) -> Result<Value, String> {
     let p = p
         .as_ref()
         .ok_or_else(|| format!("{what}: not configured"))?;
-    let b = std::fs::read(p).map_err(|e| format!("{what} {p}: {e}"))?;
+    let b = read_regular_bytes_nofollow(p, what, MAX_BLOCK_INPUT_BYTES)?;
     serde_json::from_slice(&b).map_err(|e| format!("{what} {p}: {e}"))
 }
 
@@ -246,7 +290,7 @@ fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
 fn units(src: &Sources) -> Result<Vec<UnitInfo>, String> {
     if let Some(f) = src.path("units_file") {
         // Deterministic override for tests / hosts without systemd.
-        let b = std::fs::read(&f).map_err(|e| format!("units_file {f}: {e}"))?;
+        let b = read_regular_bytes_nofollow(&f, "units_file", MAX_BLOCK_INPUT_BYTES)?;
         let mut v: Vec<UnitInfo> = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
         v.sort_by(|a, b| a.unit.cmp(&b.unit));
         return Ok(v);
@@ -563,7 +607,8 @@ fn build_system_map(src: &Sources) -> Result<Built, String> {
 
 fn roadmap_titles(src: &Sources) -> Result<Vec<String>, String> {
     let p = src.path("roadmap").ok_or("roadmap: not configured")?;
-    let body = std::fs::read_to_string(&p).map_err(|e| format!("roadmap {p}: {e}"))?;
+    let raw = read_regular_bytes_nofollow(&p, "roadmap", MAX_BLOCK_INPUT_BYTES)?;
+    let body = String::from_utf8(raw).map_err(|e| format!("roadmap {p}: {e}"))?;
     let head = src
         .cfg
         .get("roadmap_heading_prefix")
@@ -1122,7 +1167,7 @@ pub fn ensure_fresh(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let now = now_secs();
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     s.refresh().map_err(|e| format!("refresh failed: {e}"))?;
     let cur = head(&s, scope, label)?;
     let result: Result<bool, String> = (|| {
@@ -1374,7 +1419,7 @@ pub fn get(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
             eprintln!("augmem: core block {scope}/{label}: {e}");
         }
     }
-    let s = store.lock().unwrap();
+    let s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }
@@ -1402,7 +1447,7 @@ pub fn get(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
 /// `GET /blocks[?scope=prefix]`
 pub fn list(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
     let prefix = qparam(path, "scope").unwrap_or("").to_owned();
-    let s = store.lock().unwrap();
+    let s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }
@@ -1485,7 +1530,7 @@ pub fn propose_at(store: &Arc<Mutex<Store>>, body: &[u8], now: i64) -> Reply {
     let src_rev = sf("src_rev", 128);
     let base_rev = req.get("base_rev").and_then(|v| v.as_u64());
 
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }

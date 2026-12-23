@@ -54,7 +54,12 @@ impl Req {
             "must_recall" => {
                 self.must_recall = val
                     .split(',')
-                    .filter_map(|x| x.trim().parse::<u64>().ok())
+                    .filter_map(|x| {
+                        let t = x.trim_matches(|c| c == ' ' || c == '\t');
+                        (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                            .then(|| t.parse::<u64>().ok())
+                            .flatten()
+                    })
                     .take(MAX_MUST_RECALL)
                     .collect();
                 true

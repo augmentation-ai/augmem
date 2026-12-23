@@ -27,9 +27,46 @@ impl RerankTable {
     /// `ExpandTable::load`: a silently-absent lane is honest; a half-parsed
     /// one is silently wrong and worse.
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
-        let f = std::fs::File::open(path)
+        const MAX_RERANK_BYTES: u64 = 32 * 1024 * 1024;
+        use std::io::Read;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let f = opts
+            .open(path)
             .map_err(|e| format!("rerank sidecar {}: {e}", path.display()))?;
-        let rdr = std::io::BufReader::new(f);
+        let meta = f
+            .metadata()
+            .map_err(|e| format!("rerank sidecar {}: {e}", path.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "rerank sidecar {}: not a regular file",
+                path.display()
+            ));
+        }
+        if meta.len() > MAX_RERANK_BYTES {
+            return Err(format!(
+                "rerank sidecar {}: exceeds {} byte cap",
+                path.display(),
+                MAX_RERANK_BYTES
+            ));
+        }
+        let mut raw = Vec::new();
+        f.take(MAX_RERANK_BYTES.saturating_add(1))
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("rerank sidecar {}: {e}", path.display()))?;
+        if raw.len() as u64 > MAX_RERANK_BYTES {
+            return Err(format!(
+                "rerank sidecar {}: exceeds {} byte cap",
+                path.display(),
+                MAX_RERANK_BYTES
+            ));
+        }
+        let rdr = std::io::BufReader::new(std::io::Cursor::new(raw));
         let mut t = RerankTable::default();
         for (ln, line) in rdr.lines().enumerate() {
             let line = line.map_err(|e| format!("sidecar line {}: {e}", ln + 1))?;

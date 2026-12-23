@@ -111,10 +111,7 @@ struct Cand {
 impl Eq for Cand {}
 impl Ord for Cand {
     fn cmp(&self, o: &Self) -> Ordering {
-        self.d
-            .partial_cmp(&o.d)
-            .unwrap_or(Ordering::Equal)
-            .then(self.i.cmp(&o.i))
+        self.d.total_cmp(&o.d).then(self.i.cmp(&o.i))
     }
 }
 impl PartialOrd for Cand {
@@ -269,6 +266,9 @@ fn splitmix64(mut x: u64) -> u64 {
 /// Deterministic level from the node id (not from insertion order), so the
 /// level structure is reproducible across builds.
 fn level_for(id: u64, m: usize) -> u8 {
+    if m <= 1 {
+        return 0;
+    }
     let u = ((splitmix64(id ^ 0x5eed_a11a_0000_0005) >> 11) as f64 + 1.0) / (1u64 << 53) as f64;
     let ml = 1.0 / (m as f64).ln();
     ((-u.ln() * ml).floor() as i64).clamp(0, 15) as u8
@@ -473,7 +473,7 @@ impl Hnsw {
                     let mut q: Vec<f32> = Vec::with_capacity(dim);
                     let mut scratch: Vec<f32> = Vec::with_capacity(dim);
                     let nb = |i: u32, l: usize, out: &mut Vec<u32>| {
-                        let g = links[i as usize].lock().unwrap();
+                        let g = links[i as usize].lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(v) = g.get(l) {
                             out.extend_from_slice(v);
                         }
@@ -486,7 +486,7 @@ impl Hnsw {
                         let iu = i as u32;
                         let lvl = levels[i];
                         decode_row(&vecs, dim, iu, &mut q);
-                        let (ep, maxl) = *entry.read().unwrap();
+                        let (ep, maxl) = *entry.read().unwrap_or_else(|e| e.into_inner());
                         let mut cur = Cand {
                             d: 1.0 - dot_f32_f16(&q, row(&vecs, dim, ep)),
                             i: ep,
@@ -511,7 +511,7 @@ impl Hnsw {
                                 // already have back-linked into this layer's
                                 // list; overwriting dropped those edges and
                                 // stranded nodes (2.2% unreachable measured).
-                                let mut g = links[i].lock().unwrap();
+                                let mut g = links[i].lock().unwrap_or_else(|e| e.into_inner());
                                 let cur = &mut g[l];
                                 for &x in &sel {
                                     if !cur.contains(&x) {
@@ -532,7 +532,9 @@ impl Hnsw {
                                 }
                             }
                             for &nbr in &sel {
-                                let mut g = links[nbr as usize].lock().unwrap();
+                                let mut g = links[nbr as usize]
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
                                 let lst = &mut g[l];
                                 if lst.contains(&iu) {
                                     continue;
@@ -559,7 +561,7 @@ impl Hnsw {
                             }
                         }
                         if lvl > maxl {
-                            let mut e = entry.write().unwrap();
+                            let mut e = entry.write().unwrap_or_else(|e| e.into_inner());
                             if lvl > e.1 {
                                 *e = (iu, lvl);
                             }
@@ -569,7 +571,7 @@ impl Hnsw {
                 });
             }
         });
-        let (entry, max_level) = *entry.read().unwrap();
+        let (entry, max_level) = *entry.read().unwrap_or_else(|e| e.into_inner());
         let mut layer0 = vec![NONE; n * m0];
         let mut upper: Vec<Vec<Vec<u32>>> = Vec::with_capacity(n);
         for (i, lk) in links.into_iter().enumerate() {
@@ -638,7 +640,20 @@ impl Hnsw {
             Self::sidecar_name(&self.era, self.stamp),
             std::process::id()
         ));
-        let f = std::fs::File::create(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let f = opts.open(&tmp)?;
+        if !f.metadata()?.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "hnsw tmp path is not a regular file",
+            ));
+        }
         let mut w = HashW {
             w: std::io::BufWriter::with_capacity(1 << 22, f),
             h: blake3::Hasher::new(),
@@ -704,6 +719,10 @@ impl Hnsw {
     pub fn load(path: &std::path::Path) -> Result<Hnsw, String> {
         let t0 = std::time::Instant::now();
         let f = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+        let file_len = f
+            .metadata()
+            .map_err(|e| format!("stat {}: {e}", path.display()))?
+            .len();
         let mut r = HashR {
             r: std::io::BufReader::with_capacity(1 << 22, f),
             h: blake3::Hasher::new(),
@@ -719,36 +738,90 @@ impl Hnsw {
         let mut era = [0u8; 8];
         r.get(&mut era)?;
         let stamp = r.u64()?;
-        let dim = r.u64()? as usize;
-        let n = r.u64()? as usize;
-        let m = r.u64()? as usize;
-        let m0 = r.u64()? as usize;
-        let ef_c = r.u64()? as usize;
+        let dim_u64 = r.u64()?;
+        let n_u64 = r.u64()?;
+        let m_u64 = r.u64()?;
+        let m0_u64 = r.u64()?;
+        let ef_c_u64 = r.u64()?;
         let build_ms = r.u64()?;
         let entry = r.u32()?;
         let mut ml = [0u8; 1];
         r.get(&mut ml)?;
         let max_level = ml[0];
+        let dim = usize::try_from(dim_u64).map_err(|_| "implausible header".to_string())?;
+        let n = usize::try_from(n_u64).map_err(|_| "implausible header".to_string())?;
+        let m = usize::try_from(m_u64).map_err(|_| "implausible header".to_string())?;
+        let m0 = usize::try_from(m0_u64).map_err(|_| "implausible header".to_string())?;
+        let ef_c = usize::try_from(ef_c_u64).map_err(|_| "implausible header".to_string())?;
         if dim == 0
             || dim > 1 << 16
             || n > 1 << 31
+            || m == 0
+            || m > 256
             || m0 == 0
             || m0 > 256
+            || max_level > 32
+            || (n == 0 && (entry != 0 || max_level != 0))
             || (n > 0 && entry as usize >= n)
         {
             return Err("implausible header".into());
         }
+        let ids_bytes = n_u64
+            .checked_mul(8)
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        let lv_bytes = n_u64;
+        let l0_bytes = n_u64
+            .checked_mul(m0_u64)
+            .and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        let vec_bytes = n_u64
+            .checked_mul(dim_u64)
+            .and_then(|v| v.checked_mul(2))
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        let min_total = 81u64
+            .checked_add(ids_bytes)
+            .and_then(|v| v.checked_add(lv_bytes))
+            .and_then(|v| v.checked_add(l0_bytes))
+            .and_then(|v| v.checked_add(vec_bytes))
+            .and_then(|v| v.checked_add(32))
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        if file_len < min_total {
+            return Err(format!(
+                "sidecar truncated: len={file_len} < min={min_total}"
+            ));
+        }
+        let mut upper_budget = file_len - min_total;
         let mut ids = Vec::with_capacity(n);
         r.read_u64s(n, &mut ids)?;
         let mut levels = vec![0u8; n];
         r.get(&mut levels)?;
-        let mut layer0 = Vec::with_capacity(n * m0);
-        r.read_u32s(n * m0, &mut layer0)?;
+        if levels.iter().any(|&lv| lv > max_level) {
+            return Err("node level exceeds max_level".into());
+        }
+        let l0_elems = n
+            .checked_mul(m0)
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        let mut layer0 = Vec::with_capacity(l0_elems);
+        r.read_u32s(l0_elems, &mut layer0)?;
         let mut upper: Vec<Vec<Vec<u32>>> = Vec::with_capacity(n);
         for &lv in &levels {
+            let lv_hdr_bytes = (lv as u64) * 2;
+            if lv_hdr_bytes > upper_budget {
+                return Err(format!(
+                    "sidecar upper budget exceeded: need={lv_hdr_bytes} > rem={upper_budget}"
+                ));
+            }
+            upper_budget -= lv_hdr_bytes;
             let mut ls = Vec::with_capacity(lv as usize);
             for _ in 0..lv {
                 let c = r.u16()? as usize;
+                let c_bytes = (c as u64) * 4;
+                if c_bytes > upper_budget {
+                    return Err(format!(
+                        "sidecar upper list budget exceeded: need={c_bytes} > rem={upper_budget}"
+                    ));
+                }
+                upper_budget -= c_bytes;
                 let mut v = Vec::with_capacity(c);
                 r.read_u32s(c, &mut v)?;
                 if v.iter().any(|&x| x as usize >= n) {
@@ -761,8 +834,11 @@ impl Hnsw {
         if layer0.iter().any(|&x| x != NONE && x as usize >= n) {
             return Err("layer0 neighbour out of range".into());
         }
-        let mut vecs = Vec::with_capacity(n * dim);
-        r.read_u16s(n * dim, &mut vecs)?;
+        let vec_elems = n
+            .checked_mul(dim)
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        let mut vecs = Vec::with_capacity(vec_elems);
+        r.read_u16s(vec_elems, &mut vecs)?;
         let want = *r.h.finalize().as_bytes();
         let mut got = [0u8; 32];
         r.r.read_exact(&mut got)
@@ -851,7 +927,10 @@ impl<R: Read> HashR<R> {
         Ok(())
     }
     fn read_u64s(&mut self, n: usize, out: &mut Vec<u64>) -> Result<(), String> {
-        self.chunked(n * 8, |b| {
+        let bytes = n
+            .checked_mul(8)
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        self.chunked(bytes, |b| {
             out.extend(
                 b.chunks_exact(8)
                     .map(|x| u64::from_le_bytes(x.try_into().unwrap())),
@@ -859,7 +938,10 @@ impl<R: Read> HashR<R> {
         })
     }
     fn read_u32s(&mut self, n: usize, out: &mut Vec<u32>) -> Result<(), String> {
-        self.chunked(n * 4, |b| {
+        let bytes = n
+            .checked_mul(4)
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        self.chunked(bytes, |b| {
             out.extend(
                 b.chunks_exact(4)
                     .map(|x| u32::from_le_bytes(x.try_into().unwrap())),
@@ -867,7 +949,10 @@ impl<R: Read> HashR<R> {
         })
     }
     fn read_u16s(&mut self, n: usize, out: &mut Vec<u16>) -> Result<(), String> {
-        self.chunked(n * 2, |b| {
+        let bytes = n
+            .checked_mul(2)
+            .ok_or_else(|| "sidecar size overflow".to_string())?;
+        self.chunked(bytes, |b| {
             out.extend(
                 b.chunks_exact(2)
                     .map(|x| u16::from_le_bytes(x.try_into().unwrap())),
@@ -920,7 +1005,7 @@ pub fn generation() -> u64 {
 }
 pub fn install(h: Arc<Hnsw>) {
     let g = global();
-    *g.cur.write().unwrap() = Some(h);
+    *g.cur.write().unwrap_or_else(|e| e.into_inner()) = Some(h);
     g.gen.fetch_add(1, AO::AcqRel);
     g.rebuild_wanted.store(false, AO::Release);
 }
@@ -1012,7 +1097,7 @@ pub fn find_sidecar(
     let mut best: Option<(u64, std::path::PathBuf)> = None;
     for ent in std::fs::read_dir(dir).ok()?.flatten() {
         let name = ent.file_name().to_string_lossy().to_string();
-        if !name.starts_with(&pre) || !name.ends_with(".bin") {
+        if name.len() < pre.len() + 4 || !name.starts_with(&pre) || !name.ends_with(".bin") {
             continue;
         }
         let st: u64 = match name[pre.len()..name.len() - 4].parse() {
@@ -1043,7 +1128,7 @@ pub fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return None;
     }
-    Some(s.f_bavail as u64 * s.f_frsize as u64)
+    Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
 }
 
 #[cfg(not(unix))]

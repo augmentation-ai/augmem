@@ -97,8 +97,17 @@ fn ensure_not_symlink(path: &Path) -> Result<(), String> {
     }
 }
 
+fn ensure_path_no_symlink_ancestors(path: &Path) -> Result<(), String> {
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp.as_os_str());
+        ensure_not_symlink(&cur)?;
+    }
+    Ok(())
+}
+
 fn ensure_no_symlink_components(root: &Path, rel: &Path) -> Result<PathBuf, String> {
-    ensure_not_symlink(root)?;
+    ensure_path_no_symlink_ancestors(root)?;
     let mut cur = root.to_path_buf();
     for comp in rel.components() {
         let part = comp.as_os_str();
@@ -115,20 +124,60 @@ fn ensure_no_symlink_components(root: &Path, rel: &Path) -> Result<PathBuf, Stri
 }
 
 fn read_existing_utf8(path: &Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    const MAX_CLIENT_INIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
     ensure_not_symlink(path)?;
-    match fs::read_to_string(path) {
-        Ok(s) => Ok(Some(s)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("read failed for {}: {e}", path.display())),
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("open failed for {}: {e}", path.display())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat failed for {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("refusing non-regular file: {}", path.display()));
+    }
+    if meta.len() > MAX_CLIENT_INIT_FILE_BYTES {
+        return Err(format!(
+            "file exceeds {MAX_CLIENT_INIT_FILE_BYTES} bytes: {}",
+            path.display()
+        ));
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_CLIENT_INIT_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("read failed for {}: {e}", path.display()))?;
+    if raw.len() as u64 > MAX_CLIENT_INIT_FILE_BYTES {
+        return Err(format!(
+            "file exceeds {MAX_CLIENT_INIT_FILE_BYTES} bytes: {}",
+            path.display()
+        ));
+    }
+    String::from_utf8(raw)
+        .map(Some)
+        .map_err(|e| format!("utf8 failed for {}: {e}", path.display()))
+}
+
+fn ensure_non_symlink_parent(parent: &Path) -> Result<(), String> {
+    ensure_not_symlink(parent)?;
+    crate::http_auth::ensure_dir_no_symlink_ancestors(parent, false)
+        .map_err(|e| format!("parent dir check failed for {}: {e}", parent.display()))
 }
 
 fn atomic_write_file(path: &Path, content: &str, mode: u32) -> Result<(), String> {
     ensure_not_symlink(path)?;
     if let Some(parent) = path.parent() {
-        ensure_not_symlink(parent)?;
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create_dir_all failed for {}: {e}", parent.display()))?;
+        if !parent.as_os_str().is_empty() {
+            ensure_non_symlink_parent(parent)?;
+        }
     }
     let pid = std::process::id();
     let file_name = path
@@ -144,11 +193,21 @@ fn atomic_write_file(path: &Path, content: &str, mode: u32) -> Result<(), String
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(mode);
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut file = opts
         .open(&tmp)
         .map_err(|e| format!("open temp file {} failed: {e}", tmp.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat temp file {} failed: {e}", tmp.display()))?;
+    if !meta.file_type().is_file() {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "temp path is not a regular file: {}",
+            tmp.display()
+        ));
+    }
     if let Err(e) = file
         .write_all(content.as_bytes())
         .and_then(|()| file.sync_all())
@@ -165,7 +224,19 @@ fn atomic_write_file(path: &Path, content: &str, mode: u32) -> Result<(), String
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("rename {} -> {} failed: {e}", tmp.display(), path.display())
-    })
+    })?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(d) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(parent)
+        {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 /// Renders the canonical delimited `<!-- BEGIN AUGMEM --> ... <!-- END AUGMEM -->` instruction block.
@@ -190,8 +261,10 @@ pub fn sync_delimited_block(existing: Option<&str>, begin: &str, end: &str, bloc
     let Some(raw) = existing else {
         return format!("{trimmed_block}\n");
     };
-    if let (Some(start), Some(end_idx)) = (raw.find(begin), raw.find(end)) {
-        if end_idx >= start {
+    if let Some(start) = raw.find(begin) {
+        let search_from = start + begin.len();
+        if let Some(rel_end) = raw[search_from..].find(end) {
+            let end_idx = search_from + rel_end;
             let after_end = end_idx + end.len();
             let prefix = &raw[..start];
             let suffix = raw[after_end..].trim_start_matches('\n');
@@ -447,16 +520,38 @@ fn merge_hooks(existing: Option<&str>, opts: &InitOptions) -> Result<String, Str
     Ok(out)
 }
 
+fn escape_toml_basic_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn render_codex_toml_block(opts: &InitOptions) -> String {
-    let escaped_bin = opts.bin_path.replace('\\', "\\\\").replace('"', "\\\"");
-    let escaped_store = opts.store_path.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped_bin = escape_toml_basic_string(&opts.bin_path);
+    let escaped_store = escape_toml_basic_string(&opts.store_path);
     let mut env_lines = format!("AUGMEM_STORE = \"{escaped_store}\"\n");
     if let Some(p) = &opts.project {
-        env_lines.push_str(&format!("AUGMEM_PROJECT = {}\n", json!(p)));
+        env_lines.push_str(&format!(
+            "AUGMEM_PROJECT = \"{}\"\n",
+            escape_toml_basic_string(p)
+        ));
     }
     if let Some(sock) = &opts.vault_socket {
         if !sock.trim().is_empty() {
-            let escaped_sock = sock.trim().replace('\\', "\\\\").replace('"', "\\\"");
+            let escaped_sock = escape_toml_basic_string(sock.trim());
             env_lines.push_str(&format!("AUGVAULT_SOCKET = \"{escaped_sock}\"\n"));
         }
     }
@@ -492,7 +587,7 @@ fn render_cursor_mdc(existing: Option<&str>, block: &str) -> String {
 }
 
 pub fn plan_client_init(opts: &InitOptions) -> Result<Vec<PlannedFile>, String> {
-    ensure_not_symlink(&opts.root)?;
+    ensure_path_no_symlink_ancestors(&opts.root)?;
     let rule_block = render_rule_block(opts.client);
     let mut planned = Vec::new();
 

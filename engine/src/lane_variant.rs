@@ -315,6 +315,9 @@ fn is_vowel(b: u8) -> bool {
 }
 
 fn undouble(s: &str) -> Option<String> {
+    if !s.is_ascii() {
+        return None;
+    }
     let b = s.as_bytes();
     let n = b.len();
     if n >= 3 && b[n - 1] == b[n - 2] && !is_vowel(b[n - 1]) {
@@ -338,6 +341,9 @@ fn push_uniq(v: &mut Vec<String>, s: String) {
 
 /// One suffix-stripping step (garbage is fine; the index filter removes it).
 fn strip_once(t: &str) -> Vec<String> {
+    if !t.is_ascii() {
+        return Vec::new();
+    }
     let n = t.len();
     let cut = |k: usize| t[..n - k].to_string();
     let mut v: Vec<String> = Vec::new();
@@ -399,6 +405,9 @@ pub fn lemma_candidates(tok: &str) -> Vec<String> {
 /// Regular inflections of one lemma: -s, -ed, -ing, -er(s), -ment(s). Doubled-consonant forms are emitted beside the plain
 /// ones because stress is not knowable from spelling.
 pub fn regular_forms(l: &str) -> Vec<String> {
+    if !l.is_ascii() {
+        return Vec::new();
+    }
     let b = l.as_bytes();
     let n = b.len();
     let mut out: Vec<String> = Vec::new();

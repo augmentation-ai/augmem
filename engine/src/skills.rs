@@ -726,8 +726,7 @@ pub fn route_skills_with_myelin(
         }
     }
     scored.sort_by(|(sa, a), (sb, b)| {
-        sb.partial_cmp(sa)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        sb.total_cmp(sa)
             .then_with(|| b.matched_trigger.len().cmp(&a.matched_trigger.len()))
             .then_with(|| a.slug.cmp(&b.slug))
     });

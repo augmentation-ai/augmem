@@ -71,9 +71,12 @@ impl Api {
     }
     fn load(path: &Path) -> Result<Self, String> {
         let mut bytes = Vec::new();
-        File::open(path)
-            .map_err(|_| "config unavailable")?
-            .take(MAX_CONFIG + 1)
+        let f = open_nofollow(path, false).map_err(|_| "config unavailable")?;
+        let meta = f.metadata().map_err(|_| "config unavailable")?;
+        if !meta.file_type().is_file() || meta.len() > MAX_CONFIG {
+            return Err("config too large or non-regular".into());
+        }
+        f.take(MAX_CONFIG + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "config read failed")?;
         if bytes.len() as u64 > MAX_CONFIG {
@@ -396,14 +399,31 @@ pub fn handle(
         if line == "\r\n" {
             break;
         }
-        let Some((name, value)) = line.trim_end().split_once(':') else {
+        let raw_line = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line.as_str());
+        if raw_line.starts_with(' ') || raw_line.starts_with('\t') {
+            return error(400, "folded header lines are not accepted");
+        }
+        if raw_line
+            .bytes()
+            .any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            return error(400, "control characters in headers are not accepted");
+        }
+        let Some((name, value)) = raw_line.split_once(':') else {
             return error(400, "invalid header");
         };
+        if name.is_empty() || name.contains([' ', '\t']) {
+            return error(400, "invalid header name");
+        }
+        let value = value.trim_matches(|c| c == ' ' || c == '\t');
         // W6-P1: gateway principal (ignored unless SUBSTRATE_ACL=1).
         crate::acl::note_header(name, value);
         match name.to_ascii_lowercase().as_str() {
             "authorization" => {
-                if auth.replace(value.trim().to_string()).is_some() {
+                if auth.replace(value.to_string()).is_some() {
                     return error(400, "duplicate authorization");
                 }
             }
@@ -411,7 +431,10 @@ pub fn handle(
                 if length.is_some() {
                     return error(400, "duplicate length");
                 }
-                length = value.trim().parse::<usize>().ok();
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return error(400, "invalid length");
+                }
+                length = value.parse::<usize>().ok();
                 if length.is_none() {
                     return error(400, "invalid length");
                 }

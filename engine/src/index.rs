@@ -1508,7 +1508,70 @@ impl Index {
         path: &std::path::Path,
         shuffle: bool,
     ) -> std::io::Result<usize> {
-        let text = std::fs::read_to_string(path)?;
+        const MAX_DATENORM_BYTES: u64 = 16 * 1024 * 1024;
+        use std::io::Read;
+        let mut cursor = std::path::PathBuf::new();
+        for comp in path.components() {
+            cursor.push(comp.as_os_str());
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "datenorm table path must not traverse symlinks",
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e),
+            }
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let pm = std::fs::symlink_metadata(parent)?;
+            if pm.file_type().is_symlink() || !pm.file_type().is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "datenorm table parent must not be a symlink",
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(parent)?;
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = opts.open(path)?;
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "datenorm table is not a regular file",
+            ));
+        }
+        if meta.len() > MAX_DATENORM_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "datenorm table exceeds byte cap",
+            ));
+        }
+        let mut text = String::new();
+        file.take(MAX_DATENORM_BYTES.saturating_add(1))
+            .read_to_string(&mut text)?;
+        if text.len() as u64 > MAX_DATENORM_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "datenorm table exceeds byte cap",
+            ));
+        }
         let by_ns: std::collections::HashMap<String, (u16, u8, u8)> = text
             .lines()
             .filter_map(|l| {
@@ -1674,7 +1737,7 @@ impl Index {
         scope: Option<&std::collections::HashSet<u32>>,
     ) {
         let df = plist.len() as f64;
-        let idf = ((self.n_units - df + 0.5) / (df + 0.5) + 1.0).ln();
+        let idf = (((self.n_units - df).max(0.0) + 0.5) / (df + 0.5) + 1.0).ln();
         if idf < w.idf_floor {
             return;
         }
@@ -1714,15 +1777,11 @@ impl Index {
                     .find(|d| edit_distance_at_most(tok, term, *d))
                     .unwrap_or(max_d);
                 let df = plist.len() as f64;
-                let idf = ((self.n_units - df + 0.5) / (df + 0.5) + 1.0).ln();
+                let idf = (((self.n_units - df).max(0.0) + 0.5) / (df + 0.5) + 1.0).ln();
                 scored.push((dist, idf, term.clone()));
             }
         }
-        scored.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-                .then(a.2.cmp(&b.2))
-        });
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
         let min_d = scored.first().map(|(d, _, _)| *d);
         scored
             .into_iter()
@@ -1772,7 +1831,7 @@ impl Index {
         if dfs.len() < 10 {
             return 0.0;
         }
-        dfs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        dfs.sort_by(|a, b| b.total_cmp(a));
         let pts: Vec<(f64, f64)> = dfs
             .iter()
             .enumerate()
@@ -1826,7 +1885,7 @@ impl Index {
                 )
             })
             .collect();
-        best.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        best.sort_by(|a, b| b.1.total_cmp(&a.1));
         best.truncate(k);
         Some(best)
     }
@@ -1897,7 +1956,32 @@ impl Index {
     /// Scoped hybrid for the gold-retrieval dense lane: RRF-fuses the
     /// scoped lexical ranking with a scope-filtered dense ranking.
     /// Mirrors `hybrid_query_parents` (same rrf_k, same tie-break) but
-    /// respects the scope fence gold-retrieval enforces. The dense side is
+    /// Single RRF contribution `1.0 / (k + rank + 1.0)`.
+    /// Bit-identical for finite `rrf_k >= 0.0`; clamps negative or non-finite
+    /// `rrf_k` to `0.0` so division by zero, `+Inf`, negative scores, and `NaN`
+    /// rank inversion can never occur.
+    pub fn rrf_term(rrf_k: f64, rank: usize) -> f64 {
+        let k_safe = if rrf_k.is_finite() && rrf_k >= 0.0 {
+            rrf_k
+        } else {
+            0.0
+        };
+        1.0 / (k_safe + rank as f64 + 1.0)
+    }
+
+    /// Total-order comparator for `(id, score)`: finite scores descending,
+    /// non-finite scores strictly last, ties broken by ascending `id`.
+    pub fn cmp_score_desc_id_asc(a: &(u64, f64), b: &(u64, f64)) -> std::cmp::Ordering {
+        match (a.1.is_finite(), b.1.is_finite()) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => a.0.cmp(&b.0),
+            (true, true) => b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)),
+        }
+    }
+
+    // Mirrors `hybrid_query_parents` (same rrf_k, same tie-break) but
+    // respects the scope fence gold-retrieval enforces. The dense side is
     /// filtered on the UNIT's namespace (pre-parent), so chunks inherit
     /// scope from the unit they actually are, not their parent's row.
     pub fn hybrid_rank_scoped(
@@ -1915,7 +1999,7 @@ impl Index {
             .take(200)
             .enumerate()
         {
-            *score.entry(id).or_insert(0.0) += 1.0 / (rrf_k + rank as f64 + 1.0);
+            *score.entry(id).or_insert(0.0) += Self::rrf_term(rrf_k, rank);
         }
         // Dense side: unit-level cosine, filtered to units under scope.
         // `units` is store-order (ids ascending on this store); a binary
@@ -1947,15 +2031,11 @@ impl Index {
         for (rank, (row, _cos)) in dense_units.into_iter().enumerate() {
             let ret = *self.ret_of.get(&row).unwrap_or(&row);
             if seen.insert(ret) {
-                *score.entry(ret).or_insert(0.0) += 1.0 / (rrf_k + rank as f64 + 1.0);
+                *score.entry(ret).or_insert(0.0) += Self::rrf_term(rrf_k, rank);
             }
         }
         let mut v: Vec<(u64, f64)> = score.into_iter().collect();
-        v.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        v.sort_by(Self::cmp_score_desc_id_asc);
         v
     }
 
@@ -2044,7 +2124,7 @@ impl Index {
                 continue;
             };
             let df = plist.len() as f64;
-            let idf = ((self.n_units - df + 0.5) / (df + 0.5) + 1.0).ln();
+            let idf = (((self.n_units - df).max(0.0) + 0.5) / (df + 0.5) + 1.0).ln();
             if idf < w.idf_floor {
                 continue;
             }
@@ -2174,7 +2254,7 @@ impl Index {
                 continue;
             };
             let df = plist.len() as f64;
-            let idf = ((self.n_units - df + 0.5) / (df + 0.5) + 1.0).ln();
+            let idf = (((self.n_units - df).max(0.0) + 0.5) / (df + 0.5) + 1.0).ln();
             // IDF FLOOR. A stopword is just a term with no discriminating
             // power, and idf already measures exactly that -- cheaper than a
             // list and it adapts to the corpus.
@@ -2333,10 +2413,7 @@ impl Index {
                 if pool_n >= 2 {
                     let mut order: Vec<usize> = (0..v.len()).collect();
                     order.sort_by(|&a, &b| {
-                        v[b].1
-                            .partial_cmp(&v[a].1)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                            .then_with(|| v[a].0.cmp(&v[b].0))
+                        v[b].1.total_cmp(&v[a].1).then_with(|| v[a].0.cmp(&v[b].0))
                     });
                     let pool: Vec<usize> = order.into_iter().take(pool_n).collect();
                     let ranked: std::collections::HashSet<u64> =
@@ -2356,11 +2433,7 @@ impl Index {
                                 neigh.push((*a, *c));
                             }
                         }
-                        neigh.sort_by(|x, y| {
-                            y.1.partial_cmp(&x.1)
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                                .then_with(|| x.0.cmp(&y.0))
-                        });
+                        neigh.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
                         for (nid, c) in neigh {
                             if ranked.contains(&nid) {
                                 continue;
@@ -2377,11 +2450,7 @@ impl Index {
         // control caught this on its first run -- 300 of 300 questions
         // discordant against themselves -- and the grader refused to quote a
         // score, which is exactly what it is for.
-        v.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
         // THE SIBLING-BRIDGE LANE. Conversational corpora retrieve the question-turn; the fact
         // often lives in the id-adjacent same-namespace turn. The top-A anchors' (+1/-1) same-ns
@@ -2453,11 +2522,7 @@ impl Index {
                         *sc *= 1.0 + w.sibbridge;
                     }
                 }
-                v.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.0.cmp(&b.0))
-                });
+                v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             }
         }
 
@@ -2500,11 +2565,7 @@ impl Index {
                         }
                     }
                 }
-                v.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.0.cmp(&b.0))
-                });
+                v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             }
         }
 
@@ -2529,11 +2590,7 @@ impl Index {
                     }
                 }
                 if boosted {
-                    v.sort_by(|a, b| {
-                        b.1.partial_cmp(&a.1)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                            .then_with(|| a.0.cmp(&b.0))
-                    });
+                    v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 }
             }
         }
@@ -2597,11 +2654,7 @@ impl Index {
                 }
             }
             if cut {
-                v.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.0.cmp(&b.0))
-                });
+                v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             }
         }
 
@@ -2659,11 +2712,7 @@ impl Index {
                 }
             }
             if cut {
-                v.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.0.cmp(&b.0))
-                });
+                v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             }
         }
 
@@ -2688,11 +2737,7 @@ impl Index {
             let mut pool_ids: Vec<(u64, f64)> = Vec::with_capacity(JPOOL);
             {
                 let mut sorted: Vec<(u64, f64)> = v.clone();
-                sorted.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.0.cmp(&b.0))
-                });
+                sorted.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 let top: Vec<(u64, f64)> = sorted.iter().take(JPOOL).cloned().collect();
                 for (k, &(id, sc)) in top.iter().enumerate() {
                     let next = top.get(k + 1).map(|&(_, s2)| s2).unwrap_or(sc);
@@ -2723,11 +2768,7 @@ impl Index {
                 }
             }
             if boosted {
-                v.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.0.cmp(&b.0))
-                });
+                v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             }
         }
 
@@ -2876,7 +2917,7 @@ impl Index {
                     None => false,
                     Some(plist) => {
                         let df = plist.len() as f64;
-                        let idf = ((self.n_units - df + 0.5) / (df + 0.5) + 1.0).ln();
+                        let idf = (((self.n_units - df).max(0.0) + 0.5) / (df + 0.5) + 1.0).ln();
                         idf >= w.idf_floor
                     }
                 }
@@ -2947,11 +2988,7 @@ impl Index {
                 merged.push((id, sc));
             }
         }
-        merged.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        merged.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let mut out = self.apply_mmr_and_ns_fam_cap(merged, w);
         out.truncate(k);
         out
@@ -3100,11 +3137,7 @@ impl Index {
         let mut v: Vec<(u64, f64)> = (0..self.vecs.len())
             .map(|i| (self.vecs.id(i), self.vecs.dot(i, qvec)))
             .collect();
-        v.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         v
     }
 
@@ -3174,8 +3207,9 @@ impl Index {
         if dim == 0 {
             return None;
         }
+        let elems = n.checked_mul(dim)?;
         let mut ids = Vec::with_capacity(n);
-        let mut v16: Vec<u16> = Vec::with_capacity(n * dim);
+        let mut v16: Vec<u16> = Vec::with_capacity(elems);
         for i in 0..n {
             if self.vecs.row_len(i) != dim {
                 return None;
@@ -3327,11 +3361,7 @@ impl Index {
             for &r in &v.uncovered {
                 scored.push((self.vecs.id(r as usize), self.vecs.dot(r as usize, qvec)));
             }
-            scored.sort_by(|a, b| {
-                b.1.partial_cmp(&a.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.0.cmp(&b.0))
-            });
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             let mut seen = std::collections::HashSet::new();
             let mut out = Vec::with_capacity(k);
             for (row, score) in scored {
@@ -3396,14 +3426,14 @@ impl Index {
             .into_iter()
             .enumerate()
         {
-            *score.entry(id).or_insert(0.0) += 1.0 / (rrf_k + rank as f64 + 1.0);
+            *score.entry(id).or_insert(0.0) += Self::rrf_term(rrf_k, rank);
         }
         for (rank, (id, _)) in self
             .semantic_query_parents(qvec, dense_budget)
             .into_iter()
             .enumerate()
         {
-            *score.entry(id).or_insert(0.0) += 1.0 / (rrf_k + rank as f64 + 1.0);
+            *score.entry(id).or_insert(0.0) += Self::rrf_term(rrf_k, rank);
         }
         // W3-P2 EDGE-SEEDED PRIOR LANE (SUBSTRATE_EDGES_LANE=1 only): neighbours
         // of the top fused seeds over typed edges get w * seed score (absent
@@ -3415,11 +3445,7 @@ impl Index {
             ev.expand_recall_pool_scoped(&mut score, &self.ret_of, &self.live_parents);
         }
         let mut v: Vec<(u64, f64)> = score.into_iter().collect();
-        v.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        v.sort_by(Self::cmp_score_desc_id_asc);
         v.truncate(k);
         v
     }
@@ -3835,11 +3861,7 @@ pub fn grade_set(
                             e.1 *= 1.0 - penalty;
                         }
                     }
-                    full.sort_by(|a, b| {
-                        b.1.partial_cmp(&a.1)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                            .then_with(|| a.0.cmp(&b.0))
-                    });
+                    full.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 }
             }
         }
@@ -4320,11 +4342,7 @@ fn grade_set_gold_retrieval(
                     (*id, s)
                 })
                 .collect();
-            v.sort_by(|a, b| {
-                b.1.partial_cmp(&a.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(a.0.cmp(&b.0))
-            });
+            v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             v
         } else {
             full.to_vec()
@@ -4365,35 +4383,73 @@ fn grade_set_gold_retrieval(
         // candidate — no gold, no siblings (prereg leak guard).
         if let Some(dp) = &idx.pool_dump {
             use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dp)
+            let no_sym_ancestors = {
+                let mut ok = true;
+                let mut cursor = std::path::PathBuf::new();
+                for comp in std::path::Path::new(dp).components() {
+                    cursor.push(comp.as_os_str());
+                    if let Ok(m) = std::fs::symlink_metadata(&cursor) {
+                        if m.file_type().is_symlink() {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                ok
+            };
+            let parent_ok = no_sym_ancestors
+                && std::path::Path::new(dp)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| {
+                        std::fs::symlink_metadata(p)
+                            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+                    })
+                    .unwrap_or(true);
+            let mut dp_oo = std::fs::OpenOptions::new();
+            dp_oo.create(true).append(true);
+            #[cfg(unix)]
             {
-                let cands: Vec<serde_json::Value> = pool
-                    .iter()
-                    .enumerate()
-                    .map(|(pi, p)| {
-                        let body = store
-                            .get_node(*p)
-                            .ok()
-                            .flatten()
-                            .map(|n| n.content)
-                            .unwrap_or_default();
-                        serde_json::json!({"id": p, "text": body,
-                            "score": pool_row_scores.get(pi).copied().unwrap_or(0.0)})
-                    })
-                    .collect();
-                let _ = writeln!(
-                    f,
-                    "{}",
-                    serde_json::json!({
-                        "set": set.name,
-                        "i": qi,
-                        "question": t.question,
-                        "candidates": cands,
-                    })
-                );
+                use std::os::unix::fs::OpenOptionsExt;
+                dp_oo.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            if let Ok(mut f) = (if parent_ok {
+                dp_oo.open(dp)
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "symlink parent",
+                ))
+            }) {
+                if f.metadata()
+                    .map(|m| m.file_type().is_file())
+                    .unwrap_or(false)
+                {
+                    let cands: Vec<serde_json::Value> = pool
+                        .iter()
+                        .enumerate()
+                        .map(|(pi, p)| {
+                            let body = store
+                                .get_node(*p)
+                                .ok()
+                                .flatten()
+                                .map(|n| n.content)
+                                .unwrap_or_default();
+                            serde_json::json!({"id": p, "text": body,
+                                "score": pool_row_scores.get(pi).copied().unwrap_or(0.0)})
+                        })
+                        .collect();
+                    let _ = writeln!(
+                        f,
+                        "{}",
+                        serde_json::json!({
+                            "set": set.name,
+                            "i": qi,
+                            "question": t.question,
+                            "candidates": cands,
+                        })
+                    );
+                }
             }
         }
 
@@ -4406,12 +4462,7 @@ fn grade_set_gold_retrieval(
                 .map(|p| rt.score(&set.name, qi, *p).unwrap_or(-1.0))
                 .collect();
             let mut ord: Vec<usize> = (0..pool.len()).collect();
-            ord.sort_by(|&a, &b| {
-                sc[b]
-                    .partial_cmp(&sc[a])
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(a.cmp(&b))
-            });
+            ord.sort_by(|&a, &b| sc[b].total_cmp(&sc[a]).then(a.cmp(&b)));
             slate = ord.iter().map(|&i| pool[i]).take(k).collect();
         } else {
             slate = pool.iter().copied().take(k).collect();
@@ -4529,12 +4580,7 @@ fn grade_set_gold_retrieval(
                 .iter()
                 .map(|p| rt.score(&set.name, qi, *p).unwrap_or(-1.0))
                 .collect();
-            ord.sort_by(|&a, &b| {
-                sc[b]
-                    .partial_cmp(&sc[a])
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(a.cmp(&b))
-            });
+            ord.sort_by(|&a, &b| sc[b].total_cmp(&sc[a]).then(a.cmp(&b)));
             ord.iter().map(|&i| again_pool[i]).take(k).collect()
         } else {
             again_pool.iter().copied().take(k).collect()

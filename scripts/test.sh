@@ -10,4 +10,4 @@ for v in $(env | grep -oE "^(${LEGACY_ENV_PREFIX}|NOMIC|KALM|AUGMEM)_[A-Z0-9_]*"
 (cd "$ROOT/engine" && cargo test --locked --release --features v3-monolith --lib -- --test-threads="${TEST_THREADS:-1}")
 export AUGMEM_BIN="${AUGMEM_BIN:-$CARGO_TARGET_DIR/release/augmem}"
 export AUGMEM_MODELS="${AUGMEM_MODELS:-$ROOT/models}"
-(cd "$ROOT/python" && PYTHONPATH=src python3 -m unittest discover -s tests -v)
+(cd "$ROOT/python" && PYTHONPATH=src python3 -u -m unittest discover -s tests -v)

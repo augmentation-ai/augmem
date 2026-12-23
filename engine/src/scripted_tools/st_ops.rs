@@ -137,18 +137,37 @@ pub struct OpSpec {
 }
 
 // ---------------------------------------------------------------------------------------------- canonical JSON + hashing
+const MAX_CANON_DEPTH: usize = 64;
 pub fn canon(v: &Value) -> String {
+    canon_depth(v, 0)
+}
+fn canon_depth(v: &Value, depth: usize) -> String {
+    if depth > MAX_CANON_DEPTH {
+        return "\"<max_depth>\"".to_string();
+    }
     match v {
         Value::Object(m) => {
             let mut k: Vec<&String> = m.keys().collect();
             k.sort();
             let parts: Vec<String> = k
                 .iter()
-                .map(|k| format!("{}:{}", Value::String((*k).clone()), canon(&m[*k])))
+                .map(|k| {
+                    format!(
+                        "{}:{}",
+                        Value::String((*k).clone()),
+                        canon_depth(&m[*k], depth + 1)
+                    )
+                })
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
-        Value::Array(a) => format!("[{}]", a.iter().map(canon).collect::<Vec<_>>().join(",")),
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter()
+                .map(|x| canon_depth(x, depth + 1))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         other => other.to_string(),
     }
 }
@@ -171,10 +190,16 @@ pub fn clip(s: &str, n: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------- schema validator (hx subset)
+const MAX_VALIDATE_DEPTH: usize = 64;
 pub fn validate(schema: &Value, v: &Value) -> Result<(), String> {
-    check(schema, v, "args")
+    check(schema, v, "args", 0)
 }
-fn check(s: &Value, v: &Value, p: &str) -> Result<(), String> {
+fn check(s: &Value, v: &Value, p: &str, depth: usize) -> Result<(), String> {
+    if depth > MAX_VALIDATE_DEPTH {
+        return Err(format!(
+            "{p}: max nesting depth {MAX_VALIDATE_DEPTH} exceeded"
+        ));
+    }
     let t = s["type"].as_str().unwrap_or("any");
     let ok = match t {
         "object" => v.is_object(),
@@ -193,14 +218,31 @@ fn check(s: &Value, v: &Value, p: &str) -> Result<(), String> {
             return Err(format!("{p}: not one of the allowed values"));
         }
     }
-    if let (Some(x), Some(mn)) = (v.as_f64(), s.get("minimum").and_then(Value::as_f64)) {
-        if x < mn {
-            return Err(format!("{p}: below minimum {mn}"));
+    let as_exact_i128 = |val: &Value| -> Option<i128> {
+        val.as_i64()
+            .map(i128::from)
+            .or_else(|| val.as_u64().map(i128::from))
+    };
+    if let Some(mn_val) = s.get("minimum") {
+        if let (Some(vi), Some(mni)) = (as_exact_i128(v), as_exact_i128(mn_val)) {
+            if vi < mni {
+                return Err(format!("{p}: below minimum {mni}"));
+            }
+        } else if let (Some(x), Some(mn)) = (v.as_f64(), mn_val.as_f64()) {
+            if !x.is_finite() || !mn.is_finite() || x < mn {
+                return Err(format!("{p}: below minimum {mn}"));
+            }
         }
     }
-    if let (Some(x), Some(mx)) = (v.as_f64(), s.get("maximum").and_then(Value::as_f64)) {
-        if x > mx {
-            return Err(format!("{p}: above maximum {mx}"));
+    if let Some(mx_val) = s.get("maximum") {
+        if let (Some(vi), Some(mxi)) = (as_exact_i128(v), as_exact_i128(mx_val)) {
+            if vi > mxi {
+                return Err(format!("{p}: above maximum {mxi}"));
+            }
+        } else if let (Some(x), Some(mx)) = (v.as_f64(), mx_val.as_f64()) {
+            if !x.is_finite() || !mx.is_finite() || x > mx {
+                return Err(format!("{p}: above maximum {mx}"));
+            }
         }
     }
     if let Some(x) = v.as_str() {
@@ -228,7 +270,7 @@ fn check(s: &Value, v: &Value, p: &str) -> Result<(), String> {
         }
         if let Some(it) = s.get("items") {
             for (i, x) in a.iter().enumerate() {
-                check(it, x, &format!("{p}[{i}]"))?;
+                check(it, x, &format!("{p}[{i}]"), depth + 1)?;
             }
         }
     }
@@ -243,7 +285,7 @@ fn check(s: &Value, v: &Value, p: &str) -> Result<(), String> {
         }
         for (k, x) in o {
             match props.and_then(|pr| pr.get(k)) {
-                Some(sub) => check(sub, x, &format!("{p}.{k}"))?,
+                Some(sub) => check(sub, x, &format!("{p}.{k}"), depth + 1)?,
                 None if s["additionalProperties"] == json!(false) => {
                     return Err(format!("{p}: unknown field `{k}`"))
                 }

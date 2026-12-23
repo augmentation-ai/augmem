@@ -64,9 +64,41 @@ fn lexical(p: &Path) -> PathBuf {
     out
 }
 
-fn roots_real(roots: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+fn is_real_non_symlink_root(r: &Path) -> bool {
+    let mut cursor = PathBuf::new();
+    for comp in r.components() {
+        cursor.push(comp.as_os_str());
+        let Ok(cm) = std::fs::symlink_metadata(&cursor) else {
+            return false;
+        };
+        if cm.file_type().is_symlink() {
+            return false;
+        }
+    }
+    let Ok(m) = std::fs::symlink_metadata(r) else {
+        return false;
+    };
+    if m.file_type().is_symlink() || !m.file_type().is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(r)
+            .is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn roots_real(roots: &[PathBuf], enforce_nofollow: bool) -> Vec<(PathBuf, PathBuf)> {
     roots
         .iter()
+        .filter(|r| !enforce_nofollow || is_real_non_symlink_root(r))
         .map(|r| {
             (
                 lexical(r),
@@ -91,7 +123,7 @@ pub fn resolve_in(
     } else {
         cwd.join(path)
     };
-    let rr = roots_real(roots);
+    let rr = roots_real(roots, jail);
     if !jail {
         let real = std::fs::canonicalize(&p).map_err(|_| JailErr::NotFound)?;
         return Ok((
@@ -142,6 +174,8 @@ pub fn open_read(
     root_real: &Path,
     jail: bool,
 ) -> Result<(std::fs::File, u64), JailErr> {
+    crate::augmemdb::refuse_symlink_ancestors(real)
+        .map_err(|_| JailErr::Policy("symlink_ancestor", "symlink ancestor component refused"))?;
     let mut o = OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
@@ -183,10 +217,14 @@ pub fn open_read(
 
 pub fn read_capped(mut f: std::fs::File, cap: u64) -> Result<String, JailErr> {
     let mut s = String::new();
+    let read_limit = cap.saturating_add(1);
     f.by_ref()
-        .take(cap)
+        .take(read_limit)
         .read_to_string(&mut s)
         .map_err(|e| JailErr::Runtime(format!("read failed: {e}")))?;
+    if cap < u64::MAX && (s.len() as u64) > cap {
+        return Err(JailErr::Policy("too_large", "input exceeds size cap"));
+    }
     Ok(s)
 }
 

@@ -39,6 +39,22 @@ impl TempDir0700 {
         Self { path }
     }
 
+    fn new_short_ipc(tag: &str) -> Self {
+        let mut r = [0u8; 4];
+        getrandom::fill(&mut r).expect("getrandom");
+        let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let leaf = format!("av-{tag}-{hex}");
+        let cand = std::env::temp_dir().join(&leaf);
+        let path = if cand.join("a.sock").as_os_str().len() <= 102 {
+            cand
+        } else {
+            PathBuf::from("/tmp").join(&leaf)
+        };
+        fs::create_dir_all(&path).expect("mkdir short ipc");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        Self { path }
+    }
+
     fn path(&self) -> &Path {
         &self.path
     }
@@ -236,7 +252,8 @@ fn v7_unlock_exponential_backoff_and_nonblocking_concurrent_ping() {
     assert!(lock.check_unlock_backoff(33_201).is_ok());
 
     let dir = TempDir0700::new("v7");
-    let sock_path = dir.path().join("augvault.sock");
+    let sock_dir = TempDir0700::new_short_ipc("v7");
+    let sock_path = sock_dir.path().join("a.sock");
     let db_path = dir.path().join("augvault.dbf");
     let (_db, _key) =
         VaultDb::create(&db_path, b"pass-v7", Argon2Cost::fast_for_tests()).expect("create db");

@@ -776,7 +776,7 @@ pub fn propose_at(store: &Arc<Mutex<Store>>, body: &[u8], now: i64) -> Reply {
     if old_id == new_id {
         return err(422, "same_node");
     }
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }
@@ -913,7 +913,7 @@ pub fn decide_at(
     let Some(pubkey) = approver_pubkey else {
         return err(503, "approver_key_not_configured");
     };
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }
@@ -1140,7 +1140,7 @@ pub fn list(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
             _ => {}
         }
     }
-    let s = store.lock().unwrap();
+    let s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }
@@ -1194,7 +1194,7 @@ pub fn lock_preview(store: &Arc<Mutex<Store>>, path: &str) -> Reply {
     let Some(id) = id else {
         return err(400, "node_id required");
     };
-    let s = store.lock().unwrap();
+    let s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }
@@ -1252,7 +1252,7 @@ pub fn lock_at(
     if reason.len() > 2000 {
         return err(400, "reason too long");
     }
-    let mut s = store.lock().unwrap();
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = s.refresh() {
         return err(503, &format!("refresh failed: {e}"));
     }

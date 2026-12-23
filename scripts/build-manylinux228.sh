@@ -18,7 +18,9 @@ MAX_GLIBC="2.28"
 OUT_DIR=""
 BINARY=""
 DRY_RUN=0
-CARGO_FEATURES="${CARGO_FEATURES:-v3-monolith}"
+CARGO_FEATURES="${CARGO_FEATURES-v3-monolith}"
+MANYLINUX_IMAGE_DIGEST="${MANYLINUX_IMAGE_DIGEST:-}"
+ZERO_DIGEST="sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -76,6 +78,21 @@ OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
 PLAT_TAG="manylinux_2_28_${ARCH}"
 IMAGE="quay.io/pypa/manylinux_2_28_${ARCH}"
 
+if [[ ! "$CARGO_FEATURES" =~ ^[A-Za-z0-9_,-]+$ ]] || [[ "$CARGO_FEATURES" == -* ]]; then
+  echo "invalid CARGO_FEATURES (expected ^[A-Za-z0-9_,-]+$ without leading dash): $CARGO_FEATURES" >&2
+  exit 2
+fi
+
+if [[ -n "$MANYLINUX_IMAGE_DIGEST" ]]; then
+  if [[ ! "$MANYLINUX_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || [[ "$MANYLINUX_IMAGE_DIGEST" == "$ZERO_DIGEST" ]]; then
+    echo "invalid MANYLINUX_IMAGE_DIGEST (expected non-zero sha256:<64-hex>): $MANYLINUX_IMAGE_DIGEST" >&2
+    exit 2
+  fi
+  PINNED_IMAGE="${IMAGE}@${MANYLINUX_IMAGE_DIGEST}"
+else
+  PINNED_IMAGE="${IMAGE}@sha256:REPLACE_WITH_VERIFIED_MANYLINUX_DIGEST"
+fi
+
 # Never allow claiming manylinux_2_28_* with a max-glibc newer than 2.28.
 python3 - "$MAX_GLIBC" "$PLAT_TAG" <<'PY'
 import re, sys
@@ -113,7 +130,8 @@ fi
 if [[ "$DRY_RUN" -eq 1 ]]; then
   cat <<EOF
 DRY-RUN:
-  image: $IMAGE
+  image: $PINNED_IMAGE
+  digest_pin: ${MANYLINUX_IMAGE_DIGEST:-UNSET_REQUIRED_FOR_CONTAINER_BUILD}
   rust_target: $RUST_TARGET
   cargo_features: $CARGO_FEATURES
   target_dir: $REPO_ROOT/target
@@ -144,11 +162,18 @@ else
   exit 1
 fi
 
+if [[ -z "$MANYLINUX_IMAGE_DIGEST" ]]; then
+  echo "refusing unpinned container build: set MANYLINUX_IMAGE_DIGEST=sha256:<64-hex> for $IMAGE" >&2
+  exit 2
+fi
+
+# shellcheck disable=SC2016 # Intentionally expanded inside the container bash -c with positional args.
 "$RUNTIME" run --rm \
   -v "$REPO_ROOT:/src:rw" \
   -w /src \
-  "$IMAGE" \
-  bash -lc "set -euo pipefail; cargo build --manifest-path /src/engine/Cargo.toml --target-dir /src/target --release --target $RUST_TARGET --features $CARGO_FEATURES --bin augmem --locked"
+  "$PINNED_IMAGE" \
+  bash -c 'set -euo pipefail; PATH="${CARGO_HOME:-${HOME:-/tmp}/.cargo}/bin:${HOME:-/tmp}/.cargo/bin:$PATH"; exec cargo build --manifest-path /src/engine/Cargo.toml --target-dir /src/target --release --target "$1" --features "$2" --bin augmem --locked' \
+  _ "$RUST_TARGET" "$CARGO_FEATURES"
 
 BUILT_BIN="$REPO_ROOT/target/$RUST_TARGET/release/augmem"
 check_binary_elf_and_glibc "$BUILT_BIN"

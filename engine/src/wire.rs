@@ -278,14 +278,14 @@ impl RetrievalRuntime {
         let build_store = Arc::clone(&store);
         let build_idx = Arc::clone(&idx);
         std::thread::spawn(move || {
-            let guard = build_store.lock().unwrap();
+            let guard = build_store.lock().unwrap_or_else(|e| e.into_inner());
             match crate::index::Index::build(&guard) {
                 Ok(ix) => {
                     let stamp = guard.change_stamp().unwrap_or(0);
                     eprintln!(
                         "augmem: startup index build OK — native retrieval warm (stamp {stamp})"
                     );
-                    *build_idx.write().unwrap() = Some((stamp, ix));
+                    *build_idx.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, ix));
                     equiv_installed(guard.retrieval_dirty());
                     kick_ann(&build_idx, true);
                 }
@@ -332,15 +332,15 @@ impl RetrievalRuntime {
         if !self.sync_refresh {
             return;
         }
-        let guard = self.store.lock().unwrap();
+        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let cur_stamp = guard.change_stamp().unwrap_or(0);
         let up_to_date = matches!(
-            self.idx.read().unwrap().as_ref(),
+            self.idx.read().unwrap_or_else(|e| e.into_inner()).as_ref(),
             Some((st, _)) if *st == cur_stamp
         );
         if !up_to_date {
             if let Ok(ix) = crate::index::Index::build(&guard) {
-                *self.idx.write().unwrap() = Some((cur_stamp, ix));
+                *self.idx.write().unwrap_or_else(|e| e.into_inner()) = Some((cur_stamp, ix));
             }
         }
     }
@@ -733,7 +733,7 @@ fn kick_ann(idx: &Arc<std::sync::RwLock<Option<Served>>>, allow_sidecar: bool) {
         }
         let _end = EndBuild;
         let uptime = || crate::ann::process_started().elapsed().as_secs_f64();
-        let (era, stamp) = match idx.read().unwrap().as_ref() {
+        let (era, stamp) = match idx.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
             Some((st, ix)) => (ix.era().map(|e| e.0), *st),
             None => (None, 0),
         };
@@ -750,7 +750,7 @@ fn kick_ann(idx: &Arc<std::sync::RwLock<Option<Served>>>, allow_sidecar: bool) {
                         let (n, hst) = (h.n, h.stamp);
                         crate::ann::install(Arc::new(h));
                         let tv = std::time::Instant::now();
-                        let ok = idx.read().unwrap().as_ref().map(|(_, ix)| ix.ann_view().is_some()).unwrap_or(false);
+                        let ok = idx.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, ix)| ix.ann_view().is_some()).unwrap_or(false);
                         let view_ms = tv.elapsed().as_millis() as u64;
                         eprintln!(
                             "augmem: ann sidecar loaded {} (n={n}, stamp {hst} vs index {stamp}) in {load_ms} ms, view {view_ms} ms ok={ok}; warm at uptime {:.1}s",
@@ -775,7 +775,7 @@ fn kick_ann(idx: &Arc<std::sync::RwLock<Option<Served>>>, allow_sidecar: bool) {
         let ts = std::time::Instant::now();
         let snap = idx
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|(st, ix)| ix.ann_snapshot().map(|s| (s, *st)));
         let Some(((ids, v16, dim), stamp)) = snap else {
@@ -795,14 +795,14 @@ fn kick_ann(idx: &Arc<std::sync::RwLock<Option<Served>>>, allow_sidecar: bool) {
         let h = Arc::new(h);
         crate::ann::install(Arc::clone(&h));
         let tv = std::time::Instant::now();
-        let ok = idx.read().unwrap().as_ref().map(|(_, ix)| ix.ann_view().is_some()).unwrap_or(false);
+        let ok = idx.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, ix)| ix.ann_view().is_some()).unwrap_or(false);
         let view_ms = tv.elapsed().as_millis() as u64;
         eprintln!(
             "augmem: ann built n={n} in {build_ms} ms ({bytes} bytes), view {view_ms} ms ok={ok}; warm at uptime {:.1}s",
             uptime()
         );
         // Persist unless the disk is tight (keep >= 30 GB free after writing).
-        let need = bytes + (1 << 20);
+        let need = bytes.saturating_add(1 << 20);
         let free = crate::ann::free_disk_bytes(&dir).unwrap_or(0);
         let (saved, save_ms, save_err) = if free > need + 30 * (1u64 << 30) {
             let t = std::time::Instant::now();
@@ -879,7 +879,7 @@ pub fn serve(store: Arc<Mutex<Store>>, port: u16) -> std::io::Result<()> {
     )
 }
 
-fn write_port_file(path: &std::path::Path, port: u16) -> std::io::Result<()> {
+pub fn write_port_file(path: &std::path::Path, port: u16) -> std::io::Result<()> {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             return Err(std::io::Error::new(
@@ -901,7 +901,17 @@ fn write_port_file(path: &std::path::Path, port: u16) -> std::io::Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    std::fs::create_dir_all(parent)?;
+    crate::http_auth::ensure_dir_no_symlink_ancestors(parent, false)?;
+    let parent_fd = {
+        let mut d_opts = std::fs::OpenOptions::new();
+        d_opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            d_opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        }
+        d_opts.open(parent)?
+    };
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -917,10 +927,16 @@ fn write_port_file(path: &std::path::Path, port: u16) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let write_res = (|| -> std::io::Result<()> {
         let mut f = opts.open(&tmp_path)?;
+        if !f.metadata()?.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "port temp path is not a regular file",
+            ));
+        }
         f.write_all(format!("{port}\n").as_bytes())?;
         f.sync_all()?;
         Ok(())
@@ -933,6 +949,7 @@ fn write_port_file(path: &std::path::Path, port: u16) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(e);
     }
+    let _ = parent_fd.sync_all();
     Ok(())
 }
 
@@ -1117,14 +1134,18 @@ fn env_u64(name: &str, default: u64) -> u64 {
 fn census_kick(store: &Arc<Mutex<Store>>) -> bool {
     let (m, _) = census_cell();
     {
-        let mut st = m.lock().unwrap();
+        let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
         if st.computing {
             return false;
         }
         st.computing = true;
         st.started_idx += 1;
     }
-    let my_idx = census_cell().0.lock().unwrap().started_idx;
+    let my_idx = census_cell()
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .started_idx;
     let store = Arc::clone(store);
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
@@ -1174,7 +1195,7 @@ fn census_kick(store: &Arc<Mutex<Store>>) -> bool {
             Ok((stamp0, stamp1, acc.finish()))
         })();
         let (m, cv) = census_cell();
-        let mut st = m.lock().unwrap();
+        let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
         match result {
             Ok((s0, s1, c)) => {
                 st.value = Some(serde_json::to_value(c).unwrap_or(serde_json::Value::Null));
@@ -2799,7 +2820,24 @@ fn drain_headers_with_length_and_auth<R: BufRead>(
         if line == "\r\n" || line == "\n" {
             return Ok((length, auth_ok));
         }
-        if let Some((name, value)) = line.trim_end().split_once(':') {
+        let raw_line = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line.as_str());
+        if raw_line.starts_with(' ') || raw_line.starts_with('\t') {
+            return Err(HeaderError::Incomplete);
+        }
+        if raw_line
+            .bytes()
+            .any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            return Err(HeaderError::Incomplete);
+        }
+        if let Some((name, value)) = raw_line.split_once(':') {
+            if name.is_empty() || name.contains([' ', '\t']) {
+                return Err(HeaderError::Incomplete);
+            }
+            let value = value.trim_matches(|c| c == ' ' || c == '\t');
             if name.eq_ignore_ascii_case("x-augmem-actor") {
                 context_deadline::set_actor(value);
             }
@@ -2818,7 +2856,14 @@ fn drain_headers_with_length_and_auth<R: BufRead>(
                 if length.is_some() {
                     return Err(HeaderError::Incomplete); // duplicate
                 }
-                length = Some(value.trim().parse::<usize>().unwrap_or(usize::MAX));
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(HeaderError::Incomplete);
+                }
+                length = Some(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| HeaderError::Incomplete)?,
+                );
             }
         }
         count += 1;
@@ -3798,13 +3843,47 @@ fn hangup_test_gated(_p: &str) -> bool {
 // SUBSTRATE_PROJECT_ALIAS_FILE (JSON object "slug": "proj_id", produced by organize-backfill
 // --report). Absent file -> empty map (slug form only). Canonical key: proj_ id when the slug maps
 // to one, else the slug.
+fn read_wire_config_utf8_nofollow(path: &str) -> Result<String, String> {
+    const MAX_WIRE_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts
+        .open(path)
+        .map_err(|e| format!("cannot read {path}: {e}"))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("cannot read {path}: {e}"))?;
+    if !meta.file_type().is_file() || meta.len() > MAX_WIRE_CONFIG_BYTES {
+        return Err(format!(
+            "cannot read {path}: must be a regular file <= {MAX_WIRE_CONFIG_BYTES} bytes"
+        ));
+    }
+    let mut src = String::new();
+    std::io::Read::read_to_string(
+        &mut f.take(MAX_WIRE_CONFIG_BYTES.saturating_add(1)),
+        &mut src,
+    )
+    .map_err(|e| format!("cannot read {path}: {e}"))?;
+    if src.len() as u64 > MAX_WIRE_CONFIG_BYTES {
+        return Err(format!(
+            "cannot read {path}: grew past {MAX_WIRE_CONFIG_BYTES} byte cap"
+        ));
+    }
+    Ok(src)
+}
+
 fn project_alias_canon(project: &str) -> String {
     use std::sync::OnceLock;
     static MAP: OnceLock<std::collections::BTreeMap<String, String>> = OnceLock::new();
     let map = MAP.get_or_init(|| {
         std::env::var("SUBSTRATE_PROJECT_ALIAS_FILE")
             .ok()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| read_wire_config_utf8_nofollow(&p).ok())
             .and_then(|t| {
                 serde_json::from_str::<std::collections::BTreeMap<String, String>>(&t).ok()
             })
@@ -4459,9 +4538,42 @@ fn route_inner_with_pending(
                 }
                 Err(e) => return (500, serde_json::json!({"error": e.to_string()})),
             };
-            let data = match std::fs::read(&canonical) {
-                Ok(d) => d,
-                Err(e) => return (500, serde_json::json!({"error": e.to_string()})),
+            let data = {
+                const MAX_RELATIONS_LOAD_BYTES: u64 = 64 * 1024 * 1024;
+                let mut ropts = std::fs::OpenOptions::new();
+                ropts.read(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    ropts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                }
+                let f = match ropts.open(&canonical) {
+                    Ok(f) => f,
+                    Err(e) => return (500, serde_json::json!({"error": e.to_string()})),
+                };
+                let meta = match f.metadata() {
+                    Ok(m) => m,
+                    Err(e) => return (500, serde_json::json!({"error": e.to_string()})),
+                };
+                if !meta.file_type().is_file() || meta.len() > MAX_RELATIONS_LOAD_BYTES {
+                    return (
+                        400,
+                        serde_json::json!({"error": "edges file must be a regular file <= 64 MiB"}),
+                    );
+                }
+                let mut buf = Vec::with_capacity((meta.len() as usize).min(1024 * 1024));
+                if let Err(e) =
+                    std::io::Read::take(f, MAX_RELATIONS_LOAD_BYTES + 1).read_to_end(&mut buf)
+                {
+                    return (500, serde_json::json!({"error": e.to_string()}));
+                }
+                if buf.len() as u64 > MAX_RELATIONS_LOAD_BYTES {
+                    return (
+                        400,
+                        serde_json::json!({"error": "edges file grew past 64 MiB cap"}),
+                    );
+                }
+                buf
             };
             if data.len() % 20 != 0 {
                 return (400, serde_json::json!({"error": "truncated edges file"}));
@@ -4701,7 +4813,14 @@ fn route_inner_with_pending(
                     }
                     "provenance" => provenance_param = val,
                     // HYDRATE: opt-in per request; absent or 0 = the reply is unchanged, byte for byte. At most 64.
-                    "hydrate" => hydrate_n = val.trim().parse::<usize>().unwrap_or(0).min(64),
+                    "hydrate" => {
+                        let t = val.trim_matches(|c| c == ' ' || c == '\t');
+                        hydrate_n = if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+                            t.parse::<usize>().unwrap_or(0).min(64)
+                        } else {
+                            0
+                        };
+                    }
                     "ns" => ns = val,
                     // F4: asof=<ISO datetime> anchors the temporal lane (gate passes the benchmark
                     // question timestamp; default now).
@@ -4718,18 +4837,48 @@ fn route_inner_with_pending(
                     }
                     // RECALL-MINT E4: soft rerank budget measured from request start (absent = full pass).
                     "rerank_soft_ms" => {
-                        rerank_soft_ms = val.parse::<u64>().ok().map(|v| v.clamp(200, 60_000))
+                        let t = val.trim_matches(|c| c == ' ' || c == '\t');
+                        rerank_soft_ms = (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                            .then(|| t.parse::<u64>().ok())
+                            .flatten()
+                            .map(|v| v.clamp(200, 60_000));
                     }
                     "since" => since_p = Some(val.clone()),
-                    "fresh" => fresh_p = val.parse::<usize>().ok(),
-                    "fresh_days" => fresh_days_p = val.parse::<f64>().ok(),
-                    "min_stamp" => min_stamp = val.trim().parse::<u64>().ok(),
-                    "min_stamp_wait_ms" => min_stamp_wait_ms = val.trim().parse::<u64>().ok(),
+                    "fresh" => {
+                        let t = val.trim_matches(|c| c == ' ' || c == '\t');
+                        fresh_p = (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                            .then(|| t.parse::<usize>().ok())
+                            .flatten();
+                    }
+                    "fresh_days" => {
+                        fresh_days_p = val
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|x| x.is_finite() && *x > 0.0);
+                    }
+                    "min_stamp" => {
+                        let t = val.trim_matches(|c| c == ' ' || c == '\t');
+                        min_stamp = (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                            .then(|| t.parse::<u64>().ok())
+                            .flatten();
+                    }
+                    "min_stamp_wait_ms" => {
+                        let t = val.trim_matches(|c| c == ' ' || c == '\t');
+                        min_stamp_wait_ms = (!t.is_empty()
+                            && t.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| t.parse::<u64>().ok())
+                        .flatten();
+                    }
                     "render" => render_v3 = val == "v3",
                     "shown" => {
                         v3_shown = val
                             .split(',')
-                            .filter_map(|x| x.trim().parse::<u64>().ok())
+                            .filter_map(|x| {
+                                let t = x.trim_matches(|c| c == ' ' || c == '\t');
+                                (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                                    .then(|| t.parse::<u64>().ok())
+                                    .flatten()
+                            })
                             .take(32)
                             .collect()
                     }
@@ -5135,6 +5284,7 @@ fn route_inner_with_pending(
                             let rrf_k_live: f64 = std::env::var("SUBSTRATE_RRF_K")
                                 .ok()
                                 .and_then(|v| v.trim().parse::<f64>().ok())
+                                .filter(|x| x.is_finite() && *x > 0.0)
                                 .unwrap_or(crate::wire::RRF_DEFAULT_K);
                             if !ns_multi.is_empty() {
                                 let take_n = if fresh_take > 0 {
@@ -5258,6 +5408,7 @@ fn route_inner_with_pending(
                                     let wt = std::env::var("SUBSTRATE_LANES_TEMPORAL_WT")
                                         .ok()
                                         .and_then(|v| v.trim().parse::<f64>().ok())
+                                        .filter(|x| x.is_finite())
                                         .unwrap_or(1.0);
                                     // child -> parent (exact): parent.unwrap_or(id)
                                     let ret = ix.return_map();
@@ -5468,6 +5619,7 @@ fn route_inner_with_pending(
                                     let order_ids = if std::env::var("SUBSTRATE_S2_WT")
                                         .ok()
                                         .and_then(|v| v.trim().parse::<f64>().ok())
+                                        .filter(|x| x.is_finite())
                                         .unwrap_or(0.0)
                                         != 0.0
                                     {
@@ -5916,6 +6068,7 @@ fn route_inner_with_pending(
                                         let alpha = std::env::var("SUBSTRATE_DENSE_ALPHA")
                                             .ok()
                                             .and_then(|v| v.parse::<f64>().ok())
+                                            .filter(|x| x.is_finite())
                                             .unwrap_or(2.0);
                                         let topn = std::env::var("SUBSTRATE_DENSE_TOPN")
                                             .ok()
@@ -8572,7 +8725,7 @@ fn select_policy() -> Result<Option<&'static crate::ingest::SelectPolicy>, Strin
         return Ok(None);
     }
     let r = SELECT_POLICY.get_or_init(|| {
-        let src = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let src = read_wire_config_utf8_nofollow(&path)?;
         crate::ingest::SelectPolicy::parse(&src)
     });
     r.as_ref().map(Some).map_err(|e| e.clone())
@@ -8585,7 +8738,7 @@ fn class_table() -> Result<&'static crate::ingest::ClassTable, String> {
     let r = CLASS_TABLE.get_or_init(|| {
         let p = std::env::var("SUBSTRATE_INGEST_CONF")
             .unwrap_or_else(|_| "/var/lib/augmem/base/infra/recall-class/classes.conf".into());
-        let src = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {p}: {e}"))?;
+        let src = read_wire_config_utf8_nofollow(&p)?;
         crate::ingest::ClassTable::parse(&src)
     });
     r.as_ref().map_err(|e| e.clone())
@@ -8594,14 +8747,26 @@ fn class_table() -> Result<&'static crate::ingest::ClassTable, String> {
 /// Parse Content-Length out of the header block (case-insensitive). The
 /// header drain in handle() is bounded; this re-reads the block it consumed.
 fn content_length(headers: &str) -> Option<usize> {
-    for l in headers.lines() {
+    let mut found: Option<usize> = None;
+    for l in headers.split('\n') {
+        let l = l.strip_suffix('\r').unwrap_or(l);
         if let Some((k, v)) = l.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                return v.trim().parse().ok();
+            if k.is_empty() || k.contains([' ', '\t']) {
+                return None;
+            }
+            if k.eq_ignore_ascii_case("content-length") {
+                if found.is_some() {
+                    return None; // reject duplicate Content-Length headers
+                }
+                let val = v.trim_matches(|c| c == ' ' || c == '\t');
+                if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                found = val.parse().ok();
             }
         }
     }
-    None
+    found
 }
 
 /// Bounded header drain that ALSO returns the header text (for /ingest's
@@ -8627,6 +8792,24 @@ fn drain_headers_keep<R: BufRead>(reader: &mut R) -> Result<String, HeaderError>
         used += n;
         if line == "\r\n" || line == "\n" {
             return Ok(all);
+        }
+        let raw_line = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line.as_str());
+        if raw_line.starts_with(' ') || raw_line.starts_with('\t') {
+            return Err(HeaderError::Incomplete);
+        }
+        if raw_line
+            .bytes()
+            .any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            return Err(HeaderError::Incomplete);
+        }
+        if let Some((name, _)) = raw_line.split_once(':') {
+            if name.is_empty() || name.contains([' ', '\t']) {
+                return Err(HeaderError::Incomplete);
+            }
         }
         count += 1;
         if count > MAX_HEADER_COUNT {
@@ -13657,5 +13840,50 @@ mod a4_wire_delivery_tests {
         drop(idx);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hw13_01_drain_headers_rejects_smuggling_and_plus_content_length() {
+        let cases = [
+            ("plus_content_length", "Content-Length: +2\r\n\r\n"),
+            ("non_numeric_cl", "Content-Length: abc\r\n\r\n"),
+            ("ws_in_header_name", "Content-Length : 2\r\n\r\n"),
+            ("control_char", "X-Test: a\x00b\r\n\r\n"),
+            ("folded_header", " cont: val\r\n\r\n"),
+            ("nbsp_cl", "Content-Length: \u{00a0}2\r\n\r\n"),
+        ];
+        for (name, raw) in cases {
+            let mut r = std::io::Cursor::new(raw.as_bytes());
+            let res = drain_headers_with_length_and_auth(&mut r, None);
+            assert!(
+                res.is_err(),
+                "AUGMEM-W13-01 ({name}): expected Err, got Ok({res:?})"
+            );
+        }
+        // Valid headers still pass cleanly.
+        let mut ok_r = std::io::Cursor::new(b"Host: 127.0.0.1\r\nContent-Length: 42\r\n\r\n");
+        let (len, auth_ok) = drain_headers_with_length_and_auth(&mut ok_r, None).unwrap();
+        assert_eq!(len, Some(42));
+        assert!(auth_ok);
+    }
+
+    #[test]
+    fn hw14_02_drain_headers_keep_rejects_smuggling() {
+        let cases = [
+            ("ws_in_name", "Content-Length : 2\r\n\r\n"),
+            ("control_char", "X-Test: a\x00b\r\n\r\n"),
+            ("folded_line", " cont: val\r\n\r\n"),
+            ("empty_name", ": val\r\n\r\n"),
+        ];
+        for (name, raw) in cases {
+            let mut r = std::io::Cursor::new(raw.as_bytes());
+            let res = drain_headers_keep(&mut r);
+            assert!(
+                res.is_err(),
+                "AUGMEM-W14-02 ({name}): expected Err, got Ok({res:?})"
+            );
+        }
+        assert_eq!(content_length("Content-Length : 2\r\n"), None);
+        assert_eq!(content_length("Content-Length: 17\r\n"), Some(17));
     }
 }

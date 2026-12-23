@@ -1109,6 +1109,7 @@ fn urlencode(s: &str) -> String {
 }
 
 fn http_get_json(url: &str) -> Result<serde_json::Value, String> {
+    const MAX_MODS_HTTP_BYTES: u64 = 16 * 1024 * 1024;
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| "wire url must be http://".to_string())?;
@@ -1116,11 +1117,30 @@ fn http_get_json(url: &str) -> Result<serde_json::Value, String> {
         Some((h, p)) => (h.to_string(), format!("/{}", p)),
         None => (rest.to_string(), "/".to_string()),
     };
-    let addr = hostport.to_string();
+    if hostport.is_empty()
+        || hostport
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || b == b'?' || b == b'#')
+    {
+        return Err("invalid wire hostport".to_string());
+    }
+    if path.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("invalid wire request path".to_string());
+    }
     use std::io::{Read, Write};
-    let mut stream = std::net::TcpStream::connect(&addr).map_err(|e| e.to_string())?;
+    use std::net::ToSocketAddrs;
+    let addr = hostport
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or_else(|| "wire address did not resolve".to_string())?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok();
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(10)))
         .ok();
     let req = format!(
         "GET {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n",
@@ -1130,12 +1150,78 @@ fn http_get_json(url: &str) -> Result<serde_json::Value, String> {
         .write_all(req.as_bytes())
         .map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    stream
+        .take(MAX_MODS_HTTP_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_MODS_HTTP_BYTES {
+        return Err("wire response exceeded size cap".to_string());
+    }
     let text = String::from_utf8_lossy(&buf);
-    // headers/body split
-    let body = match text.split_once("\r\n\r\n") {
-        Some((_, b)) => b,
-        None => text.as_ref(),
-    };
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response".to_string())?;
+    let status_line = head.lines().next().unwrap_or("");
+    let ok_200 = status_line == "HTTP/1.0 200"
+        || status_line.starts_with("HTTP/1.0 200 ")
+        || status_line == "HTTP/1.1 200"
+        || status_line.starts_with("HTTP/1.1 200 ");
+    if !ok_200 {
+        return Err(format!("wire HTTP error: {status_line}"));
+    }
     serde_json::from_str(body.trim()).map_err(|e| format!("parse: {e}"))
+}
+
+#[cfg(test)]
+mod hw29_tests {
+    use super::http_get_json;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn hw29_mods_http_rejects_crlf_and_spaces() {
+        assert!(http_get_json("http://127.0.0.1:9/a\r\nX-Evil: 1").is_err());
+        assert!(http_get_json("http://127.0.0.1:9\r\nX-Evil: 1/a").is_err());
+        assert!(http_get_json("http://127.0.0.1:9/a b").is_err());
+        assert!(http_get_json("http://").is_err());
+    }
+
+    #[test]
+    fn hw29_mods_http_requires_http_200_and_header_sep() {
+        let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = l1.local_addr().unwrap();
+        let t1 = std::thread::spawn(move || {
+            let (mut s, _) = l1.accept().unwrap();
+            let mut tmp = [0u8; 256];
+            let _ = s.read(&mut tmp);
+            let _ = s.write_all(b"{\"raw\":true}");
+        });
+        assert!(http_get_json(&format!("http://{addr1}/x")).is_err());
+        t1.join().unwrap();
+
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = l2.local_addr().unwrap();
+        let t2 = std::thread::spawn(move || {
+            let (mut s, _) = l2.accept().unwrap();
+            let mut tmp = [0u8; 256];
+            let _ = s.read(&mut tmp);
+            let _ = s.write_all(b"HTTP/1.1 500 Err\r\nConnection: close\r\n\r\n{\"ok\":false}");
+        });
+        assert!(http_get_json(&format!("http://{addr2}/x")).is_err());
+        t2.join().unwrap();
+
+        let l3 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr3 = l3.local_addr().unwrap();
+        let t3 = std::thread::spawn(move || {
+            let (mut s, _) = l3.accept().unwrap();
+            let mut tmp = [0u8; 256];
+            let _ = s.read(&mut tmp);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":true}");
+        });
+        assert_eq!(
+            http_get_json(&format!("http://{addr3}/x")).unwrap()["ok"],
+            true
+        );
+        t3.join().unwrap();
+    }
 }

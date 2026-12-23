@@ -78,8 +78,47 @@ impl ExpandTable {
     /// blank lines allowed. Any malformed line is a hard error — a silently
     /// partial table would grade a different arm than the one registered.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path)
+        const MAX_EXPAND_TABLE_BYTES: u64 = 16 * 1024 * 1024;
+        use std::io::Read;
+        crate::augmemdb::refuse_symlink_ancestors(path)
             .map_err(|e| format!("cannot read expand table {}: {e}", path.display()))?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = opts
+            .open(path)
+            .map_err(|e| format!("cannot read expand table {}: {e}", path.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("cannot stat expand table {}: {e}", path.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "expand table {} is not a regular file",
+                path.display()
+            ));
+        }
+        if meta.len() > MAX_EXPAND_TABLE_BYTES {
+            return Err(format!(
+                "expand table {} exceeds {} byte cap",
+                path.display(),
+                MAX_EXPAND_TABLE_BYTES
+            ));
+        }
+        let mut raw = String::new();
+        file.take(MAX_EXPAND_TABLE_BYTES.saturating_add(1))
+            .read_to_string(&mut raw)
+            .map_err(|e| format!("cannot read expand table {}: {e}", path.display()))?;
+        if raw.len() as u64 > MAX_EXPAND_TABLE_BYTES {
+            return Err(format!(
+                "expand table {} exceeds {} byte cap",
+                path.display(),
+                MAX_EXPAND_TABLE_BYTES
+            ));
+        }
         let mut map: HashMap<String, Vec<String>> = HashMap::new();
         let mut n_pairs = 0usize;
         for (ln, line) in raw.lines().enumerate() {

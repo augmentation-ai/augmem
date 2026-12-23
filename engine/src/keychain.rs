@@ -141,6 +141,11 @@ impl OsKeychainProvider {
     /// an uncommitted `:pending` rotation slot if a prior crash happened right
     /// after the atomic `store.mdbx` rename and before slot promotion.
     pub fn load_key_with_recovery(&self, store_path: &Path) -> io::Result<(KeySource, bool)> {
+        match open_regular_store_nofollow(store_path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         let account = store_slot_account(store_path)?;
         let pending_account = pending_slot_account(&account);
 
@@ -201,6 +206,7 @@ impl OsKeychainProvider {
         &self,
         store_path: &Path,
     ) -> io::Result<(EncryptReport, KeychainCommitInfo)> {
+        let _ = open_regular_store_nofollow(store_path)?;
         if file_has_aead_magic(store_path) {
             return Err(io::Error::new(
                 ErrorKind::AlreadyExists,
@@ -255,6 +261,7 @@ impl OsKeychainProvider {
         store_path: &Path,
         old_key: &KeySource,
     ) -> io::Result<(RekeyReport, KeychainCommitInfo)> {
+        let _ = open_regular_store_nofollow(store_path)?;
         AugmemDb::verify_rekey_source(store_path, old_key)?;
         let account = store_slot_account(store_path)?;
         let pending_account = pending_slot_account(&account);
@@ -319,8 +326,42 @@ fn generate_random_key_bytes() -> io::Result<KeyBytes> {
     Ok(KeyBytes::from_array(raw))
 }
 
+fn open_regular_store_nofollow(path: &Path) -> io::Result<File> {
+    crate::augmemdb::refuse_symlink_ancestors(path)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return io::Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "keychain store path must not be a symlink: {}",
+                    path.display()
+                ),
+            );
+        }
+        e
+    })?;
+    if !f.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "keychain store path must be a regular file: {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(f)
+}
+
 fn file_has_aead_magic(path: &Path) -> bool {
-    let Ok(mut f) = File::open(path) else {
+    let Ok(mut f) = open_regular_store_nofollow(path) else {
         return false;
     };
     let mut hdr = [0u8; 4];
@@ -403,12 +444,12 @@ impl MemoryKeychainBackend {
     pub fn has_slot(&self, service: &str, account: &str) -> bool {
         self.slots
             .lock()
-            .expect("memory keychain lock")
+            .unwrap_or_else(|e| e.into_inner())
             .contains_key(&(service.to_string(), account.to_string()))
     }
 
     pub fn slot_count(&self) -> usize {
-        self.slots.lock().expect("memory keychain lock").len()
+        self.slots.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -420,7 +461,7 @@ impl KeychainBackend for MemoryKeychainBackend {
     fn get_key(&self, service: &str, account: &str) -> io::Result<Option<KeyBytes>> {
         validate_slot_token("service", service)?;
         validate_slot_token("account", account)?;
-        let guard = self.slots.lock().expect("memory keychain lock");
+        let guard = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         Ok(guard
             .get(&(service.to_string(), account.to_string()))
             .cloned())
@@ -429,7 +470,7 @@ impl KeychainBackend for MemoryKeychainBackend {
     fn set_key(&self, service: &str, account: &str, key: &KeyBytes) -> io::Result<()> {
         validate_slot_token("service", service)?;
         validate_slot_token("account", account)?;
-        let mut guard = self.slots.lock().expect("memory keychain lock");
+        let mut guard = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert((service.to_string(), account.to_string()), key.clone());
         Ok(())
     }
@@ -437,7 +478,7 @@ impl KeychainBackend for MemoryKeychainBackend {
     fn delete_key(&self, service: &str, account: &str) -> io::Result<()> {
         validate_slot_token("service", service)?;
         validate_slot_token("account", account)?;
-        let mut guard = self.slots.lock().expect("memory keychain lock");
+        let mut guard = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         guard.remove(&(service.to_string(), account.to_string()));
         Ok(())
     }
@@ -455,21 +496,7 @@ pub struct FileSandboxKeychainBackend {
 
 impl FileSandboxKeychainBackend {
     pub fn new(dir: PathBuf) -> io::Result<Self> {
-        if let Ok(meta) = fs::symlink_metadata(&dir) {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidInput,
-                    "AUGMEM_KEYCHAIN_DIR must be a real directory, not a symlink or file",
-                ));
-            }
-        } else {
-            fs::create_dir_all(&dir)?;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        }
+        crate::http_auth::ensure_dir_no_symlink_ancestors(&dir, true)?;
         Ok(Self { dir })
     }
 
@@ -487,49 +514,107 @@ impl KeychainBackend for FileSandboxKeychainBackend {
     }
 
     fn get_key(&self, service: &str, account: &str) -> io::Result<Option<KeyBytes>> {
+        const MAX_KEY_SLOT_BYTES: u64 = 1024;
         let p = self.slot_path(service, account)?;
-        match fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_symlink() => {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = match opts.open(&p) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
                 return Err(io::Error::new(
                     ErrorKind::PermissionDenied,
                     "keychain slot file must not be a symlink",
                 ));
             }
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
+        };
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "keychain slot path must be a regular file",
+            ));
+        }
+        if meta.len() > MAX_KEY_SLOT_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!("keychain slot file is too large (max {MAX_KEY_SLOT_BYTES} bytes)"),
+            ));
         }
         let mut raw = Zeroizing::new(String::new());
-        File::open(&p)?.read_to_string(&mut raw)?;
+        file.take(MAX_KEY_SLOT_BYTES.saturating_add(1))
+            .read_to_string(&mut raw)?;
+        if raw.len() as u64 > MAX_KEY_SLOT_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!("keychain slot file is too large (max {MAX_KEY_SLOT_BYTES} bytes)"),
+            ));
+        }
         decode_key_hex(&raw).map(Some)
     }
 
     fn set_key(&self, service: &str, account: &str, key: &KeyBytes) -> io::Result<()> {
         let p = self.slot_path(service, account)?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let safe_acct = account.replace(':', "_");
         let tmp = self.dir.join(format!(
-            ".tmp-{}-{}.key",
+            ".tmp-{}-{}-{}.key",
             std::process::id(),
-            account.replace(':', "_")
+            nanos,
+            safe_acct
         ));
         let hex = encode_key_hex(key);
         let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
+            opts.custom_flags(libc::O_NOFOLLOW);
         }
         let mut f = opts.open(&tmp)?;
+        let write_res = (|| -> io::Result<()> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            f.write_all(hex.as_bytes())?;
+            f.write_all(b"\n")?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        drop(f);
+        if let Err(e) = fs::rename(&tmp, &p) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            if let Ok(dir_fd) = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&self.dir)
+            {
+                let _ = dir_fd.sync_all();
+            }
         }
-        f.write_all(hex.as_bytes())?;
-        f.write_all(b"\n")?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, &p)?;
         Ok(())
     }
 

@@ -113,10 +113,14 @@ pub fn mde_pp(ceiling: usize) -> f64 {
 
 /// The `n` a set would need to detect `target_pp` in the same best case.
 pub fn n_for_mde(target_pp: f64) -> usize {
-    if target_pp <= 0.0 {
+    if !target_pp.is_finite() || target_pp <= 0.0 {
         return usize::MAX;
     }
-    (min_discordant_for_significance() as f64 / (target_pp / 100.0)).ceil() as usize
+    let est = (min_discordant_for_significance() as f64 / (target_pp / 100.0)).ceil();
+    if !est.is_finite() || est < 0.0 || est > usize::MAX as f64 {
+        return usize::MAX;
+    }
+    est as usize
 }
 
 pub fn pair(a: &SetReport, b: &SetReport) -> Paired {

@@ -261,8 +261,28 @@ fn collect_block_ids(
 }
 fn fetch_blocks_json(port: u16) -> Option<serde_json::Value> {
     use std::io::{Read, Write};
+    const MAX_BLOCKS_BYTES: u64 = 16 * 1024 * 1024;
     if let Ok(f) = std::env::var("KALM_WARM_BLOCKS_FILE") {
-        return serde_json::from_slice(&std::fs::read(f).ok()?).ok();
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = opts.open(f).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.file_type().is_file() || meta.len() > MAX_BLOCKS_BYTES {
+            return None;
+        }
+        let mut buf = Vec::new();
+        file.take(MAX_BLOCKS_BYTES.saturating_add(1))
+            .read_to_end(&mut buf)
+            .ok()?;
+        if buf.len() as u64 > MAX_BLOCKS_BYTES {
+            return None;
+        }
+        return serde_json::from_slice(&buf).ok();
     }
     if port == 0 {
         return None;
@@ -277,7 +297,12 @@ fn fetch_blocks_json(port: u16) -> Option<serde_json::Value> {
     c.write_all(b"GET /blocks HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
         .ok()?;
     let mut buf = Vec::new();
-    c.read_to_end(&mut buf).ok()?;
+    c.take(MAX_BLOCKS_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_BLOCKS_BYTES {
+        return None;
+    }
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text.split_once("\r\n\r\n")?;
     if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
@@ -1428,7 +1453,7 @@ impl rerank_rs::Model for Km<'_> {
                     scores.extend(s);
                 }
             } else {
-                for (chunk_ix, part) in docs.chunks(chunk).enumerate() {
+                for (chunk_ix, part) in docs.chunks(chunk.max(1)).enumerate() {
                     if crate::partial_slice::soft_may_stop(
                         scores.len(),
                         rm2_min,
@@ -2823,13 +2848,14 @@ fn records_alpha(alpha: f64, kinds: &[RecordKind]) -> f64 {
     let Some(w) = std::env::var("SUBSTRATE_KALM_ALPHA_RECORDS")
         .ok()
         .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|w| *w >= 0.0)
+        .filter(|w| w.is_finite() && *w >= 0.0)
     else {
         return alpha;
     };
     let keep = std::env::var("SUBSTRATE_KALM_ALPHA_RECORDS_KEEP_NOT_LIVE")
         .ok()
-        .and_then(|v| v.trim().parse::<f64>().ok());
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|w| w.is_finite());
     records_alpha_rule(alpha, w, keep, kinds)
 }
 /// As many as fit. Today the stage scores the whole pool inside the caller's time limit or gives up on all of it
@@ -2881,7 +2907,7 @@ fn not_live_penalties(kinds: &[RecordKind]) -> Vec<f64> {
     let d: f64 = std::env::var("SUBSTRATE_KALM_NOT_LIVE_PENALTY")
         .ok()
         .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|v| *v > 0.0)
+        .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(0.0);
     if d == 0.0 {
         return Vec::new();
