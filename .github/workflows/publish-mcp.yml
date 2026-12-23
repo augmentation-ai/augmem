@@ -1,7 +1,7 @@
 name: Publish to MCP Registry
 
 # Manual only. This workflow has no push, tag, or pull_request trigger.
-# It builds the released v0.5.3 commit, not the branch the dispatch was started from.
+# It builds the released v0.5.4 commit, not the branch the dispatch was started from.
 # The publish job does not run unless the image push and the public-read check succeed.
 
 on:
@@ -21,12 +21,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-mcp-augmem-0.5.3
+  group: publish-mcp-augmem-0.5.4
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/augmentation-ai/augmem:0.5.3
-  RELEASE_TAG: v0.5.3
+  IMAGE: ghcr.io/augmentation-ai/augmem:0.5.4
+  RELEASE_TAG: v0.5.4
   RELEASE_SHA: ${{ github.sha }}
   SERVER_NAME: io.github.augmentation-ai/augmem
 
@@ -37,7 +37,7 @@ jobs:
         include:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
-    if: github.ref == 'refs/tags/v0.5.3'
+    if: github.ref == 'refs/tags/v0.5.4'
     name: Push ghcr.io image
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
@@ -45,13 +45,13 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Checkout the released v0.5.3 tag
+      - name: Checkout the released v0.5.4 tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v0.5.3
+          ref: v0.5.4
           persist-credentials: false
 
-      - name: Require the released v0.5.3 commit and manifest
+      - name: Require the released v0.5.4 commit and manifest
         shell: bash
         run: |
           set -euo pipefail
@@ -62,7 +62,7 @@ jobs:
           fi
           jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
             .name == $name
-            and .version == "0.5.3"
+            and .version == "0.5.4"
             and .packages[0].registryType == "oci"
             and .packages[0].identifier == $image
           ' server.json >/dev/null
@@ -127,7 +127,7 @@ jobs:
             exit "$brc"
           fi
           test "$(docker inspect --format '{{ index .Config.Labels "io.modelcontextprotocol.server.name" }}' "$tag")" = "$SERVER_NAME"
-          test "$(docker run --rm "$tag" --version)" = "augmem 0.5.3"
+          test "$(docker run --rm "$tag" --version)" = "augmem 0.5.4"
           docker push "$tag"
 
   image:
@@ -201,7 +201,7 @@ jobs:
             code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
               -H "Authorization: Bearer ${token}" \
               -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-              "https://ghcr.io/v2/${name}/manifests/0.5.3")"
+              "https://ghcr.io/v2/${name}/manifests/0.5.4")"
             if [ "$code" = "200" ] && jq -e '.schemaVersion == 2' "$body" >/dev/null; then
               echo "anonymous manifest read returned HTTP 200"
               exit 0
@@ -232,7 +232,7 @@ jobs:
           code="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
             -H "Authorization: Bearer ${token}" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-            "https://ghcr.io/v2/${name}/manifests/0.5.3")"
+            "https://ghcr.io/v2/${name}/manifests/0.5.4")"
           if [ "$code" != "200" ]; then
             echo "::error::anonymous manifest for ${IMAGE} returned HTTP ${code}. Publish will not run."
             exit 1
@@ -297,10 +297,10 @@ jobs:
     env:
       MCP_PUBLISHER_VERSION: v1.8.23
     steps:
-      - name: Checkout the released v0.5.3 tag
+      - name: Checkout the released v0.5.4 tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v0.5.3
+          ref: v0.5.4
           persist-credentials: false
 
       - name: Require the released server.json
@@ -314,7 +314,7 @@ jobs:
           fi
           jq -e --arg name "$SERVER_NAME" --arg image "$IMAGE" '
             .name == $name
-            and .version == "0.5.3"
+            and .version == "0.5.4"
             and .packages[0].registryType == "oci"
             and .packages[0].identifier == $image
           ' server.json >/dev/null

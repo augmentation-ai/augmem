@@ -96,7 +96,7 @@ check_no_symlink_chain() {
 
 default_version_for() {
   case "$1" in
-    augmem)     printf 'v0.5.3\n' ;;
+    augmem)     printf 'v0.5.4\n' ;;
     vpqn)       printf 'v0.2.0\n' ;;
     *)          return 1 ;;
   esac

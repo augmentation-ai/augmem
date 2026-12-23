@@ -56,6 +56,18 @@ fn ensure_dir_no_symlink_ancestors_mode(
     let anchor = loop {
         match std::fs::symlink_metadata(&cur) {
             Ok(m) => {
+                if crate::augmemdb::is_macos_system_root_symlink(&cur) {
+                    if !std::fs::metadata(&cur).is_ok_and(|tm| tm.file_type().is_dir()) {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidInput,
+                            format!(
+                                "directory must be a real non-symlink directory: {}",
+                                cur.display()
+                            ),
+                        ));
+                    }
+                    break cur;
+                }
                 if m.file_type().is_symlink() || !m.file_type().is_dir() {
                     return Err(io::Error::new(
                         ErrorKind::InvalidInput,
@@ -83,7 +95,13 @@ fn ensure_dir_no_symlink_ancestors_mode(
         #[cfg(unix)]
         {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+            let allow_sys_root = crate::augmemdb::is_macos_system_root_symlink(p);
+            let flags = if allow_sys_root {
+                libc::O_DIRECTORY
+            } else {
+                libc::O_DIRECTORY | libc::O_NOFOLLOW
+            };
+            opts.custom_flags(flags);
             let dir_fd = opts.open(p)?;
             if !dir_fd.metadata()?.file_type().is_dir() {
                 return Err(io::Error::new(
@@ -91,7 +109,7 @@ fn ensure_dir_no_symlink_ancestors_mode(
                     format!("path is not a directory: {}", p.display()),
                 ));
             }
-            if chmod_0700 {
+            if chmod_0700 && !allow_sys_root {
                 let _ = dir_fd.set_permissions(std::fs::Permissions::from_mode(0o700));
             }
         }

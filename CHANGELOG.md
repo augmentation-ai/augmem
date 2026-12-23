@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4 - 2026-12-23
+
+macOS cross-platform symlink compatibility and release smoke diagnostics atop the v0.5.2/v0.5.3 hardening rollup:
+
+- **macOS APFS root symlinks (`engine/`, `augvault/`):** Allow only Apple's read-only top-level system root symlinks (`/var -> private/var`, `/tmp -> private/tmp`, `/etc -> private/etc`, verified via `read_link`) in ancestor-symlink path guards so macOS `$TMPDIR` (`/var/folders/...`) and `/tmp` paths work cleanly while every user or sub-path symlink remains strictly refused.
+- **Release smoke diagnostics (`.github/workflows/release.yml`):** Emit plain tail diagnostics via GitHub Actions `::error::` annotations if `scripts/smoke-release-bin.py` fails on any Unix target.
+
 ## 0.5.3 - 2026-12-23
 
 Cross-platform release packaging and build fix atop the v0.5.2 hardening rollup (Waves 1-42 across `engine`, `augvault`, and `python`):

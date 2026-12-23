@@ -567,7 +567,9 @@ pub fn sync_repo(store: &mut Store, opts: &SyncRepoOptions) -> Result<SyncRepoRe
             cursor.push(comp.as_os_str());
             let anc_meta = fs::symlink_metadata(&cursor)
                 .map_err(|e| format!("cannot inspect source path {}: {e}", cursor.display()))?;
-            if anc_meta.file_type().is_symlink() {
+            if anc_meta.file_type().is_symlink()
+                && !crate::augmemdb::is_macos_system_root_symlink(&cursor)
+            {
                 return Err("source path must not traverse symlink directories".into());
             }
         }

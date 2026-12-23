@@ -246,7 +246,10 @@ fn refuse_symlink_ancestors(p: &Path) -> Result<(), String> {
     for comp in p.components() {
         cursor.push(comp.as_os_str());
         match std::fs::symlink_metadata(&cursor) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && !crate::augmemdb::is_macos_system_root_symlink(&cursor) =>
+            {
                 return Err(format!(
                     "refusing symlink ancestor component {}",
                     cursor.display()

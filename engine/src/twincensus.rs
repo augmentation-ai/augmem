@@ -123,7 +123,7 @@ pub fn preflight(store_dir: &Path) -> Result<(StoreGuard, PathBuf), CensusError>
         let cm = std::fs::symlink_metadata(&cursor).map_err(|e| {
             CensusError::Refused(format!("{} cannot inspect ancestor: {e}", cursor.display()))
         })?;
-        if cm.file_type().is_symlink() {
+        if cm.file_type().is_symlink() && !crate::augmemdb::is_macos_system_root_symlink(&cursor) {
             return Err(CensusError::Refused(format!(
                 "{} traverses symlink component {}",
                 store_dir.display(),

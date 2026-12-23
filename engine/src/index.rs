@@ -1514,7 +1514,10 @@ impl Index {
         for comp in path.components() {
             cursor.push(comp.as_os_str());
             match std::fs::symlink_metadata(&cursor) {
-                Ok(m) if m.file_type().is_symlink() => {
+                Ok(m)
+                    if m.file_type().is_symlink()
+                        && !crate::augmemdb::is_macos_system_root_symlink(&cursor) =>
+                {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
                         "datenorm table path must not traverse symlinks",
@@ -4389,7 +4392,9 @@ fn grade_set_gold_retrieval(
                 for comp in std::path::Path::new(dp).components() {
                     cursor.push(comp.as_os_str());
                     if let Ok(m) = std::fs::symlink_metadata(&cursor) {
-                        if m.file_type().is_symlink() {
+                        if m.file_type().is_symlink()
+                            && !crate::augmemdb::is_macos_system_root_symlink(&cursor)
+                        {
                             ok = false;
                             break;
                         }

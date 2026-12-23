@@ -31,7 +31,7 @@ jobs:
       - name: Build and verify the release pair before any artifact upload
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.5.3 ]]
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" == v0.5.4 ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           if [[ ! "${WHEEL_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
             echo "error: WHEEL_SHA256 must be 64 lowercase hex characters" >&2
@@ -202,7 +202,14 @@ jobs:
           VERIFY="$(mktemp -d)"
           trap 'rm -rf "$VERIFY"' EXIT
           tar -xzf "dist/augmem-${TAG}-${TARGET}.tar.gz" -C "${VERIFY}"
-          python3 scripts/smoke-release-bin.py --dir "${VERIFY}" --bin "${BIN_NAME}" --expect-version "${TAG}"
+          SMOKE_LOG="${VERIFY}/smoke.log"
+          if ! python3 scripts/smoke-release-bin.py --dir "${VERIFY}" --bin "${BIN_NAME}" --expect-version "${TAG}" >"${SMOKE_LOG}" 2>&1; then
+            cat "${SMOKE_LOG}"
+            TAIL_MSG="$(tail -n 20 "${SMOKE_LOG}" | tr '\n' ' ' | sed 's/  */ /g')"
+            echo "::error::smoke-release-bin.py failed for ${TARGET}: ${TAIL_MSG}"
+            exit 1
+          fi
+          cat "${SMOKE_LOG}"
           printf '%s  %s\n' 'f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e' "${VERIFY}/adapters/augmem-t11-adapter.safetensors" | shasum -a 256 -c -
           skill_count="$(find "${VERIFY}/skills" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l | tr -d ' ')"
           [ "${skill_count}" -eq 13 ] || { echo "expected 13 bundled skills, found ${skill_count}" >&2; exit 1; }
@@ -316,7 +323,7 @@ jobs:
   publish:
     name: Create GitHub Release
     needs: [build, sdk, smoke]
-    if: github.ref == 'refs/tags/v0.5.3'
+    if: github.ref == 'refs/tags/v0.5.4'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

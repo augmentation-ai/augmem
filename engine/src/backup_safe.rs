@@ -331,7 +331,10 @@ fn refuse_symlinks(p: &Path, what: &str) -> Result<()> {
     for part in p.components() {
         prefix.push(part.as_os_str());
         match fs::symlink_metadata(&prefix) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && !crate::augmemdb::is_macos_system_root_symlink(&prefix) =>
+            {
                 return Err(format!(
                     "{what}: symlink component {} is refused; pass the resolved path",
                     prefix.display()

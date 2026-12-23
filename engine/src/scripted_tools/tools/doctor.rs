@@ -98,7 +98,7 @@ fn verify_vdir_no_symlink(vdir: &Path) -> bool {
         let Ok(m) = std::fs::symlink_metadata(&cursor) else {
             return false;
         };
-        if m.file_type().is_symlink() {
+        if m.file_type().is_symlink() && !crate::augmemdb::is_macos_system_root_symlink(&cursor) {
             return false;
         }
     }
