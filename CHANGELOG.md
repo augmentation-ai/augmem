@@ -1,5 +1,9 @@
 # Changelog
 
+## Python client 0.5.5
+
+Added a demo showcase and direct links to documentation, source, release history and benchmarks. Client behavior, the native v0.5.4 engine and its MCP image are unchanged.
+
 ## 0.5.4 - 2026-12-23
 
 macOS cross-platform symlink compatibility and release smoke diagnostics atop the v0.5.2/v0.5.3 hardening rollup:
@@ -52,14 +56,14 @@ Cross-platform release packaging and build fix atop the v0.5.2 hardening rollup 
 ### Full Sovereign Memory & Operating Layer Release (Bundled Adapter + Repo Wiki-in-Memory + Governance + Deterministic Scripted Tools)
 
 - **Bundled Rank-16 Nomic LoRA Adapter & Production Retrieval Profile:** Ships `adapters/augmem-t11-adapter.safetensors` (`2.3 MiB`, SHA-256 `f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e`) directly in the repository and release bundle with automatic discovery in `nomic_inprocess` (opt-out via `AUGMEM_NO_ADAPTER=1`, override via `AUGMEM_NOMIC_ADAPTER`). Adds `--profile production` (`AUGMEM_PROFILE=production`) enabling the full multi-lane retrieval defaults (BM25 `k1=0.8`/`b=0.5`, temporal lanes, S2 guard & pool 200, window filtering, V3 evidence gate/receipts, and KaLM doc windowing) without overriding explicit user environment variables.
-- **Native Git & GitHub Wiki-in-Memory (`augmem sync-repo` / MCP `memory_sync_repo`):** Deterministically indexes any local Git repository (or public `https://` GitHub repository via CLI with SSRF/symlink/traversal refusal) section-by-section with Markdown heading breadcrumbs (`File.md § H1 > H2 > H3`) into `wiki/<slug>`, `SKILL.md` playbooks into `skills/<slug>`, and recent git commit digests into `git/<slug>`. Enforces content-hash idempotency and inline secret hygiene guards with zero LLM calls.
+- **Native Git & GitHub Wiki-in-Memory (`augmem sync-repo` / MCP `memory_sync_repo`):** Deterministically indexes any local Git repository (or public `https://` GitHub repository via CLI with SSRF/symlink/traversal refusal) section-by-section with Markdown heading breadcrumbs (`File.md Section  H1 > H2 > H3`) into `wiki/<slug>`, `SKILL.md` playbooks into `skills/<slug>`, and recent git commit digests into `git/<slug>`. Enforces content-hash idempotency and inline secret hygiene guards with zero LLM calls.
 - **Native Zero-LLM Governance Layer (`decide`, `pin`, `bootstrap`, `board`, `compact-now` + MCP tools):**
   - `augmem decide` / `memory_decide`: Saves binding decisions to `decisions` after running a deterministic conflict guard against active non-superseded decisions (exiting `3` / `conflict_detected` on overlap unless `--supersedes` or `--force` is passed).
   - `augmem pin` / `memory_pin`: Idempotent permanent standing rules in `pinned`.
   - `augmem bootstrap` / `memory_bootstrap`: One-shot deterministic session-start priming packet (pinned rules, active non-superseded decisions, synced repo wiki/skills/git inventory, recent lessons).
   - `augmem board` / `memory_board`: 6-invariant zero-LLM Memory Board (`INV-STORE-INTEGRITY`, `INV-SECRET-HYGIENE` without ever printing secret values, `INV-DECISIONS-HYGIENE`, `INV-DUPLICATE-HEALTH`, `INV-WIKI-COVERAGE`, `INV-ENCRYPTION-POSTURE`) outputting Markdown + SHA-256 receipt.
   - `augmem compact-now`: Lossless `<4 KB` rolling `NOW.md` compactor with append-safe archive deduplication and mechanical receipt token conservation.
-- **deterministic (no model calls) Scripted Tools Engine (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Embeds all 22 pure deterministic (no model calls) scripted tools directly into `augmem` with SHA-256 input/output receipts — `ab_ci`, `armplan`, `autopsy`, `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch`, `delta`, `falsify`, `forge_suggest`, `judgecal`, `calibrated_verdict`, `knobs`, `mde`, `mirror`, `paired_delta`, `reach`, `slatecensus`, `srs_due`, `srsknobs`, and `stats` (plus CLI-only `augmem tools doctor`).
+- **deterministic (no model calls) Scripted Tools Engine (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Embeds all 22 pure deterministic (no model calls) scripted tools directly into `augmem` with SHA-256 input/output receipts - `ab_ci`, `armplan`, `autopsy`, `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch`, `delta`, `falsify`, `forge_suggest`, `judgecal`, `calibrated_verdict`, `knobs`, `mde`, `mirror`, `paired_delta`, `reach`, `slatecensus`, `srs_due`, `srsknobs`, and `stats` (plus CLI-only `augmem tools doctor`).
 - **Self-Maintenance, Cross-Agent Messaging & 12 Clean-Room Playbooks:** Adds `augmem seed-rules`, `augmem upkeep` / `memory_upkeep` (project-scoped `Supersedes` linking + reversible duplicate demotion), `augmem drill` (blind backup-and-restore parity proof), `augmem maintain` (one-command full maintenance pass + `systemd` user timer templates), `augmem dm` / `memory_dm` (caller-attributed async cross-agent DMs with SHA-256 receipts), `augmem handoff` / `memory_handoff`, `templates/AGENTS.md`, and 12 clean-room `skills/*/SKILL.md` playbooks.
 
 ## 0.4.0 - 2026-12-14
@@ -79,7 +83,7 @@ Cross-platform release packaging and build fix atop the v0.5.2 hardening rollup 
 
 ### Security
 
-- **The local HTTP server refuses requests a web page could have made.** `augmem start` (and the Python client's own server) answers only `Host` values for the address it is bound to (`localhost`, `127.0.0.1`, `[::1]`, with or without its port), refuses any request whose `Origin` is not the server's own, requires `Content-Type: application/json` on every write, and sends no `Access-Control-*` headers. Before this, a web page open in your browser could write a note with a `text/plain` POST to `/save`, and a DNS-rebinding name could read nodes and context. Reverse proxies in front of a loopback server must pass the original `Host`; a server bound to another address still needs its bearer token.
+- **The local HTTP server refuses requests a web page could have made.** `augmem start` (and the Python client's own server) answers only `Host` values for the address it is bound to (localhost or a loopback address, with or without its port), refuses any request whose `Origin` is not the server's own, requires `Content-Type: application/json` on every write, and sends no `Access-Control-*` headers. Before this, a web page open in your browser could write a note with a `text/plain` POST to `/save`, and a DNS-rebinding name could read nodes and context. Reverse proxies in front of a loopback server must pass the original `Host`; a server bound to another address still needs its bearer token.
 - **`augmem init` writes hooks that cannot block your editor.** The 0.3.1 hooks called commands that do not exist and exited with status 2, which Claude Code treats as a blocking error. Each hook now runs `augmem --version`, prints nothing and always exits 0; the binary path is shell-quoted. Re-running `augmem init` removes the 0.3.1 hook entries and keeps every hook you wrote yourself.
 - A header written with whitespace before the colon (`Host : x`) is refused with `400`, as RFC 9112 requires, so a proxy and the server can never read one request two ways. A refused request now answers at once instead of waiting up to 200 ms for a body that has already arrived.
 
@@ -136,7 +140,7 @@ A zero-dependency Python client is included (`pip install ./python`).
 ### Interfaces
 
 - Loopback HTTP: `augmem start --store PATH --port 7500` (the default port is 7500).
-- Python: `Memory(store=PATH)` starts an engine, or `Memory(url="http://127.0.0.1:7500")` connects to one you started. The client refuses non-loopback URLs.
+- Python: `Memory(store=PATH)` starts an engine, or `Memory(url=loopback_url)` connects to one you started. The client refuses non-loopback URLs.
 - MCP over stdio, protocol revision 2025-06-18: `augmem --mcp --store PATH`.
   The tools are `memory_context` (the retrieval tool to use), `memory_save`,
   and `memory_query` (lexical BM25 only, not the hybrid pipeline).
@@ -164,7 +168,7 @@ run is not included.
 ### Benchmark
 
 On the official LongMemEval-S 500-question set, the deployed system scored
-473 / 500 = 94.60% (95% Wilson CI 92.26–96.26%), sealed 2026-12-03, graded by
+473 / 500 = 94.60% (95% Wilson CI 92.26-96.26%), sealed 2026-12-03, graded by
 the unmodified official `evaluate_qa.py` and `gpt-4o-2024-08-06`.
 
 Read the benchmark section of the README before quoting that number. In

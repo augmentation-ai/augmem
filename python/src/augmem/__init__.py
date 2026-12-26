@@ -40,4 +40,4 @@ __all__ = [
     "init_shim",
     "create_auth_token_file",
 ]
-__version__ = "0.5.4"
+__version__ = "0.5.5"
