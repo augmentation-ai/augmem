@@ -1,11 +1,10 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # Multi-stage clean-room build for augmem MCP stdio server (Glama / OCI compatible).
 # Loopback/stdio-only, non-root runtime, zero telemetry, zero bundled model weights.
 
 # Supply-chain pin policy (SEC-T4-007): all FROM base images must be pinned by @sha256:<64-hex> digest.
-# Replace the RUST_BUILDER_IMAGE offline placeholder with the verified registry digest before building.
 # DEBIAN_RUNTIME_IMAGE reuses the verified Debian 12 digest already pinned in .github/workflows/release.yml.
-ARG RUST_BUILDER_IMAGE=rust:bookworm@sha256:REPLACE_WITH_VERIFIED_RUST_BOOKWORM_DIGEST
+ARG RUST_BUILDER_IMAGE=rust:bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
 ARG DEBIAN_RUNTIME_IMAGE=debian@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
 
 FROM ${RUST_BUILDER_IMAGE} AS builder
@@ -43,7 +42,7 @@ COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSING.md PRIVACY.md ./
 WORKDIR /src/engine
 ENV CARGO_TARGET_DIR=/src/target
 ENV RUSTFLAGS="--remap-path-prefix=/src=/build -C strip=symbols"
-RUN cargo build --locked --release --features v3-monolith --bin augmem \
+RUN cargo build --jobs 3 --locked --release --features v3-monolith --bin augmem \
     && /src/target/release/augmem --help >/dev/null
 
 FROM ${DEBIAN_RUNTIME_IMAGE} AS runtime
@@ -64,13 +63,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -d -m 0700 -o 10001 -g 10001 /data
 
 COPY --from=builder /src/target/release/augmem /usr/local/bin/augmem
-COPY --chmod=0644 adapters/augmem-t11-adapter.safetensors /usr/local/bin/adapters/augmem-t11-adapter.safetensors
 COPY skills /usr/share/augmem/skills
 COPY templates/AGENTS.md /usr/share/augmem/AGENTS.md
 COPY --from=builder /src/LICENSE /usr/share/doc/augmem/LICENSE
 COPY --from=builder /src/NOTICE /src/THIRD_PARTY_NOTICES.md /src/LICENSING.md /src/PRIVACY.md /usr/share/doc/augmem/
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
+RUN chmod -R a+rX /usr/share/augmem /usr/share/doc/augmem
 USER 10001:10001
 WORKDIR /data
 VOLUME ["/data"]

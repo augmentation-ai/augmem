@@ -25,6 +25,7 @@ mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
 base=https://github.com/augmentation-ai/augmem/releases/download/v0.5.4 &&
 archive=augmem-v0.5.4-x86_64-unknown-linux-gnu.tar.gz &&
 curl -fsSLO "$base/SHA256SUMS" &&
+echo "cbf01d327de7c10e3f28232993fe5029feb342936973e40ef108b273d34a806f  SHA256SUMS" | sha256sum -c - &&
 curl -fsSLO "$base/$archive" &&
 grep -F "  $archive" SHA256SUMS | sha256sum -c - &&
 tar -xzf "$archive"

@@ -3,6 +3,7 @@
 [![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
+[![M8ven Score](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem?s=readme)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
@@ -88,6 +89,7 @@ mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
 base=https://github.com/augmentation-ai/augmem/releases/download/v0.5.4 &&
 archive=augmem-v0.5.4-x86_64-unknown-linux-gnu.tar.gz &&
 curl -fsSLO "$base/SHA256SUMS" &&
+echo "cbf01d327de7c10e3f28232993fe5029feb342936973e40ef108b273d34a806f  SHA256SUMS" | sha256sum -c - &&
 curl -fsSLO "$base/$archive" &&
 grep -F "  $archive" SHA256SUMS | sha256sum -c - &&
 tar -xzf "$archive"
@@ -220,7 +222,14 @@ augmem --mcp --store ~/.augmem/memory.store
 
 ### Docker / OCI Container Persistence
 
-Always mount persistent storage at `/data` when running `ghcr.io/augmentation-ai/augmem` with `--rm`; without a volume or bind mount, the container's writable layer is discarded when it stops. The v0.5.4 MCP Registry manifest declares a named volume by default, bundles `adapters/augmem-t11-adapter.safetensors` alongside `/usr/local/bin/augmem`, includes `git` for `sync-repo`, and ships the 13 clean-room playbooks under `/usr/share/augmem/skills/`. For direct Docker runs, specify the mount explicitly.
+Build from the current source checkout with Docker BuildKit on Linux amd64 or arm64. The build downloads dependencies. The runtime starts MCP over stdio as UID 10001 with an empty writable volume and no model weights. Connect an MCP client with stdin open and no TTY. The first request is `initialize`, followed by `notifications/initialized` and `tools/list`. For vector search, supply the verified files separately under `/data/models`.
+
+```bash
+docker build -t augmem:local .
+docker run --rm -i --network none --mount type=volume,src=augmem-local,dst=/data augmem:local
+```
+
+The registry descriptor separately targets the v0.5.4 image. Keep `/data` on a named volume or a bind mount to persist it across runs.
 
 ```bash
 # Use the default named volume
