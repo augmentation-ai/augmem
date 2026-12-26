@@ -135,7 +135,8 @@ class SecT4HardeningTests(unittest.TestCase):
             df,
         )
         self.assertNotIn(f"rust:bookworm@sha256:{ZERO_DIGEST}", df)
-        self.assertIn("REPLACE_WITH_VERIFIED_RUST_BOOKWORM_DIGEST", df)
+        self.assertNotIn("REPLACE_WITH_VERIFIED_RUST_BOOKWORM_DIGEST", df)
+        self.assertRegex(df, r"ARG RUST_BUILDER_IMAGE=rust:bookworm@sha256:[0-9a-f]{64}\b")
 
         checks = _extract_dockerfile_pin_checks(df)
         self.assertEqual(len(checks), 2)
