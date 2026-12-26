@@ -6,20 +6,47 @@
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
-[![Companion: VPQN v0.2.0](https://img.shields.io/badge/companion-VPQN%20v0.2.0-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.2.0)
-[![M8ven score: B](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem)
-[![GitHub stars](https://img.shields.io/github/stars/augmentation-ai/augmem?style=social)](https://github.com/augmentation-ai/augmem/stargazers)
+[![Companion: VPQN v0.2.1](https://img.shields.io/badge/companion-VPQN%20v0.2.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.2.1)
+[![GitHub stars](https://img.shields.io/github/stars/augmentation-ai/augmem?style=social)](https://github.com/augmentation-ai/augmem)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-augmentation-ai-augmem-ada8ed8d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-augmentation-ai-augmem-ada8ed8d)
 
-**A local, self-hosted long-term memory engine and zero-LLM operating layer for AI agents.** Single native Rust binary, bundled rank-16 Nomic LoRA retrieval adapter, Git/GitHub wiki-in-memory sync, native decision/invariant governance, and 22 deterministic (no model calls) scripted tools for statistics and debugging — zero LLM calls in memory or retrieval, loopback by default, zero telemetry. Native MCP (`stdio`) and zero-dependency Python client included.
+**One memory for the assistants you already use.** Save a decision once. Search it from Python, your editor or a new chat. The native Rust engine stores and searches locally with keyword and vector retrieval. Storage and search require no generative model calls.
 
-> If `augmem` helps your agents remember across sessions, please [drop us a star on GitHub](https://github.com/augmentation-ai/augmem) — it helps more developers find the project.
+[Install the engine](#linux-quickstart) | [Python v0.5.5](https://pypi.org/project/augmem/) | [Connect an editor](INTEGRATIONS.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/)
+
+If this saves you setup time, [star augmem on GitHub](https://github.com/augmentation-ai/augmem) and share your use case.
+
+## Demo showcase
+
+[![Six models repair one Rust bug](https://i.ytimg.com/vi/JrXZK6kx014/hqdefault.jpg)](https://youtu.be/JrXZK6kx014)
+
+**[Six models repair one Rust bug](https://youtu.be/JrXZK6kx014)**  
+Augur, Neon, MiniMax, Z.ai, Astra and DeepSeek work through a packet rollover bug. Follow a changed rule into the fix, 12 passing tests and an independent check of 458,752 cases.
+
+[![One bakery, four assistants](https://i.ytimg.com/vi/M8pCfC6Hpy8/hqdefault.jpg)](https://youtu.be/M8pCfC6Hpy8)
+
+**[One bakery, four assistants](https://youtu.be/M8pCfC6Hpy8)**  
+Save a flower preference and a flour order, change both, then open a fresh chat. Watch it find white orchids and Valley Flour and decline to invent a phone number.
+
+[Original v0.1.0 Live Hub Demo](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4) | Three clients share a store and revisit a decision.
+
+The films replay isolated work in the Console. The bakery uses synthetic data and a relevance filter. Reminders, messages, sign-in and the device map are illustrations. The Rust repair is a learning candidate. The films do not measure network speed or train model weights.
+
+## Pick an interface
+
+| Goal | Start with |
+| --- | --- |
+| Share project decisions across assistants | Connect your MCP clients to the same local store over stdio. |
+| Build a Python app | Install the [client](https://pypi.org/project/augmem/) and the v0.5.4 native engine separately. |
+| Inspect a change | Open a record by ID to compare the original with its correction. |
+| Check a regression | Run `augmem tools list` for the available scripted tools. |
 
 ## What's new in v0.5.4
 
 See the [upgrade notes](RELEASE-NOTES-v0.5.4.md) for Track 4 IPC/release hardening, digest-pinned container builds, vector migration, encrypted restore verification, automatic skills and [client hooks](plugins/README.md).
 
-- **Bundled Custom LoRA Adapter, Production Ranking & Auto-Learning Loop:** Ships `adapters/augmem-t11-adapter.safetensors` (`2.3 MiB`, SHA-256 `f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e`) right in the repository and release bundle with automatic discovery (`AUGMEM_NO_ADAPTER=1` to disable). Pass `--profile production` (`AUGMEM_PROFILE=production`) to activate full multi-lane retrieval (`BM25 k1=0.8/b=0.5`, temporal lanes, window filter, `RECALL_V2` correction/diversity/abstention, namespace family cap + MMR, live FSRS recall feedback, evidence checks & receipts, and KaLM rerank support), plus reversible result ratings (`augmem rate` / MCP `memory_rate` — `rate|inspect|undo|reset`).
-- **Git & GitHub Wiki-in-Memory + Auto-Triggering Skills (`augmem sync-repo` / MCP `memory_sync_repo`):** Indexes any local Git repo or public `https://` GitHub repository section-by-section with heading breadcrumbs (`File.md § H1 > H2 > H3`) into `wiki/<slug>`, each `SKILL.md` playbook verbatim into its own `skills/<skill-slug>` namespace (exposed natively as MCP `prompts/list` prompts with automatic `A skill applies:` trigger hints on matching queries), and recent `git log` digests into `git/<slug>` — zero LLM calls, content-hash idempotent, with inline secret refusal. Agents can also author or upgrade new `skills/<slug>` playbooks directly in memory via `memory_save`.
+- **Bundled Custom LoRA Adapter, Production Ranking & Auto-Learning Loop:** Ships `adapters/augmem-t11-adapter.safetensors` (`2.3 MiB`, SHA-256 `f8b04b8404d36ab277d842caaf8a81cb5cd9fff155c4287d27770721f1800a5e`) right in the repository and release bundle with automatic discovery (`AUGMEM_NO_ADAPTER=1` to disable). Pass `--profile production` (`AUGMEM_PROFILE=production`) to activate full multi-lane retrieval (`BM25 k1=0.8/b=0.5`, temporal lanes, window filter, `RECALL_V2` correction/diversity/abstention, namespace family cap + MMR, live FSRS recall feedback, evidence checks & receipts, and KaLM rerank support), plus reversible result ratings (`augmem rate` / MCP `memory_rate` - `rate|inspect|undo|reset`).
+- **Git & GitHub Wiki-in-Memory + Auto-Triggering Skills (`augmem sync-repo` / MCP `memory_sync_repo`):** Indexes any local Git repo or public `https://` GitHub repository section-by-section with heading breadcrumbs (`File.md Section  H1 > H2 > H3`) into `wiki/<slug>`, each `SKILL.md` playbook verbatim into its own `skills/<skill-slug>` namespace (exposed natively as MCP `prompts/list` prompts with automatic `A skill applies:` trigger hints on matching queries), and recent `git log` digests into `git/<slug>` - zero LLM calls, content-hash idempotent, with inline secret refusal. Agents can also author or upgrade new `skills/<slug>` playbooks directly in memory via `memory_save`.
 - **Native Zero-LLM Governance & Invariants Layer (`decide`, `pin`, `bootstrap`, `board`, `compact-now`):**
   - `augmem decide` / `memory_decide`: Binding decision ledger with automatic **Decision Conflict Guard** and additive `Supersedes` chains.
   - `augmem pin` / `memory_pin`: Permanent standing rules in `pinned`.
@@ -46,13 +73,13 @@ augmem tools list
 augmem tools doctor
 ```
 
-> **Designed to pair with an agent IDE:** `augmem` is the standalone memory engine and zero-LLM operating layer — pair it over native MCP (`stdio`) with an agent IDE or MCP host such as **Cloudroom**, Claude Code, OpenAI Codex CLI, Cursor, Windsurf, or Gemini CLI so every thread and assistant shares one persistent brain, one decision ledger, synced repo wikis, and the same playbooks. Drop [`templates/AGENTS.md`](templates/AGENTS.md) at your project root and index [`skills/`](skills/) via `augmem sync-repo` to activate the complete self-maintaining protocol.
+> **Designed to pair with an agent IDE:** `augmem` is the standalone memory engine and zero-LLM operating layer - pair it over native MCP (`stdio`) with an agent IDE or MCP host such as **Cloudroom**, Claude Code, OpenAI Codex CLI, Cursor, Windsurf, or Gemini CLI so every thread and assistant shares one persistent brain, one decision ledger, synced repo wikis, and the same playbooks. Drop [`templates/AGENTS.md`](templates/AGENTS.md) at your project root and index [`skills/`](skills/) via `augmem sync-repo` to activate the complete self-maintaining protocol.
 
 ## Linux quickstart
 
 **98.0% (490/500) on LongMemEval-S** was measured on the [hosted system](#hosted-longmemeval-s-results) with Claude as the answer reader. This score measures end-to-end answering. The local quickstart tests retrieval only.
 
-### Option A — Prebuilt release for Linux x86_64
+### Option A - Prebuilt release for Linux x86_64
 
 Use Bash, curl, GNU coreutils, tar and Python 3.9+ on a glibc system. Download the latest verified release archive and `SHA256SUMS` from the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases) (or compile `v0.5.4` locally via [Option B](#option-b--build-from-source)).
 
@@ -85,7 +112,7 @@ git clone --depth 1 --branch v0.5.4 https://github.com/augmentation-ai/augmem.gi
 
 Expect `Overall 490/500 98.00%`. The [proof files](bench/longmemeval-s-20261212/README.md) include [verify.py](bench/longmemeval-s-20261212/verify.py) for offline verification and [regrade.py](bench/longmemeval-s-20261212/regrade.py) for optional paid grading with the official evaluator. The offline check verifies the file hashes and recounts the saved labels.
 
-For the commands below, add the installed binary to this shell’s path with `export PATH="$HOME/.augmem:$PATH"`. Run repository scripts from the root of the `augmem-proof` checkout.
+For the commands below, add the installed binary to this shell's path with `export PATH="$HOME/.augmem:$PATH"`. Run repository scripts from the root of the `augmem-proof` checkout.
 
 ### Connect an MCP client
 
@@ -105,11 +132,6 @@ gemini mcp add augmem ~/.augmem/augmem --mcp --store ~/.augmem/memory.store
 - **Cursor / Windsurf / Claude Desktop / Cline / Zed:** use the client-specific JSON config from [INTEGRATIONS.md](INTEGRATIONS.md) or [`templates/`](templates/).
 - **macOS & Windows:** `scripts/fetch-models.sh` works natively on macOS (`shasum -a 256` / `python3` fallback), and `scripts/fetch-models.ps1` (`Get-FileHash -Algorithm SHA256`) supports Windows PowerShell. Build natively on macOS/Windows from source with `scripts/build.sh`. From the repository root the same build is `cargo build --locked --release --manifest-path engine/Cargo.toml --features v3-monolith --bin augmem` (there is no root `Cargo.toml`). Multi-platform archives are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a maintainer dispatches the workflow for the release tag with the approved SDK hashes.
 
-## Live Demo Video (103s, 1080p)
-
-- **Watch / download:** [`augmem-v0.1.0-live-hub-demo.mp4`](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4) (1080p, 30 fps, `faststart` MP4)
-- The video shows three clients sharing one store, updating earlier decisions and retrieving notes across sessions.
-
 ## What's included, and what's not
 
 This repository is the **complete local memory engine and zero-LLM self-maintaining operating layer**: the native Rust core, bundled rank-16 Nomic LoRA adapter (`adapters/augmem-t11-adapter.safetensors`), Git/GitHub wiki-in-memory ingestion (`sync-repo`), native governance & invariants board (`decide`, `pin`, `bootstrap`, `board`, `compact-now`, `seed-rules`), zero-LLM self-maintenance (`upkeep`, blind restore `drill`, one-command `maintain` + systemd timer templates), cross-agent async messaging (`dm`, `handoff`), 22 deterministic (no model calls) scripted tools (`tools` / `scripted_tools_list` / `scripted_tools_run`), 13 clean-room agent playbooks (`skills/` + `templates/AGENTS.md`), MCP `stdio` server (15 built-in tools + optional `vault_use`), Python client, and IDE integration templates. That includes:
@@ -125,11 +147,9 @@ What stays separate: multi-tenant hosted sync, hosted connectors, and team billi
 
 ## Hosted LongMemEval-S results
 
-**98.0% (490/500) on LongMemEval-S**, self-reported on December 12, 2026. Augmentation AI retrieved and packed the evidence. Claude (`claude-opus-5-5`) answered. The unmodified official `evaluate_qa.py` graded every answer using `gpt-4o-2024-08-06`.
+**LongMemEval-S** | **98.0%** (490/500) overall and **98.13%** (262/267) on held-out Fresh-267. The full set includes development questions. The system handled 78/78 knowledge updates and 30/30 overlapping abstention items.
 
-We pre-registered a miss-study. We used Lab-233 errors to design the fixes and never tuned on Fresh-267. We scored **228/233 on Lab** and **262/267 on Fresh**. The earlier reader scored 473/500 (94.6%). We gained 21 and lost four on the same IDs. We kept both known label issues among the ten misses and fell short of our 98.8% target.
-
-This measures our hosted system, including a private encoder adapter and the reader. The public download provides the engine for local retrieval tests.
+[Self-reported hosted results](https://augmentationai.com/benchmarks/) used a private encoder adapter and Claude Opus 5.5 as reader. The official `evaluate_qa.py` used `gpt-4o-2024-08-06` as grader. These scores measure answered questions. Local retrieval has its own [evaluation procedure](https://github.com/augmentation-ai/augmem/tree/main/bench/longmemeval-s-20261212).
 
 [Check the 500 labels, download the answers or re-grade them](https://github.com/augmentation-ai/augmem/tree/main/bench/longmemeval-s-20261212).
 
@@ -147,7 +167,7 @@ More on the [encoder adapter](MODELS.md) and [benchmark methods](https://augment
 
 ## Quickstart & Python Client
 
-### Option B — Build from source
+### Option B - Build from source
 
 On Debian or Ubuntu, install the build prerequisites as root.
 
@@ -181,10 +201,10 @@ from augmem import Memory
 with Memory(store="./my.store") as mem:        # starts a loopback engine on a free port
     receipt = mem.store("Alex prefers window seats.", namespace="user/prefs")
     hits = mem.search("seat preference?", k=3)  # -> [Hit(id, score, text, namespace)]
-    record = mem.retrieve(hits[0].id)           # full record with provenance fields
+    record = mem.retrieve(receipt.id)           # full record with provenance fields
 ```
 
-`Memory(url="http://127.0.0.1:7500")` connects to an engine you run yourself (`target/release/augmem start --store PATH --port 7500`). The client refuses non-loopback URLs and does not follow redirects or use proxy settings. The HTTP interface has no authentication unless you set a bearer token (`--auth-token-file`, `AUGMEM_AUTH_TOKEN_FILE`, or `AUGMEM_AUTH_TOKEN`). Loopback is not a per-user boundary, so do not run it unauthenticated on a shared host (see [SECURITY.md](SECURITY.md)).
+`Memory(url=loopback_url)` connects to an engine you run yourself (`target/release/augmem start --store PATH --port 7500`). The client refuses non-loopback URLs and does not follow redirects or use proxy settings. The HTTP interface has no authentication unless you set a bearer token (`--auth-token-file`, `AUGMEM_AUTH_TOKEN_FILE`, or `AUGMEM_AUTH_TOKEN`). Loopback is not a per-user boundary, so do not run it unauthenticated on a shared host (see [SECURITY.md](SECURITY.md)).
 
 ## MCP & IDE Integrations
 
@@ -271,7 +291,7 @@ Full cryptographic specification, threat model, and OS Keychain design: [SECURIT
 
 Three clean-checkout verification paths are documented in full in [`bench/README.md`](bench/README.md):
 
-### Path A — Historical offline Cryptographic Receipt Verification ($0)
+### Path A - Historical offline Cryptographic Receipt Verification ($0)
 
 Verify pinned SHA-256 commitments, exact counts, Wilson 95% confidence intervals, and open-core disclosures from [`bench/receipts/`](bench/receipts/README.md) with zero external dependencies:
 
@@ -279,7 +299,7 @@ Verify pinned SHA-256 commitments, exact counts, Wilson 95% confidence intervals
 python3 bench/verify_receipts.py
 ```
 
-### Path B — Standalone Open-Source Local Retrieval Check ($0, fully local)
+### Path B - Standalone Open-Source Local Retrieval Check ($0, fully local)
 
 No API keys, nothing leaves the machine. Download the pinned LongMemEval-S cleaned dataset, obtain or build the `augmem` binary, fetch local open embedding weights, and run a **1-question smoke check** before launching a 20-question or full 500-question run:
 
@@ -306,7 +326,7 @@ AUGMEM_BIN=./target/release/augmem PYTHONPATH=./python/src \
 
 This builds a fresh store per question from that question's haystack and reports `recall_any@k` (plus `refused_credential_sessions` from the built-in secret guard). It measures standalone open-source retrieval recall, not the end-to-end QA score.
 
-### Path C · Verify hosted answers
+### Path C / Verify hosted answers
 
 Run `python3 bench/longmemeval-s-20261212/verify.py` offline to recompute the 98.0% score. [Re-grading](bench/longmemeval-s-20261212/) requires an external judge and incurs charges.
 
@@ -340,7 +360,7 @@ augmem keeps your data in one local file and sends nothing anywhere: no telemetr
 
 Copyright (C) 2026 2821478 ALBERTA INC. (operating as Augmentation AI).
 
-Unless marked otherwise, project-authored `augmem` code is available under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`), which permits commercial use under its terms. A separate commercial agreement is available for the portions 2821478 ALBERTA INC. is authorized to license on different terms — see [LICENSING.md](LICENSING.md) or email `admin@augmentationai.com`. Third-party components and model artifacts remain under their identified licences.
+Unless marked otherwise, project-authored `augmem` code is available under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`), which permits commercial use under its terms. A separate commercial agreement is available for the portions 2821478 ALBERTA INC. is authorized to license on different terms - see [LICENSING.md](LICENSING.md) or [contact support](https://augmentationai.com/support/). Third-party components and model artifacts remain under their identified licences.
 
 Model weights are third-party and are **not** included. See [MODELS.md](MODELS.md) for each one's licence, especially the note on the optional KaLM reranker.
 
