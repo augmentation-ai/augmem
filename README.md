@@ -1,19 +1,14 @@
 # augmem
 
-[![CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/augmentation-ai/augmem?include_prereleases&color=2ea043)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
-[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
-[![M8ven Score](https://m8ven.ai/badge/mcp/augmentation-ai/augmem)](https://m8ven.ai/mcp/augmentation-ai/augmem?s=readme)
-[![MCP](https://img.shields.io/badge/MCP-stdio%20%C2%B7%202025--06--18-6e40c9.svg)](https://modelcontextprotocol.io/specification/2025-06-18)
-[![Rust](https://img.shields.io/badge/rust-1.100.1%2B-dea584.svg)](rust-toolchain.toml)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-1f6feb.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
-[![Companion: VPQN v0.2.1](https://img.shields.io/badge/companion-VPQN%20v0.2.1-0ea5e9.svg)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.2.1)
-[![GitHub stars](https://img.shields.io/github/stars/augmentation-ai/augmem?style=social)](https://github.com/augmentation-ai/augmem)
-[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-augmentation-ai-augmem-ada8ed8d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-augmentation-ai-augmem-ada8ed8d)
+[![Official MCP Registry v0.5.4](https://img.shields.io/badge/Official%20MCP%20Registry-v0.5.4-1967ac.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.augmentation-ai%2Faugmem/versions/latest)
+[![GitHub MCP Search](https://img.shields.io/badge/GitHub%20MCP-Search-1967ac.svg)](https://github.com/mcp?search=augmem)
+[![PyPI v0.5.5](https://img.shields.io/badge/PyPI-v0.5.5-1967ac.svg)](https://pypi.org/project/augmem/)
+[![Rust v0.5.4](https://img.shields.io/badge/Rust-v0.5.4-1967ac.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
+[![Verification Briefs](https://img.shields.io/badge/Verification-Briefs-1967ac.svg)](https://augmentationai.com/security/#verification)
+
+[Install the engine](#linux-quickstart) | [Set up MCP](MCP-QUICKSTART.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/)
 
 **One memory for the assistants you already use.** Save a decision once. Search it from Python, your editor or a new chat. The native Rust engine stores and searches locally with keyword and vector retrieval. Storage and search require no generative model calls.
-
-[Install the engine](#linux-quickstart) | [Python v0.5.5](https://pypi.org/project/augmem/) | [Connect an editor](INTEGRATIONS.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/)
 
 If this saves you setup time, [star augmem on GitHub](https://github.com/augmentation-ai/augmem) and share your use case.
 
@@ -54,7 +49,7 @@ See the [upgrade notes](RELEASE-NOTES-v0.5.4.md) for Track 4 IPC/release hardeni
   - `augmem bootstrap` / `memory_bootstrap`: Deterministic session-start priming packet (pinned rules, active decisions, synced wikis/skills/git digests, recent lessons).
   - `augmem board` / `memory_board`: 7-invariant zero-LLM **Memory Board** (store integrity, secret hygiene without ever printing secret values, decision conflicts, duplicates, wiki coverage, encryption posture, vector compatibility).
   - `augmem compact-now`: Lossless `<4 KB` `NOW.md` rolling compactor with mechanical receipt token conservation.
-- **22 deterministic (no model calls) Scripted Tools (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Pure Rust statistical, evaluation, and debugging scripted tools with SHA-256 input/output receipts (`ab_ci`, `armplan`, `autopsy`, `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch`, `delta`, `falsify`, `forge_suggest`, `judgecal`, `calibrated_verdict`, `knobs`, `mde`, `mirror`, `paired_delta`, `reach`, `slatecensus`, `srs_due`, `srsknobs`, `stats`; `augmem tools doctor` runs the built-in parity self-check from the CLI).
+- **22 deterministic (no model calls) scripted tools (`augmem tools` / MCP `scripted_tools_list`, `scripted_tools_run`):** Pure Rust statistical, evaluation, and debugging scripted tools with SHA-256 input/output receipts (`ab_ci`, `armplan`, `autopsy`, `debug.autopsy`, `debug.diagnose`, `debug.diff_era`, `debug.replay`, `debug.watch`, `delta`, `falsify`, `forge_suggest`, `judgecal`, `calibrated_verdict`, `knobs`, `mde`, `mirror`, `paired_delta`, `reach`, `slatecensus`, `srs_due`, `srsknobs`, `stats`; `augmem tools doctor` runs the built-in parity self-check from the CLI).
 
 ```bash
 # 1. Seed the 6 standing Perfect Memory operating rules + index any Git/GitHub repo's docs, skills, and git log
@@ -82,7 +77,7 @@ augmem tools doctor
 
 ### Option A - Prebuilt release for Linux x86_64
 
-Use Bash, curl, GNU coreutils, tar and Python 3.9+ on a glibc system. Download the latest verified release archive and `SHA256SUMS` from the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases) (or compile `v0.5.4` locally via [Option B](#option-b--build-from-source)).
+Use Bash, curl, GNU coreutils, tar and Python 3.9+ on a glibc system. Download the latest verified release archive and `SHA256SUMS` from the [GitHub Releases page](https://github.com/augmentation-ai/augmem/releases) (or compile `v0.5.4` locally via [Option B](#option-b---build-from-source)).
 
 ```bash
 mkdir -p "$HOME/.augmem" && cd "$HOME/.augmem" &&
@@ -143,7 +138,7 @@ This repository is the **complete local memory engine and zero-LLM self-maintain
 - Repository knowledge in memory: `sync-repo` chunks Markdown docs/wikis, `SKILL.md` playbooks, and git digests directly into memory with zero LLM calls.
 - deterministic (no model calls) scripted tools engine (`falsify`, `paired_delta`, `ab_ci`, `mde`, `stats`, `debug.replay`, `debug.diagnose`, `debug.autopsy`) with cryptographic SHA-256 receipts.
 - One local store file, loopback by default, zero telemetry, zero LLM calls in the retrieval/memory path, and no persistent daemon.
-- The open-source memory engine and adapter used in our [hosted benchmark](bench/longmemeval-s-20261212/).
+- A bundled retrieval adapter. See [model details](MODELS.md) for the base encoder and adapter requirements.
 
 What stays separate: multi-tenant hosted sync, hosted connectors, and team billing at `augmentationai.com`.
 
@@ -151,7 +146,9 @@ What stays separate: multi-tenant hosted sync, hosted connectors, and team billi
 
 **LongMemEval-S** | **98.0%** (490/500) overall and **98.13%** (262/267) on held-out Fresh-267. The full set includes development questions. The system handled 78/78 knowledge updates and 30/30 overlapping abstention items.
 
-[Self-reported hosted results](https://augmentationai.com/benchmarks/) used a private encoder adapter and Claude Opus 5.5 as reader. The official `evaluate_qa.py` used `gpt-4o-2024-08-06` as grader. These scores measure answered questions. Local retrieval has its own [evaluation procedure](https://github.com/augmentation-ai/augmem/tree/main/bench/longmemeval-s-20261212).
+**Self-reported LongMemEval-S** on hosted augmem with Claude Opus 5.5 as the reader. The unmodified official `evaluate_qa.py` used `gpt-4o-2024-08-06` as grader.
+
+**Open-core scope.** Standalone augmem includes a retrieval adapter. The hosted evaluation uses a separate answer reader and grader. The open-source package alone cannot reproduce the hosted answering pipeline. [Review the methods](https://augmentationai.com/benchmarks/) or [check the published labels](https://github.com/augmentation-ai/augmem/tree/main/bench/longmemeval-s-20261212).
 
 [Check the 500 labels, download the answers or re-grade them](https://github.com/augmentation-ai/augmem/tree/main/bench/longmemeval-s-20261212).
 
@@ -209,6 +206,10 @@ with Memory(store="./my.store") as mem:        # starts a loopback engine on a f
 `Memory(url=loopback_url)` connects to an engine you run yourself (`target/release/augmem start --store PATH --port 7500`). The client refuses non-loopback URLs and does not follow redirects or use proxy settings. The HTTP interface has no authentication unless you set a bearer token (`--auth-token-file`, `AUGMEM_AUTH_TOKEN_FILE`, or `AUGMEM_AUTH_TOKEN`). Loopback is not a per-user boundary, so do not run it unauthenticated on a shared host (see [SECURITY.md](SECURITY.md)).
 
 ## MCP & IDE Integrations
+
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-augmentation-ai-augmem-ada8ed8d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-augmentation-ai-augmem-ada8ed8d)
+
+[Compare server metadata on Glama](https://glama.ai/mcp/servers/augmentation-ai/augmem).
 
 The binary speaks the [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18) (revision `2025-06-18`) on stdin/stdout. It does not open a port in this mode. Ready-to-paste configs for **Claude Code, Claude Desktop, Cursor, Windsurf, Gemini CLI, Cline/Roo Code, OpenAI Codex CLI, and Zed** live in [INTEGRATIONS.md](INTEGRATIONS.md) and [`templates/`](templates/), alongside an MCP Registry manifest in [`server.json`](server.json).
 
@@ -376,3 +377,11 @@ Model weights are third-party and are **not** included. See [MODELS.md](MODELS.m
 ---
 
 Enjoying `augmem`? [Give it a star on GitHub](https://github.com/augmentation-ai/augmem) and share it with anyone building local-first AI agents.
+
+## Community and related projects
+
+[Website](https://augmentationai.com/) | [Docs](https://augmentationai.com/docs/) | [Changelog](https://augmentationai.com/changelog/) | [X @Augmemory](https://x.com/Augmemory) | [YouTube @AugTeam-v5z](https://www.youtube.com/@AugTeam-v5z)
+
+[Augur](https://github.com/augmentation-ai/Augur) | [VPQN](https://github.com/augmentation-ai/VPQN) | [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.augmentation-ai%2Faugmem/versions/latest) | [GitHub MCP](https://github.com/mcp) | [PyPI client](https://pypi.org/project/augmem/)
+
+[Glama server listing](https://glama.ai/mcp/servers/augmentation-ai/augmem) | [License](LICENSE) | [CI](https://github.com/augmentation-ai/augmem/actions/workflows/ci.yml)
