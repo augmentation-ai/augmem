@@ -1,6 +1,7 @@
 # augmem
 
 [![Official MCP Registry v0.5.4](https://img.shields.io/badge/Official%20MCP%20Registry-v0.5.4-1967ac.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.augmentation-ai%2Faugmem/versions/latest)
+[![augmentation-ai/augmem MCP server](https://glama.ai/mcp/servers/augmentation-ai/augmem/badges/score.svg)](https://glama.ai/mcp/servers/augmentation-ai/augmem)
 [![GitHub MCP Search](https://img.shields.io/badge/GitHub%20MCP-Search-1967ac.svg)](https://github.com/mcp?search=augmem)
 [![PyPI v0.5.5](https://img.shields.io/badge/PyPI-v0.5.5-1967ac.svg)](https://pypi.org/project/augmem/)
 [![Rust v0.5.4](https://img.shields.io/badge/Rust-v0.5.4-1967ac.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
