@@ -169,6 +169,15 @@ fn witness() -> Int effect[Io]
   if can_skip_no_vec(49,50,1,2,999999) || can_skip_no_vec(50,50,2,2,999999) || can_skip_no_vec(50,50,1,2,5759) || !can_skip_no_vec(50,50,1,2,5760)
     return exit_code(41)
   end
+  if can_skip_no_vec_exact(63,64,true,1,999999) || can_skip_no_vec_exact(64,64,false,1,999999) || can_skip_no_vec_exact(64,64,true,0,999999) || can_skip_no_vec_exact(64,64,true,1,7009) || !can_skip_no_vec_exact(64,64,true,1,7010)
+    return exit_code(41)
+  end
+  if can_skip_no_bonus_exact(63,64,true,1,0,999999) || can_skip_no_bonus_exact(64,64,false,1,0,999999) || can_skip_no_bonus_exact(64,64,true,0,0,999999) || can_skip_no_bonus_exact(64,64,true,1,0,1249) || !can_skip_no_bonus_exact(64,64,true,1,0,1250)
+    return exit_code(41)
+  end
+  if can_zero_bonus_exact(false,1,false,"",1,2) || can_zero_bonus_exact(true,0,false,"",1,2) || can_zero_bonus_exact(true,1,true,"",1,2) || can_zero_bonus_exact(true,1,false,"ns",1,2) || can_zero_bonus_exact(true,1,false,"",2,2) || !can_zero_bonus_exact(true,1,false,"",1,2)
+    return exit_code(41)
+  end
   return exit_code(0)
 end
 

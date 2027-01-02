@@ -2341,6 +2341,15 @@ extern fn c_memmem(hay:Int,hlen:Int,ndl:Str,nlen:Int) -> Int effect[Io] safety[S
 fn can_skip_no_vec(size0:Int,k:Int,hd:Int,full:Int,floor:Int) -> Bool effect[Pure]
   return size0>=k && hd!=full && floor>=5760
 end
+fn can_skip_no_vec_exact(size0:Int,k:Int,q_words_ok:Bool,q_cnt:Int,floor:Int) -> Bool effect[Pure]
+  return size0>=k && q_words_ok && q_cnt>0 && floor>=7010
+end
+fn can_skip_no_bonus_exact(size0:Int,k:Int,q_words_ok:Bool,q_cnt:Int,score0:Int,floor:Int) -> Bool effect[Pure]
+  return size0>=k && q_words_ok && q_cnt>0 && score0+1250<=floor
+end
+fn can_zero_bonus_exact(q_words_ok:Bool,q_cnt:Int,vec_all:Bool,space:Str,ns_fp:Int,upkeep_fp:Int) -> Bool effect[Pure]
+  return q_words_ok && q_cnt>0 && !vec_all && str_len(space)==0 && ns_fp!=upkeep_fp
+end
 fn can_enter_topk(size0:Int,k:Int,score0:Int,floor:Int) -> Bool effect[Pure]
   return size0<k || score0+1001250>floor
 end
@@ -2770,6 +2779,7 @@ fn subset(c:Int,path:Str,n:Int,m:Str,p:Str) -> Str effect[Io]
   let mut reset=0
   let mut out=""
   let space=text(p,"namespace")
+  let upkeep_fp=fingerprint("_upkeep")
   let key=revision_key(text(p,"content"))
   let mut group=fingerprint(pair(either(space,"notes"),key))
   if str_eq(m,"update-summary")
@@ -2787,6 +2797,28 @@ fn subset(c:Int,path:Str,n:Int,m:Str,p:Str) -> Str effect[Io]
       q_cnt=q_cnt+1
     end
     qj=qj+8
+  end
+  let qb=utf8_bytes(query)
+  let mut q_words_ok=true
+  let mut q_word_cnt=0
+  let mut qh=1
+  let mut qbi=0
+  while qbi<len(qb)
+    if qb[qbi]==32
+      if qbi>0 && qb[qbi-1]!=32
+        q_word_cnt=q_word_cnt+1
+        if qh<=1
+          q_words_ok=false
+        end
+      end
+      qh=1
+    else
+      qh=(qh*257+qb[qbi])%2147483647
+    end
+    qbi=qbi+1
+  end
+  if q_word_cnt==0
+    q_words_ok=false
   end
   let mut found=false
   # 4-layer exact pruning: 1024-bit vec_any/vec_all + upper-bound 1001250 + zero-alloc memmem prefilter!
@@ -2828,8 +2860,8 @@ fn subset(c:Int,path:Str,n:Int,m:Str,p:Str) -> Str effect[Io]
         if size0>=k
           floor=rd(top+16*(k-1))
         end
-        let mut skip_nv=(!vec_any) && can_skip_no_vec(size0,k,hd,full,floor)
-        if !skip_nv && !vec_any && size0>=k && hd==full && floor>=5760
+        let mut skip_nv=(!vec_any) && (can_skip_no_vec(size0,k,hd,full,floor) || can_skip_no_vec_exact(size0,k,q_words_ok,q_cnt,floor))
+        if !skip_nv && !vec_any && size0>=k && hd==full && floor>=5760 && !(q_words_ok && q_cnt>0)
           if !can_enter_topk(size0,k,5760,floor) || !seg_has_query(path,d,query,since,segcache)
             skip_nv=true
           end
@@ -2853,11 +2885,20 @@ fn subset(c:Int,path:Str,n:Int,m:Str,p:Str) -> Str effect[Io]
           end
           if (size0<k || hd==full || score0>floor) && can_enter_topk(size0,k,score0,floor)
             let mut allow_refine=true
-            if needs_exact_bonus(size0,k,score0,floor)
+            if !vec_all && can_skip_no_bonus_exact(size0,k,q_words_ok,q_cnt,score0,floor)
+              allow_refine=false
+            else if needs_exact_bonus(size0,k,score0,floor)
               allow_refine=seg_has_query(path,d,query,since,segcache)
             end
             if allow_refine
-              let bonus=refine_cached(path,d,space,query,since,segcache)
+              let mut bonus=-1
+              if can_zero_bonus_exact(q_words_ok,q_cnt,vec_all,space,rd(d+104),upkeep_fp)
+                if rd(d+40)>=since
+                  bonus=0
+                end
+              else
+                bonus=refine_cached(path,d,space,query,since,segcache)
+              end
               if bonus>=0
                 let mut bit=0
                 if rd(d+32)>0

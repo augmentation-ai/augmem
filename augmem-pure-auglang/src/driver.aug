@@ -1,6 +1,6 @@
 module native_cc
 fn main() -> Int effect[Io]
-  let mut args = "-march=native\n-Wl,--wrap=bcopy\n-Wno-int-conversion\n-ffp-contract=off"
+  let mut args = "-march=native\n-Wl,--wrap=bcopy\n-Wl,-z,relro,-z,now\n-Wno-int-conversion\n-ffp-contract=off"
   let mut i = 1
   while i < cli_argc()
     let path = cli_arg(i)
