@@ -1,0 +1,2 @@
+ {"id":"p1","ts":1709164800,"tenant":"alpha","project_id":"red","type":"fact","namespace":"fruit","content":"plum dayone \u2603 \n| line"} 
+{"content":"plum daytwo café","tenant":"alpha","project_id":"red","type":"decision","ts":1709251200,"namespace":"fruit","id":"p2"}

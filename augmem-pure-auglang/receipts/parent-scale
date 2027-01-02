@@ -1,0 +1,25 @@
+records=250000 scopes=3 (alpha/red=100000, alpha/blue=100000, beta/red=50000) segments=1955 store_bytes=402002106
+warm_audit_s=0.47
+warm_ready_ms=527
+JSON miss n=20 p50_us=31254 p95_us=90515 serial_rps=26
+JSON hit n=20 p50_us=4201 p95_us=7905 serial_rps=213
+SSE miss n=20 p50_us=30047 p95_us=87955 serial_rps=22
+SSE hit n=20 p50_us=3948 p95_us=6624 serial_rps=228
+cache_hits=42
+concurrent_240_strict_2s_deadline: PASS (0 timeouts, 0 foreign results)
+client=1 ops=80/80 foreign=0 total_ms=5734 p50_us=27848 p95_us=196452 max_us=887293
+client=2 ops=80/80 foreign=0 total_ms=6227 p50_us=28608 p95_us=185301 max_us=1064161
+client=3 ops=80/80 foreign=0 total_ms=2680 p50_us=16183 p95_us=114596 max_us=226604
+POST_WRITE_HIT_LATENCY_250K:
+PRE_WRITE_HIT_US=6849
+WRITE_US=78556
+POST_WRITE_FIRST_US=296131
+POST_WRITE_HIT1_US=3240
+POST_WRITE_HIT2_US=5496
+POST_WRITE_HIT_LE_15MS_PASS
+cache_hits=3
+CAS_STRESS_16W_480_OPS: PASS (cache_hits=199, torn=0, leak=0, stuck=0)
+250K_tamper.wal: rc=65
+250K_tamper.s0: rc=65
+250K_tamper.s0.idx: rc=65
+250K_tamper_restore: rc=0

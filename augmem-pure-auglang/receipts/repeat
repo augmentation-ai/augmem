@@ -1,0 +1,11 @@
+mode JSON
+JSON miss total_ns=1626472289 milli_rps=12296
+JSON miss n=20 p50_us=64566 p95_us=127296 serial_rps=12
+JSON hit total_ns=112781775 milli_rps=177333
+JSON hit n=20 p50_us=4190 p95_us=10979 serial_rps=177
+mode SSE
+SSE miss total_ns=9369799723 milli_rps=2134
+SSE miss n=20 p50_us=129754 p95_us=1167755 serial_rps=2
+SSE hit total_ns=83860889 milli_rps=238490
+SSE hit n=20 p50_us=3896 p95_us=6050 serial_rps=238
+cache_hits=42

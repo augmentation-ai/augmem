@@ -1,0 +1,4 @@
+cache_hits=0
+scope 1 recalls=40 opens=40 foreign=0
+scope 2 recalls=40 opens=40 foreign=0
+scope 3 recalls=40 opens=40 foreign=0
