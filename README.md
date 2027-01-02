@@ -8,11 +8,13 @@
 [![Rust v0.5.4](https://img.shields.io/badge/Rust-v0.5.4-1967ac.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
 [![Verification Briefs](https://img.shields.io/badge/Verification-Briefs-1967ac.svg)](https://augmentationai.com/security/#verification)
 
-[Install the engine](#linux-quickstart) | [Set up MCP](MCP-QUICKSTART.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/) | [Full dossier](https://augmentationai.com/llms-full.txt)
+[Install the engine](#linux-quickstart) | [Set up MCP](MCP-QUICKSTART.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/) | [Release Dossier](https://augmentationai.com/news/auglang-v3-0-0-and-sovereign-stack/) | [Full dossier](https://augmentationai.com/llms-full.txt)
 
 **One memory for the assistants you already use.** Save a decision once. Search it from Python, your editor or a new chat. The native Rust engine stores and searches locally with keyword and vector retrieval. Storage and search require no generative model calls.
 
-If this saves you setup time, [star augmem on GitHub](https://github.com/augmentation-ai/augmem) and share your use case.
+> **If `augmem` saves you setup time, please [leave a star on GitHub](https://github.com/augmentation-ai/augmem)!** A single star helps deterministic, zero-LLM agent memory reach more developers.
+>
+> **Explore the full open-source stack:** [AugLang](https://github.com/augmentation-ai/auglang) (zero-libc systems compiler) | [Augur](https://github.com/augmentation-ai/Augur) (`205 KB` CPU AI runtime) | [VPQN](https://github.com/augmentation-ai/VPQN) (post-quantum device mesh) | [AugNet](https://github.com/augmentation-ai/augnet) (overlay preview) | [Live Demo MP4](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4) | [Release Dossier](https://augmentationai.com/news/auglang-v3-0-0-and-sovereign-stack/)
 
 ## Release status: Live vs. Pure-AugLang v3.0.0 candidate
 
@@ -385,17 +387,16 @@ Model weights are third-party and are **not** included. See [MODELS.md](MODELS.m
 
 ---
 
-Enjoying `augmem`? [Give it a star on GitHub](https://github.com/augmentation-ai/augmem) and share it with anyone building local-first AI agents.
+Enjoying `augmem`? Please [**leave a star on GitHub**](https://github.com/augmentation-ai/augmem) and share it with anyone building local-first AI agents!
 
 ## Augmentation AI Ecosystem
 
-- [AugLang v3.0.0 (LIVE)](https://github.com/augmentation-ai/auglang/releases/tag/v3.0.0) - Typed systems language with explicit effects, Merkle build caching, and 36 stdlib modules.
-- [augmem](https://github.com/augmentation-ai/augmem) - Deterministic zero-LLM AI memory engine and MCP server using scripted tools.
-- [Augur](https://github.com/augmentation-ai/Augur) - Local AI runtime (offline-sealed 205 KB pure-AugLang CPU GGUF binary).
-- [VPQN](https://github.com/augmentation-ai/VPQN) - Private device network you manage.
-- [augnet](https://github.com/augmentation-ai/augnet) - Post-quantum peer-to-peer overlay network (testnet-only alpha).
-- [Swkotg](https://github.com/augmentation-ai/Swkotg) - Public organization repository.
-- Full verified dossier: https://augmentationai.com/llms-full.txt
+- [AugLang v3.0.1 (LIVE)](https://github.com/augmentation-ai/auglang/releases/tag/v3.0.1) - Typed systems language with explicit effects, Merkle build caching, and 36 stdlib modules.
+- [augmem v0.5.4 (LIVE)](https://github.com/augmentation-ai/augmem) - Deterministic zero-LLM AI memory engine and MCP server using scripted tools ([Live Demo MP4](https://github.com/augmentation-ai/augmem/releases/download/v0.1.0/augmem-v0.1.0-live-hub-demo.mp4)).
+- [Augur v0.6.2 (LIVE)](https://github.com/augmentation-ai/Augur) - Local CPU-first AI runtime (`544 KB` 7-binary Pure-AugLang suite + offline-sealed `205 KB` AVX2 CPU GGUF engine).
+- [VPQN v0.3.0 (LIVE)](https://github.com/augmentation-ai/VPQN) - Self-hosted post-quantum private device mesh + AugShell + Pure-AugLang CLI bridge.
+- [augnet v0.2.0-alpha (LIVE)](https://github.com/augmentation-ai/augnet) - Post-quantum peer-to-peer overlay network (testnet-only alpha, `MAINNET_ENABLED=false`).
+- Release Dossier & Full Proofs: https://augmentationai.com/news/auglang-v3-0-0-and-sovereign-stack/ | https://augmentationai.com/llms-full.txt
 
 ## Community and related projects
 
