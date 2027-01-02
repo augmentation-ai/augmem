@@ -106,7 +106,14 @@ fn main() -> Int effect[Io]
   let _ = killcase("return c_memmem(a+rd(d+8),rd(d+16),query,qlen)!=0","return true")
   let _ = killcase("return size0>=k && hd!=full && floor>=5760","return size0>=k && hd!=full && floor>=5759")
   let _ = killcase("return size0>=k && hd!=full && floor>=5760","return size0>=k && floor>=5760")
-  print_line("64/64 passed")
+  let _ = killcase("return size0>=k && q_words_ok && q_cnt>0 && floor>=7010","return size0>=k && q_words_ok && q_cnt>0 && floor>=7009")
+  let _ = killcase("return size0>=k && q_words_ok && q_cnt>0 && floor>=7010","return size0>=k && q_cnt>0 && floor>=7010")
+  let _ = killcase("return size0>=k && q_words_ok && q_cnt>0 && score0+1250<=floor","return size0>=k && q_words_ok && q_cnt>0 && score0+1250<floor")
+  let _ = killcase("return size0>=k && q_words_ok && q_cnt>0 && score0+1250<=floor","return size0>=k && q_cnt>0 && score0+1250<=floor")
+  let _ = killcase("return q_words_ok && q_cnt>0 && !vec_all && str_len(space)==0 && ns_fp!=upkeep_fp","return q_words_ok && q_cnt>0 && str_len(space)==0 && ns_fp!=upkeep_fp")
+  let _ = killcase("return q_words_ok && q_cnt>0 && !vec_all && str_len(space)==0 && ns_fp!=upkeep_fp","return q_words_ok && q_cnt>0 && !vec_all && ns_fp!=upkeep_fp")
+  let _ = killcase("return q_words_ok && q_cnt>0 && !vec_all && str_len(space)==0 && ns_fp!=upkeep_fp","return q_words_ok && q_cnt>0 && !vec_all && str_len(space)==0")
+  print_line("71/71 passed")
   return exit_code(0)
 end
 
