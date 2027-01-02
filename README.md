@@ -394,7 +394,6 @@ Enjoying `augmem`? [Give it a star on GitHub](https://github.com/augmentation-ai
 - [Augur](https://github.com/augmentation-ai/Augur) - Local AI runtime (offline-sealed 205 KB pure-AugLang CPU GGUF binary).
 - [VPQN](https://github.com/augmentation-ai/VPQN) - Private device network you manage.
 - [augnet](https://github.com/augmentation-ai/augnet) - Post-quantum peer-to-peer overlay network (testnet-only alpha).
-- [Swkotg](https://github.com/augmentation-ai/Swkotg) - Public organization repository.
 - Full verified dossier: https://augmentationai.com/llms-full.txt
 
 ## Community and related projects
