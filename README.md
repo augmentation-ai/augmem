@@ -4,9 +4,18 @@
 
 [![Official MCP Registry v0.5.4](https://img.shields.io/badge/Official%20MCP%20Registry-v0.5.4-1967ac.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.augmentation-ai%2Faugmem/versions/latest)
 [![GitHub MCP Search](https://img.shields.io/badge/GitHub%20MCP-Search-1967ac.svg)](https://github.com/mcp?search=augmem)
-[![PyPI v0.5.5](https://img.shields.io/badge/PyPI-v0.5.5-1967ac.svg)](https://pypi.org/project/augmem/)
+[![PyPI v0.5.6](https://img.shields.io/badge/PyPI-v0.5.6-1967ac.svg)](https://pypi.org/project/augmem/)
 [![Rust v0.5.4](https://img.shields.io/badge/Rust-v0.5.4-1967ac.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
 [![Verification Briefs](https://img.shields.io/badge/Verification-Briefs-1967ac.svg)](https://augmentationai.com/security/#verification)
+
+**Listed In & Verified Registries:**
+
+[![Listed in Awesome MCP Servers](https://sagargupta.online/awesome-mcp-servers/badge.svg)](https://github.com/Sagargupta16/awesome-mcp-servers)
+[![Hugging Face](https://img.shields.io/badge/Hugging%20Face-AugmentationAI%2Faugmem-ffcc4d.svg)](https://huggingface.co/AugmentationAI/augmem)
+[![Glama](https://img.shields.io/badge/Glama-Listed-1967ac.svg)](https://glama.ai/mcp/servers/@augmentation-ai/augmem)
+[![LibHunt](https://img.shields.io/badge/LibHunt-Listed-1967ac.svg)](https://www.libhunt.com/r/augmem)
+[![DevHunt](https://img.shields.io/badge/DevHunt-Listed-1967ac.svg)](https://devhunt.org/tool/augmem-auglang-augur)
+[![Freshcode](https://img.shields.io/badge/Freshcode-Listed-1967ac.svg)](https://freshcode.club/projects/augmem)
 
 [Install the engine](#linux-quickstart) | [Set up MCP](MCP-QUICKSTART.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/) | [Full dossier](https://augmentationai.com/llms-full.txt)
 
