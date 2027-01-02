@@ -17,7 +17,7 @@
 [![DevHunt](https://img.shields.io/badge/DevHunt-Listed-1967ac.svg)](https://devhunt.org/tool/augmem-auglang-augur)
 [![Freshcode](https://img.shields.io/badge/Freshcode-Listed-1967ac.svg)](https://freshcode.club/projects/augmem)
 
-[Install the engine](#linux-quickstart) | [Set up MCP](MCP-QUICKSTART.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/) | [Full dossier](https://augmentationai.com/llms-full.txt)
+[Install the engine](#linux-quickstart) | [Set up MCP](MCP-QUICKSTART.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/) | [Release Dossier](https://augmentationai.com/news/auglang-v3-0-0-and-sovereign-stack/) | [Full dossier](https://augmentationai.com/llms-full.txt)
 
 **One memory for the assistants you already use.** Save a decision once. Search it from Python, your editor or a new chat. The native Rust engine stores and searches locally with keyword and vector retrieval. Storage and search require no generative model calls.
 
@@ -398,13 +398,12 @@ Enjoying `augmem`? [Give it a star on GitHub](https://github.com/augmentation-ai
 
 ## Augmentation AI Ecosystem
 
-- [AugLang v3.0.0 (LIVE)](https://github.com/augmentation-ai/auglang/releases/tag/v3.0.0) - Typed systems language with explicit effects, Merkle build caching, and 36 stdlib modules.
-- [augmem](https://github.com/augmentation-ai/augmem) - Deterministic zero-LLM AI memory engine and MCP server using scripted tools.
-- [Augur](https://github.com/augmentation-ai/Augur) - Local AI runtime (offline-sealed 205 KB pure-AugLang CPU GGUF binary).
-- [VPQN](https://github.com/augmentation-ai/VPQN) - Private device network you manage.
-- [augnet](https://github.com/augmentation-ai/augnet) - Post-quantum peer-to-peer overlay network (testnet-only alpha).
-- [Swkotg](https://github.com/augmentation-ai/Swkotg) - Public organization repository.
-- Full verified dossier: https://augmentationai.com/llms-full.txt
+- [AugLang v3.0.1 (LIVE)](https://github.com/augmentation-ai/auglang/releases/tag/v3.0.1) - Typed systems language with explicit effects, Merkle build caching, and 36 stdlib modules.
+- [augmem v0.5.4 (LIVE)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4) - Deterministic zero-LLM AI memory engine and MCP server using scripted tools (`PyPI 0.5.6`).
+- [Augur v0.6.2 (LIVE)](https://github.com/augmentation-ai/Augur/releases/tag/v0.6.2) - Local CPU-first AI runtime and streaming router (Apache-2.0).
+- [VPQN v0.3.0 (LIVE)](https://github.com/augmentation-ai/VPQN/releases/tag/v0.3.0) - Self-hosted hybrid post-quantum device mesh and AugShell (`AGPL-3.0`, pre-external-audit).
+- [augnet v0.2.0-alpha (LIVE)](https://github.com/augmentation-ai/augnet/releases/tag/v0.2.0-alpha) - Post-quantum peer-to-peer overlay network (testnet-only alpha, `MAINNET_ENABLED=false`).
+- Release Dossier & Full Proofs: https://augmentationai.com/news/auglang-v3-0-0-and-sovereign-stack/ | https://augmentationai.com/llms-full.txt
 
 ## Community and related projects
 

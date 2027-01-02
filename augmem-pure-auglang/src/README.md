@@ -30,10 +30,12 @@ umask 077
 SCRATCH="$(mktemp -d)"
 chmod 0700 "$SCRATCH"
 export TMPDIR="$SCRATCH"
-auglang build --opt 3 --cc ./driver.aug gateway.aug -o "$SCRATCH/augmemd"
+sed 's|/\^extern \.\* __open_2(/d|s/^extern .* __open_2(.*/extern int __open_2(const char *, int);/|' driver.aug > "$SCRATCH/driver_compat.aug"
+auglang build "$SCRATCH/driver_compat.aug" --opt 2 -o "$SCRATCH/driver"
+auglang build gateway.aug -o "$SCRATCH/augmemd" --opt 3 --cc "$SCRATCH/driver"
 ```
 
-Note on `--opt 0`: `driver.aug` strips `extern ... __open_2(` lines unconditionally, which relies on glibc `<bits/fcntl2.h>` being included under `--opt 3` (`-O3 -D_FORTIFY_SOURCE=2`). For `--opt 0` builds (such as `campaign.aug`), replace `/^extern .* __open_2(/d` with `s/^extern .* __open_2(.*/extern int __open_2(const char *, int);/` in a local copy of `driver.aug`.
+Note on `driver.aug`: the pinned `driver.aug` wrapper deletes `extern ... __open_2(` lines for the offline Part 11 compiler (which injects `-D_FORTIFY_SOURCE=2` automatically so `<bits/fcntl2.h>` declares `__open_2`). Rewriting that rule to an explicit prototype in `"$SCRATCH/driver_compat.aug"` as shown above keeps `driver.aug` untouched while compiling cleanly under both the public `auglang 3.0.0` binary and `--opt 0` builds (such as `campaign.aug`).
 
 ## Hardening profile (Release 10 build)
 
