@@ -1,0 +1,13 @@
+budget	4096
+answerable	470
+any_gold_sess	466
+all_gold_sess	440
+any_has_answer_turn	423
+all_has_answer_turn	337
+exact_answer_substr	219
+total_turns_selected	6646
+total_bytes	2020252
+avg_bytes	4040
+max_bytes	4096
+elapsed_ns	4779335080
+including_preflight_ns	4948951560

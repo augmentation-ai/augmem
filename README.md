@@ -1,16 +1,25 @@
 # augmem
 
+[AugMem v0.6.0 opt-in Pure-AugLang candidate](RELEASE-NOTES-v0.6.0.md) - [Source](augmem-pure-auglang/src/README.md) - [Installation](augmem-pure-auglang/INSTALL.md) - [Qualification](augmem-pure-auglang/QUALIFICATION.md)
+
 [![Official MCP Registry v0.5.4](https://img.shields.io/badge/Official%20MCP%20Registry-v0.5.4-1967ac.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.augmentation-ai%2Faugmem/versions/latest)
 [![GitHub MCP Search](https://img.shields.io/badge/GitHub%20MCP-Search-1967ac.svg)](https://github.com/mcp?search=augmem)
 [![PyPI v0.5.5](https://img.shields.io/badge/PyPI-v0.5.5-1967ac.svg)](https://pypi.org/project/augmem/)
 [![Rust v0.5.4](https://img.shields.io/badge/Rust-v0.5.4-1967ac.svg)](https://github.com/augmentation-ai/augmem/releases/tag/v0.5.4)
 [![Verification Briefs](https://img.shields.io/badge/Verification-Briefs-1967ac.svg)](https://augmentationai.com/security/#verification)
 
-[Install the engine](#linux-quickstart) | [Set up MCP](MCP-QUICKSTART.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/)
+[Install the engine](#linux-quickstart) | [Set up MCP](MCP-QUICKSTART.md) | [Check the benchmarks](https://augmentationai.com/benchmarks/) | [Full dossier](https://augmentationai.com/llms-full.txt)
 
 **One memory for the assistants you already use.** Save a decision once. Search it from Python, your editor or a new chat. The native Rust engine stores and searches locally with keyword and vector retrieval. Storage and search require no generative model calls.
 
 If this saves you setup time, [star augmem on GitHub](https://github.com/augmentation-ai/augmem) and share your use case.
+
+## Release status: Live vs. Pure-AugLang v3.0.0 candidate
+
+| Track | Status | Highlights |
+| --- | --- | --- |
+| **Rust engine `v0.5.4` / Python client `v0.5.5`** | **LIVE** (default) | Hosted LongMemEval-S **98.0% (490/500)** and held-out Fresh-267 **98.13% (262/267)** (self-reported, unmodified `evaluate_qa.py`, `gpt-4o-2024-08-06` grader, Claude reader; see [Hosted LongMemEval-S results](#hosted-longmemeval-s-results) for open-core scope). |
+| **Pure-AugLang `v0.6.0` runtime** (`augmem-pure-auglang/`) | **OFFLINE-SEALED / cutover HOLD** | Single-binary local engine built with [AugLang v3.0.0](https://github.com/augmentation-ai/auglang/releases/tag/v3.0.0) (sole `libc.so.6`, `0` RPATH/RUNPATH, `0` IPv4 literals). **100K-record milestone (`322 KiB`, `329,480` B):** `176.47 MB` store in `28.2 MiB` RSS, `171 ms` warm audit, `1.24 ms` p50 repeat recall (`797 req/s`), `SIGKILL` zero-loss recovery. **Hardened source (`350 KiB`, `358,312` B):** PIE/NX/Full RELRO/`BIND_NOW`/Canary/`FORTIFY`/`SIGPIPE=IMMUNE`, `70/70` `k=50` parity (`DIFFS=0`). **Offline retrieval:** `470/470 (100%)` LongMemEval-S Recall@50 in `4.56 s`; surgical micro-packing `466/470 (99.15%)` gold sessions in `4 KiB` (~1,000 tokens); `7.8 us/Q` (`8 KiB`) / `8.3 us/Q` (`4 KiB`) deterministic grounding diff. Cutover remains on hold pending official `490/500` end-to-end QA, resolving the `250K` `archive2001..2020` miss-p95 spike, and owner authorization. |
 
 ## Demo showcase
 
@@ -378,9 +387,19 @@ Model weights are third-party and are **not** included. See [MODELS.md](MODELS.m
 
 Enjoying `augmem`? [Give it a star on GitHub](https://github.com/augmentation-ai/augmem) and share it with anyone building local-first AI agents.
 
+## Augmentation AI Ecosystem
+
+- [AugLang v3.0.0 (LIVE)](https://github.com/augmentation-ai/auglang/releases/tag/v3.0.0) - Typed systems language with explicit effects, Merkle build caching, and 36 stdlib modules.
+- [augmem](https://github.com/augmentation-ai/augmem) - Deterministic zero-LLM AI memory engine and MCP server using scripted tools.
+- [Augur](https://github.com/augmentation-ai/Augur) - Local AI runtime (offline-sealed 205 KB pure-AugLang CPU GGUF binary).
+- [VPQN](https://github.com/augmentation-ai/VPQN) - Private device network you manage.
+- [augnet](https://github.com/augmentation-ai/augnet) - Post-quantum peer-to-peer overlay network (testnet-only alpha).
+- [Swkotg](https://github.com/augmentation-ai/Swkotg) - Public organization repository.
+- Full verified dossier: https://augmentationai.com/llms-full.txt
+
 ## Community and related projects
 
-[Website](https://augmentationai.com/) | [Docs](https://augmentationai.com/docs/) | [Changelog](https://augmentationai.com/changelog/) | [X @Augmemory](https://x.com/Augmemory) | [YouTube @AugTeam-v5z](https://www.youtube.com/@AugTeam-v5z)
+[Website](https://augmentationai.com/) | [Docs](https://augmentationai.com/docs/) | [Changelog](https://augmentationai.com/changelog/) | [Benchmarks](https://augmentationai.com/benchmarks/) | [X @Augmemory](https://x.com/Augmemory) | [YouTube @AugTeam-v5z](https://www.youtube.com/@AugTeam-v5z)
 
 [Augur](https://github.com/augmentation-ai/Augur) | [VPQN](https://github.com/augmentation-ai/VPQN) | [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.augmentation-ai%2Faugmem/versions/latest) | [GitHub MCP](https://github.com/mcp) | [PyPI client](https://pypi.org/project/augmem/)
 

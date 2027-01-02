@@ -1,0 +1,51 @@
+archive2001 us=1153736
+archive2002 us=125172
+archive2003 us=127060
+archive2004 us=1159142
+archive2005 us=105045
+archive2006 us=1195025
+archive2007 us=134869
+archive2008 us=1174911
+archive2009 us=148462
+archive2010 us=124628
+archive2011 us=1162628
+archive2012 us=119688
+archive2013 us=1191053
+archive2014 us=128843
+archive2015 us=124679
+archive2016 us=127204
+archive2017 us=123588
+archive2018 us=1367832
+archive2019 us=209229
+archive2020 us=41270
+mode JSON
+JSON miss total_ns=10044073387 milli_rps=1991
+JSON miss n=20 p50_us=128843 p95_us=1195025 serial_rps=1
+JSON hit total_ns=91700521 milli_rps=218101
+JSON hit n=20 p50_us=2675 p95_us=10817 serial_rps=218
+archive1001 us=43284
+archive1002 us=116163
+archive1003 us=61802
+archive1004 us=35515
+archive1005 us=39568
+archive1006 us=135510
+archive1007 us=40215
+archive1008 us=38621
+archive1009 us=32381
+archive1010 us=56733
+archive1011 us=116115
+archive1012 us=57972
+archive1013 us=135251
+archive1014 us=110635
+archive1015 us=115924
+archive1016 us=108470
+archive1017 us=110837
+archive1018 us=113113
+archive1019 us=46134
+archive1020 us=259897
+mode SSE
+SSE miss total_ns=1774151332 milli_rps=11272
+SSE miss n=20 p50_us=61802 p95_us=135510 serial_rps=11
+SSE hit total_ns=129228021 milli_rps=154765
+SSE hit n=20 p50_us=3871 p95_us=18815 serial_rps=154
+cache_hits=42

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 (release candidate - opt-in Pure-AugLang runtime, cutover HOLD)
+
+- **Opt-in Pure-AugLang v3.0.0 runtime (`augmem-pure-auglang/`):** Adds release notes ([`RELEASE-NOTES-v0.6.0.md`](RELEASE-NOTES-v0.6.0.md)), installation and qualification guides, offline qualification receipts, asset verifier (`verify.aug`), and hardened Pure-AugLang v3.0.0 engine sources (`augmem-pure-auglang/src/`, `gateway.aug` `87,019` B, SHA-256 `30eb31660cb458b77ef65e79bba62ec4b6aff92d9b67e555d1f6fc95b1e2aed2`).
+- **Live defaults unchanged:** The Rust engine (`v0.5.4`), Python client (`v0.5.5`), MCP server manifest (`server.json`), and hosted `98.0% (490/500)` LongMemEval-S / `98.13% (262/267)` Fresh-267 benchmark remain untouched.
+- **Qualification boundaries (HOLD):** The `322 KiB` (`329,480` B) `100K`-record milestone measured `176.47 MB` store in `28.2 MiB` RSS, `171 ms` warm audit, `1.24 ms` p50 JSON repeat hit (`797 req/s`), and `SIGKILL` zero-loss recovery. The hardened `350 KiB` (`358,312` B, SHA-256 `3d6e2157...`) build adds Release 10 hardening (PIE/NX/Full RELRO/`BIND_NOW`/Canary/`FORTIFY`/`SIGPIPE=IMMUNE`/`POPCNT`, sole `libc.so.6`, `0` RPATH/RUNPATH, `0` IPv4 literals) with `70/70` `k=50` exact parity (`DIFFS=0`). Hosted cutover remains on hold pending official `490/500` end-to-end QA, resolving the `250K` `archive2001..2020` miss-p95 spike, and owner authorization.
+
 ## Python client 0.5.5
 
 Added a demo showcase and direct links to documentation, source, release history and benchmarks. Client behavior, the native v0.5.4 engine and its MCP image are unchanged.

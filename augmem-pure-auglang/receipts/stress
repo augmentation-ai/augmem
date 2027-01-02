@@ -1,0 +1,17 @@
+cache_hits=0
+cas_worker tidx=2 ok=30/30 torn=0 leak=0
+cas_worker tidx=1 ok=30/30 torn=0 leak=0
+cas_worker tidx=2 ok=30/30 torn=0 leak=0
+cas_worker tidx=2 ok=30/30 torn=0 leak=0
+cas_worker tidx=2 ok=30/30 torn=0 leak=0
+cas_worker tidx=1 ok=30/30 torn=0 leak=0
+cas_worker tidx=2 ok=30/30 torn=0 leak=0
+cas_worker tidx=3 ok=30/30 torn=0 leak=0
+cas_worker tidx=1 ok=30/30 torn=0 leak=0
+cas_worker tidx=1 ok=30/30 torn=0 leak=0
+cas_worker tidx=1 ok=30/30 torn=0 leak=0
+cas_worker tidx=3 ok=30/30 torn=0 leak=0
+cas_worker tidx=3 ok=30/30 torn=0 leak=0
+cas_worker tidx=1 ok=30/30 torn=0 leak=0
+cas_worker tidx=3 ok=30/30 torn=0 leak=0
+cas_worker tidx=3 ok=30/30 torn=0 leak=0

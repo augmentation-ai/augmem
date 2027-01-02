@@ -1,0 +1,17 @@
+budget	4096
+answerable	470
+any_gold_sess	466
+all_gold_sess	440
+any_has_answer_turn	423
+all_has_answer_turn	336
+exact_answer_substr	219
+abs_flagged	23
+ans_flagged	138
+near_neighbors_found	94
+ground_diff_ns	4164204
+total_turns_selected	6617
+total_bytes	2020529
+avg_bytes	4041
+max_bytes	4096
+elapsed_ns	5685951974
+including_preflight_ns	5858697503

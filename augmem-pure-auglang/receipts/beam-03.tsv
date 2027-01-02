@@ -1,0 +1,68 @@
+ability	n	any5	all5	any10	all10	any20	all20	any50	all50	mrr_millionths	pack32	pack64	pack128	pack256
+total	360	221	119	259	155	298	192	337	236	500609	202	231	267	305
+abstention	40	0	0	0	0	0	0	0	0	0	0	0	0	0
+contradiction_resolution	40	39	22	40	26	40	30	40	35	844792	32	36	37	39
+event_ordering	40	10	0	16	0	19	0	36	5	132891	1	8	25	35
+information_extraction	40	27	21	28	21	29	24	34	27	526727	24	25	30	35
+instruction_following	40	16	12	20	16	33	28	38	33	308193	28	31	35	37
+knowledge_update	40	37	24	39	31	39	32	39	35	778542	33	35	36	37
+multi_session_reasoning	40	30	5	39	12	40	14	40	25	620486	16	20	28	37
+preference_following	40	11	11	18	15	30	26	37	33	220644	29	33	33	35
+summarization	40	11	0	19	0	28	0	33	3	160703	1	3	3	10
+temporal_reasoning	40	40	24	40	34	40	38	40	40	912500	38	40	40	40
+micro	ability	level	any	all	span	whole	turns	gold_turns
+micro	total	0	318	207	122	16	10501	577
+micro	total	1	336	236	151	18	18465	707
+micro	total	2	347	249	164	18	32260	825
+micro	total	3	351	303	182	20	56739	980
+micro	total	4	355	355	219	21	103176	1094
+micro	abstention	0	0	0	0	0	0	0
+micro	abstention	1	0	0	0	0	0	0
+micro	abstention	2	0	0	0	0	0	0
+micro	abstention	3	0	0	0	0	0	0
+micro	abstention	4	0	0	0	0	0	0
+micro	contradiction_resolution	0	40	33	32	0	1186	79
+micro	contradiction_resolution	1	40	35	32	0	2075	82
+micro	contradiction_resolution	2	40	37	32	0	3626	84
+micro	contradiction_resolution	3	40	39	32	0	6391	87
+micro	contradiction_resolution	4	40	40	33	0	11464	88
+micro	event_ordering	0	29	1	7	0	1148	58
+micro	event_ordering	1	36	5	14	0	2039	98
+micro	event_ordering	2	40	7	18	0	3596	145
+micro	event_ordering	3	40	27	30	0	6404	204
+micro	event_ordering	4	40	40	33	0	11464	230
+micro	information_extraction	0	30	24	12	0	1168	43
+micro	information_extraction	1	33	27	16	0	2051	51
+micro	information_extraction	2	36	29	18	0	3595	55
+micro	information_extraction	3	37	35	18	0	6352	63
+micro	information_extraction	4	40	40	28	0	11464	68
+micro	instruction_following	0	38	31	6	0	1198	39
+micro	instruction_following	1	38	33	6	0	2086	43
+micro	instruction_following	2	39	36	6	0	3607	47
+micro	instruction_following	3	40	37	6	0	6290	48
+micro	instruction_following	4	40	40	8	0	11464	52
+micro	knowledge_update	0	39	33	19	16	1177	75
+micro	knowledge_update	1	39	35	22	18	2061	78
+micro	knowledge_update	2	39	35	22	18	3606	78
+micro	knowledge_update	3	40	38	24	20	6302	82
+micro	knowledge_update	4	40	40	26	21	11464	87
+micro	multi_session_reasoning	0	40	17	7	0	1157	107
+micro	multi_session_reasoning	1	40	25	10	0	2041	128
+micro	multi_session_reasoning	2	40	27	11	0	3570	139
+micro	multi_session_reasoning	3	40	36	11	0	6310	155
+micro	multi_session_reasoning	4	40	40	15	0	11464	165
+micro	preference_following	0	34	30	7	0	1169	36
+micro	preference_following	1	37	33	9	0	2060	39
+micro	preference_following	2	38	34	9	0	3579	41
+micro	preference_following	3	38	35	9	0	6228	43
+micro	preference_following	4	39	39	12	0	11464	47
+micro	summarization	0	28	0	6	0	1138	68
+micro	summarization	1	33	3	16	0	2009	114
+micro	summarization	2	35	4	19	0	3503	162
+micro	summarization	3	36	16	23	0	6141	224
+micro	summarization	4	36	36	35	0	11464	283
+micro	temporal_reasoning	0	40	38	26	0	1160	72
+micro	temporal_reasoning	1	40	40	26	0	2043	74
+micro	temporal_reasoning	2	40	40	29	0	3578	74
+micro	temporal_reasoning	3	40	40	29	0	6321	74
+micro	temporal_reasoning	4	40	40	29	0	11464	74
