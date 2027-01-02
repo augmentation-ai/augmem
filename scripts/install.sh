@@ -1,7 +1,7 @@
 #!/bin/sh
 # Universal sovereign installer for https://augmentationai.com/download/
 # Pure POSIX /bin/sh (runs cleanly under dash, ash, macOS /bin/sh, and bash).
-# (#25066 Sec 4: top-of-file AUG_READONLY_GATE, ancestor-walking symlink refusal,
+# (Top-of-file AUG_READONLY_GATE, ancestor-walking symlink refusal,
 #  and tar -tvzf member-type guard rejecting symlinks, hardlinks, devices, and FIFOs.)
 # Supports augmem and vpqn (AGPL-3.0-or-later).
 # Platforms: Linux (x86_64, aarch64), WSL, macOS (x86_64, arm64).
@@ -12,7 +12,7 @@
 set -eu
 umask 077
 
-# #25066 Section 4: fail-closed AUG_READONLY_GATE BEFORE any argument parsing
+# Fail-closed AUG_READONLY_GATE BEFORE any argument parsing
 if [ "${AUG_READONLY_GATE+x}" = "x" ]; then
   case "${AUG_READONLY_GATE}" in
     ""|"0") ;;
